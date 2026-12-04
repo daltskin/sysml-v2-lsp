@@ -19,6 +19,12 @@
 
 - A file changed on disk while closed, after it was read from disk once (closed in the client, or found by the workspace scan), gets its new text's symbols. Before, its parse and its symbols in the workspace were kept, as a file read from disk always has version 0.
 
+## [0.48.0]
+
+### Fixed
+
+- Sequence diagrams report each owned message once, in source order, instead of duplicating messages or including those from nested containers (#190). Messages use their parsed flow symbols (SysML 8.2.2.16 `Message : FlowUsage`).
+
 ## [0.47.0]
 
 ### Changed
