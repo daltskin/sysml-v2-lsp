@@ -9,37 +9,40 @@ import {
 } from '../../server/src/utils/identUtils.js';
 import { SYSML_KEYWORDS, SYSML_RESERVED_KEYWORDS } from '../../server/src/utils/sysmlKeywords.js';
 
+/** SysML's reserved keywords, which these cases are written against. */
+const SYSML = SYSML_RESERVED_KEYWORDS;
+
 describe('escapedName', () => {
     it('keeps a basic name, including one spelled like an unreserved keyword of the grammar', () => {
-        for (const name of ['Vehicle', '_x1', 'type', 'feature', 'var', 'language']) expect(escapedName(name)).toBe(name);
+        for (const name of ['Vehicle', '_x1', 'type', 'feature', 'var', 'language']) expect(escapedName(name, SYSML)).toBe(name);
     });
 
     it('quotes a name spelled like a reserved keyword (SysML v2 7.2.2, 8.2.2.1.2)', () => {
-        for (const name of ['part', 'specializes', 'true', 'class', 'datatype', 'bool']) expect(escapedName(name)).toBe(`'${name}'`);
+        for (const name of ['part', 'specializes', 'true', 'class', 'datatype', 'bool']) expect(escapedName(name, SYSML)).toBe(`'${name}'`);
     });
 
     it('quotes a name that has not the form of a basic name', () => {
-        expect(escapedName('P-1')).toBe("'P-1'");
-        expect(escapedName('Part Def')).toBe("'Part Def'");
-        expect(escapedName('a.b')).toBe("'a.b'");
-        expect(escapedName('a::b')).toBe("'a::b'");
-        expect(escapedName('~P')).toBe("'~P'");
-        expect(escapedName('$')).toBe("'$'");
-        expect(escapedName('1st')).toBe("'1st'");
-        expect(escapedName('Ω')).toBe("'Ω'");
-        expect(escapedName('')).toBe("''");
+        expect(escapedName('P-1', SYSML)).toBe("'P-1'");
+        expect(escapedName('Part Def', SYSML)).toBe("'Part Def'");
+        expect(escapedName('a.b', SYSML)).toBe("'a.b'");
+        expect(escapedName('a::b', SYSML)).toBe("'a::b'");
+        expect(escapedName('~P', SYSML)).toBe("'~P'");
+        expect(escapedName('$', SYSML)).toBe("'$'");
+        expect(escapedName('1st', SYSML)).toBe("'1st'");
+        expect(escapedName('Ω', SYSML)).toBe("'Ω'");
+        expect(escapedName('', SYSML)).toBe("''");
     });
 
     it('escapes a quote, a backslash and control characters (KerML 8.2.2.3)', () => {
-        expect(escapedName("it's")).toBe("'it\\'s'");
-        expect(escapedName('a\\b')).toBe("'a\\\\b'");
-        expect(escapedName('a\tb\nc')).toBe("'a\\tb\\nc'");
-        expect(escapedName('a\bb\fc"d')).toBe("'a\\bb\\fc\"d'");
+        expect(escapedName("it's", SYSML)).toBe("'it\\'s'");
+        expect(escapedName('a\\b', SYSML)).toBe("'a\\\\b'");
+        expect(escapedName('a\tb\nc', SYSML)).toBe("'a\\tb\\nc'");
+        expect(escapedName('a\bb\fc"d', SYSML)).toBe("'a\\bb\\fc\"d'");
     });
 
     it('writes a carriage return `\\r`, which KerML Table 4 lacks, and other control characters as is', () => {
-        expect(escapedName('a\rb')).toBe("'a\\rb'");
-        expect(escapedName('a\u0001b')).toBe("'a\u0001b'");
+        expect(escapedName('a\rb', SYSML)).toBe("'a\\rb'");
+        expect(escapedName('a\u0001b', SYSML)).toBe("'a\u0001b'");
     });
 
     it("takes the reserved keywords from the grammar: every lexer keyword its `name` rule doesn't accept", () => {
@@ -50,24 +53,33 @@ describe('escapedName', () => {
     });
 });
 
+describe('escapedName in a KerML document', () => {
+    it('quotes a KerML keyword, but not a word only SysML reserves (KerML 8.3.2.1.2, 8.2.2.1)', async () => {
+        const { KERML_LANGUAGE } = await import('../../server/src/language/languages.js');
+        const kerml = KERML_LANGUAGE.reservedKeywords;
+        for (const name of ['part', 'action', 'state', 'def']) expect(escapedName(name, kerml)).toBe(name);
+        for (const name of ['class', 'feature', 'type', 'member', 'behavior']) expect(escapedName(name, kerml)).toBe(`'${name}'`);
+    });
+});
+
 describe('escapedQualifiedName', () => {
     it('writes each segment of an internal qualified name as escapedName() does', () => {
-        expect(escapedQualifiedName(joinQualifiedName(['Q', 'P-1']))).toBe("Q::'P-1'");
-        expect(escapedQualifiedName(joinQualifiedName(['Q', 'Part Def', 'part']))).toBe("Q::'Part Def'::'part'");
-        expect(escapedQualifiedName(joinQualifiedName(['a::b', 'c']))).toBe("'a::b'::c");
-        expect(escapedQualifiedName(joinQualifiedName(["it's", ' x ']))).toBe("'it\\'s'::' x '");
-        expect(escapedQualifiedName(joinQualifiedName(['Q', 'Vehicle']))).toBe('Q::Vehicle');
+        expect(escapedQualifiedName(joinQualifiedName(['Q', 'P-1']), SYSML)).toBe("Q::'P-1'");
+        expect(escapedQualifiedName(joinQualifiedName(['Q', 'Part Def', 'part']), SYSML)).toBe("Q::'Part Def'::'part'");
+        expect(escapedQualifiedName(joinQualifiedName(['a::b', 'c']), SYSML)).toBe("'a::b'::c");
+        expect(escapedQualifiedName(joinQualifiedName(["it's", ' x ']), SYSML)).toBe("'it\\'s'::' x '");
+        expect(escapedQualifiedName(joinQualifiedName(['Q', 'Vehicle']), SYSML)).toBe('Q::Vehicle');
     });
 });
 
 describe('joinReference', () => {
     it('writes each name as escapedName() does, with `$::`, `.` and `~` outside the quotes', () => {
-        expect(joinReference([{ global: false, names: ['P-1'] }], true)).toBe("~'P-1'");
-        expect(joinReference([{ global: false, names: ['Q', 'P-1'] }], true)).toBe("~Q::'P-1'");
-        expect(joinReference([{ global: false, names: ['tank a'] }, { global: false, names: ['out-1'] }])).toBe("'tank a'.'out-1'");
-        expect(joinReference([{ global: true, names: ['Q', 'part'] }])).toBe("$::Q::'part'");
-        expect(joinReference([{ global: false, names: ['Q', 'type'] }])).toBe('Q::type');
-        expect(joinReference([{ global: false, names: ['Q', 'class'] }])).toBe("Q::'class'");
+        expect(joinReference([{ global: false, names: ['P-1'] }], true, SYSML)).toBe("~'P-1'");
+        expect(joinReference([{ global: false, names: ['Q', 'P-1'] }], true, SYSML)).toBe("~Q::'P-1'");
+        expect(joinReference([{ global: false, names: ['tank a'] }, { global: false, names: ['out-1'] }], false, SYSML)).toBe("'tank a'.'out-1'");
+        expect(joinReference([{ global: true, names: ['Q', 'part'] }], false, SYSML)).toBe("$::Q::'part'");
+        expect(joinReference([{ global: false, names: ['Q', 'type'] }], false, SYSML)).toBe('Q::type');
+        expect(joinReference([{ global: false, names: ['Q', 'class'] }], false, SYSML)).toBe("Q::'class'");
     });
 });
 
@@ -116,6 +128,6 @@ describe('parseQualifiedName', () => {
     it('reads back what escapedQualifiedName() writes', () => {
         const names = ['Q', 'P-1', 'part', 'a::b', "it's", '', 'Ω', 'type', 'language', 'class', 'a\\b',
             '"x"', 'tab\there', 'line\nbreak', 'bs\bff\f', 'cr\rx', '$', '~P', 'a.b', '1st'];
-        expect(parseQualifiedName(escapedQualifiedName(joinQualifiedName(names)))).toEqual(local(...names));
+        expect(parseQualifiedName(escapedQualifiedName(joinQualifiedName(names), SYSML))).toEqual(local(...names));
     });
 });

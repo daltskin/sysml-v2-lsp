@@ -6,7 +6,7 @@ import {
     TypeHierarchySupertypesParams,
 } from 'vscode-languageserver/node';
 import { DocumentManager } from '../documentManager.js';
-import { displayName, isDefinition, SysMLElementKind, SysMLSymbol } from '../symbols/sysmlElements.js';
+import { displayName, isDefinition, KerMLElementKind, SysMLSymbol, SysMLElementKind, getKind } from '../symbols/sysmlElements.js';
 import { NameReferences } from '../symbols/nameReferences.js';
 
 /**
@@ -92,13 +92,13 @@ export class TypeHierarchyProvider {
             uri: sym.uri,
             range: sym.range,
             selectionRange: sym.selectionRange,
-            detail: sym.typeNames.length > 0 ? `specializes ${sym.typeNames.join(', ')}` : sym.kind,
+            detail: sym.typeNames.length > 0 ? `specializes ${sym.typeNames.join(', ')}` : getKind(sym.kind),
         };
     }
 
-    private toSymbolKind(kind: SysMLElementKind): SymbolKind {
+    private toSymbolKind(kind: SysMLElementKind | KerMLElementKind): SymbolKind {
         switch (kind) {
-            case SysMLElementKind.Package: return SymbolKind.Package;
+            case KerMLElementKind.Package: return SymbolKind.Package;
             case SysMLElementKind.PartDef: return SymbolKind.Class;
             case SysMLElementKind.ActionDef: return SymbolKind.Method;
             case SysMLElementKind.StateDef: return SymbolKind.Enum;

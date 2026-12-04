@@ -1,5 +1,5 @@
 import { SymbolKind } from 'vscode-languageserver/node';
-import { SysMLElementKind } from '../symbols/sysmlElements.js';
+import { KerMLElementKind, SysMLElementKind } from '../symbols/sysmlElements.js';
 
 /**
  * Map a SysMLElementKind to the best-fit LSP SymbolKind.
@@ -8,7 +8,7 @@ import { SysMLElementKind } from '../symbols/sysmlElements.js';
  * metaclasses. This mapping chooses the most semantically appropriate
  * LSP kind for each SysML element, so editors display meaningful icons.
  */
-export function toSysMLSymbolKind(kind: SysMLElementKind): SymbolKind {
+export function toSysMLSymbolKind(kind: SysMLElementKind | KerMLElementKind): SymbolKind {
     switch (kind) {
         // Structural definitions → Class (they *are* types)
         case SysMLElementKind.PartDef:
@@ -119,17 +119,18 @@ export function toSysMLSymbolKind(kind: SysMLElementKind): SymbolKind {
             return SymbolKind.TypeParameter;
 
         // Package
-        case SysMLElementKind.Package:
+        case KerMLElementKind.Package:
             return SymbolKind.Package;
 
-        // Comments / docs
-        case SysMLElementKind.Comment:
-        case SysMLElementKind.Doc:
+        // Comments / docs / textual representations (annotating elements, KerML 8.2.3.3)
+        case KerMLElementKind.Comment:
+        case KerMLElementKind.Doc:
+        case KerMLElementKind.TextualRepresentation:
             return SymbolKind.String;
 
         // Import / Alias
-        case SysMLElementKind.Import:
-        case SysMLElementKind.Alias:
+        case KerMLElementKind.Import:
+        case KerMLElementKind.Alias:
             return SymbolKind.Module;
 
         default:

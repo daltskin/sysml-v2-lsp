@@ -163,7 +163,8 @@ server.registerTool(
             'Optionally filter by element kind (e.g., "part def", "action") or document URI. ' +
             'Provide `code` to parse inline without a separate parse call.',
         inputSchema: {
-            kind: z.string().optional().describe('Filter by SysML element kind (e.g., "part def", "port", "action def")'),
+            kind: z.string().optional().describe('Filter by element kind keyword (e.g., "part def", "port", "action def", "classifier")'),
+            language: z.enum(['kerml', 'sysml']).optional().describe('Filter by the language defining the element kind (a KerML flow and a SysML flow usage are both "flow")'),
             uri: z.string().optional().describe('Filter by document URI. If omitted, returns symbols from all loaded documents.'),
             definitionsOnly: z.boolean().optional().describe('If true, return only definition elements (types)'),
             usagesOnly: z.boolean().optional().describe('If true, return only usage elements (instances)'),

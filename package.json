@@ -54,7 +54,17 @@
           "sysml"
         ],
         "extensions": [
-          ".sysml",
+          ".sysml"
+        ],
+        "configuration": "./language-configuration.json"
+      },
+      {
+        "id": "kerml",
+        "aliases": [
+          "KerML",
+          "kerml"
+        ],
+        "extensions": [
           ".kerml"
         ],
         "configuration": "./language-configuration.json"
@@ -152,7 +162,7 @@
     }
   },
   "scripts": {
-    "generate": "antlr-ng -D language=TypeScript -o server/src/generated --generate-visitor true --generate-listener true grammar/SysMLv2Lexer.g4 grammar/SysMLv2Parser.g4",
+    "generate": "antlr-ng -D language=TypeScript -o server/src/generated --generate-visitor true --generate-listener true grammar/SysMLv2Lexer.g4 grammar/SysMLv2Parser.g4 && antlr-ng -D language=TypeScript -o server/src/generated --lib server/src/generated --generate-visitor true --generate-listener true grammar/KerMLLexer.g4 grammar/KerMLParser.g4",
     "compile": "tsc -b",
     "watch": "tsc -b -w",
     "bundle-library": "node scripts/bundle-library.mjs",

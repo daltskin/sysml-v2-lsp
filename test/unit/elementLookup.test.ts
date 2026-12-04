@@ -862,6 +862,7 @@ package Q { part def 'Vehicle'; port def 'P-1'; part def <'only-short'>; }`;
 
         it('finds every element by the qualified name it reports, and by that name made global', async () => {
             const { escapedQualifiedName } = await import('../../server/src/utils/identUtils.js');
+            const { SYSML_RESERVED_KEYWORDS } = await import('../../server/src/utils/sysmlKeywords.js');
             const { DocumentManager } = await import('../../server/src/documentManager.js');
             const { ElementLookupProvider } = await import('../../server/src/model/elementLookupProvider.js');
             const source = `${rooted}
@@ -875,7 +876,7 @@ package 'Top Pkg' {
             dm.parse(await makeDoc(source, 'test://round-trip.sysml'));
             const symbols = dm.getWorkspaceSymbolTable().getAllSymbolsIncludingDuplicates().filter(sym => sym.qualifiedName !== undefined);
             expect(symbols.length).toBeGreaterThan(25);
-            const reported = symbols.map(sym => escapedQualifiedName(sym.qualifiedName!));
+            const reported = symbols.map(sym => escapedQualifiedName(sym.qualifiedName!, SYSML_RESERVED_KEYWORDS));
             const queries = reported.flatMap(name => [{ name }, { name: `$::${name}` }]);
             const results = new ElementLookupProvider(dm).elementLookup({ queries }).results;
             symbols.forEach((sym, i) => {

@@ -5,6 +5,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { clearAllDFAStates, loadDFASnapshot, isDfaPreSeeded, markDfaNotPreSeeded } from '../../../server/src/parser/dfaLoader.js';
+import { SYSML_GRAMMAR } from '../../../server/src/language/grammarBinding.js';
 import { benchmarkFn, type BenchmarkResult, type BenchmarkOptions } from '../utils/harness.js';
 import { parseRaw, resetDFA } from '../utils/rawParser.js';
 import type { SuiteReport } from '../reporters/jsonReporter.js';
@@ -69,7 +70,7 @@ function parseAllFiles(files: FileData[], recoverStaleDfa = false): BatchParseRe
         const first = parseRaw(file.text);
         initialErrors += first.errors;
         if (recoverStaleDfa && first.errors > 0) {
-            clearAllDFAStates();
+            clearAllDFAStates(SYSML_GRAMMAR);
             errors += parseRaw(file.text).errors;
             retries++;
         } else {
@@ -89,10 +90,10 @@ export function runThroughputSuite(opts: BenchmarkOptions = {}): SuiteReport {
     // Warm DFA throughput (steady-state)
     results.push(benchmarkFn('throughput/warm', () => {
         resetDFA();
-        loadDFASnapshot();
+        loadDFASnapshot(SYSML_GRAMMAR);
         const start = performance.now();
         const parsed = parseAllFiles(files, true);
-        if (isDfaPreSeeded()) markDfaNotPreSeeded();
+        if (isDfaPreSeeded(SYSML_GRAMMAR)) markDfaNotPreSeeded(SYSML_GRAMMAR);
         const elapsed = performance.now() - start;
         if (parsed.errors > 0) throw new Error(`Warm throughput parse failed: ${parsed.errors} syntax errors`);
         return {

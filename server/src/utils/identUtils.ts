@@ -1,7 +1,7 @@
 import { BailErrorStrategy, BaseErrorListener, CharStream, CommonTokenStream, Token } from 'antlr4ng';
 import { SysMLv2Lexer } from '../generated/SysMLv2Lexer.js';
 import { SysMLv2Parser } from '../generated/SysMLv2Parser.js';
-import { SYSML_KEYWORDS, SYSML_RESERVED_KEYWORDS } from './sysmlKeywords.js';
+import { SYSML_KEYWORDS } from './sysmlKeywords.js';
 
 /**
  * Shared character-classification and identifier-scanning utilities.
@@ -71,20 +71,20 @@ export function quoteName(name: string): string {
 
 /**
  * A name as KerML `escapedName()` writes it (KerML 8.3.2.1.2): as is if it has the form of a basic
- * name, ASCII and not a reserved keyword (SysML v2 7.2.2), otherwise as an unrestricted name. The
- * reserved keywords are the grammar's, see `SYSML_RESERVED_KEYWORDS` for how they depart from
- * SysML 8.2.2.1.2.
+ * name, ASCII and not one of `reservedKeywords` (SysML v2 7.2.2), otherwise as an unrestricted
+ * name. The reserved keywords are those of the language the name is written in, as its grammar
+ * defines them (`LanguageDefinition.reservedKeywords`): `part` is a name in KerML.
  */
-export function escapedName(name: string): string {
-    return BASIC_NAME.test(name) && !SYSML_RESERVED_KEYWORDS.has(name) ? name : toUnrestrictedName(name);
+export function escapedName(name: string, reservedKeywords: ReadonlySet<string>): string {
+    return BASIC_NAME.test(name) && !reservedKeywords.has(name) ? name : toUnrestrictedName(name);
 }
 
 /**
  * A qualified name kept internally (`joinQualifiedName`) as KerML `qualifiedName` represents it
  * (KerML 8.3.2.1.2): its segment names joined by `::`, each as `escapedName` writes it.
  */
-export function escapedQualifiedName(qualifiedName: string): string {
-    return splitQualifiedName(qualifiedName).map(escapedName).join('::');
+export function escapedQualifiedName(qualifiedName: string, reservedKeywords: ReadonlySet<string>): string {
+    return splitQualifiedName(qualifiedName).map(name => escapedName(name, reservedKeywords)).join('::');
 }
 
 /** A qualified name read from the textual notation: whether it starts with `$::`, and its names. */
@@ -156,11 +156,16 @@ export function joinQualifiedName(parts: readonly string[]): string {
 /**
  * A reference in the textual notation: a feature chain (KerML 7.3.4.6) of qualified names, each
  * optionally global (`$::`, KerML 7.2.5.1, 8.2.3.5.1), optionally conjugated (SysML 8.3.12.3), each name as KerML
- * `escapedName()` writes it (8.3.2.1.2), the global qualifier, `.` and `~` outside the quotes.
+ * `escapedName()` writes it (8.3.2.1.2) against the document language's `reservedKeywords`,
+ * the global qualifier, `.` and `~` outside the quotes.
  */
-export function joinReference(chain: readonly { global: boolean; names: readonly string[] }[], conjugated = false): string {
+export function joinReference(
+    chain: readonly { global: boolean; names: readonly string[] }[],
+    conjugated = false,
+    reservedKeywords: ReadonlySet<string>,
+): string {
     return (conjugated ? '~' : '') + chain.map(({ global, names }) => (global ? '$::' : '')
-        + names.map(escapedName).join('::')).join('.');
+        + names.map(name => escapedName(name, reservedKeywords)).join('::')).join('.');
 }
 
 /** Read one basic or unrestricted source name at an exact UTF-16 offset. */

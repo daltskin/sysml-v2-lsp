@@ -1,6 +1,8 @@
 /**
- * DFA Snapshot Loader — pre-populates the ANTLR4 parser's static DFA
- * tables from a build-time snapshot for near-instant startup (~20 ms).
+ * DFA Snapshot Loader — pre-populates each ANTLR4 parser's (SysML's and
+ * KerML's) static DFA tables from its build-time snapshot for near-instant
+ * startup (~20 ms).  Each parser's snapshot is loaded, used, healed and
+ * cleared independently of the other's.
  *
  * Pre-seeded states use empty ATNConfigSets as a safety fallback.
  * When the parser encounters a token sequence not in the snapshot,
@@ -15,49 +17,126 @@
  */
 
 import { ATNConfigSet, ATNSimulator, DFAState } from 'antlr4ng';
-import { SysMLv2Parser } from '../generated/SysMLv2Parser.js';
-import { DFA_SNAPSHOT, type DecisionSnapshot } from './dfaSnapshot.js';
+import { type GrammarBinding, KERML_GRAMMAR, SYSML_GRAMMAR } from '../language/grammarBinding.js';
+import { KERML_DFA_SNAPSHOT } from './dfaSnapshotKerml.js';
+import { SYSML_DFA_SNAPSHOT } from './dfaSnapshotSysml.js';
+import type { DecisionSnapshot } from './dfaSnapshotTypes.js';
 
-/** Sentinel: set to true after loadDFASnapshot() succeeds. */
-let _loaded = false;
-/** Sticky flag: true if loadDFASnapshot() was ever loaded in this session. */
-let _everLoaded = false;
-/** Set to true once clearAllDFAStates() has been called to purge stale states. */
-let _dfaStatesCleaned = false;
+/**
+ * One parser's build-time DFA snapshot, and whether its DFA tables are still
+ * pre-seeded from it. Each generated parser has its own static DFA tables, so
+ * the SysML and the KerML parser each have one.
+ */
+class DfaSnapshot {
+    /** True after load() succeeds, until markNotPreSeeded(). */
+    private loaded = false;
+    /** Sticky: true if load() ever succeeded in this session. */
+    private everLoaded = false;
+    /** True once clearAll() has purged stale pre-seeded states. */
+    private cleaned = false;
 
-/** Returns true if the DFA has been pre-seeded from a snapshot. */
-export function isDfaPreSeeded(): boolean {
-    return _loaded;
+    constructor(
+        private readonly grammar: GrammarBinding,
+        private readonly decisions: readonly DecisionSnapshot[],
+    ) {}
+
+    isPreSeeded(): boolean {
+        return this.loaded;
+    }
+
+    wasEverPreSeeded(): boolean {
+        return this.everLoaded;
+    }
+
+    hasStaleStates(): boolean {
+        return this.everLoaded && !this.cleaned;
+    }
+
+    markNotPreSeeded(): void {
+        this.loaded = false;
+    }
+
+    /** Clear the decisions that are still entirely pre-seeded. */
+    clearPreSeeded(): void {
+        for (const dfa of this.grammar.decisionsToDFA as any[]) {
+            if (!dfa.s0) continue;
+            // An empty ATNConfigSet on s0 marks a decision entirely pre-seeded.
+            const configs = (dfa.s0 as any).configs;
+            if (configs && configs.length === 0) resetDecision(dfa);
+        }
+    }
+
+    /** Clear every decision's DFA states. */
+    clearAll(): void {
+        for (const dfa of this.grammar.decisionsToDFA as any[]) {
+            if (dfa.s0) resetDecision(dfa);
+        }
+        this.cleaned = true;
+    }
+
+    /** Pre-populate the parser's DFA tables; returns the number of states loaded. */
+    load(): number {
+        if (this.loaded) return 0;
+        // Trigger ATN initialisation (idempotent)
+        void this.grammar.atn;
+        const dfas = this.grammar.decisionsToDFA as any[];
+        let totalStates = 0;
+        for (const snap of this.decisions) {
+            loadDecision(dfas, snap);
+            totalStates += snap.s.length;
+        }
+        this.loaded = true;
+        this.everLoaded = true;
+        return totalStates;
+    }
 }
 
-/** Returns true if a DFA snapshot was ever loaded in this session. */
-export function wasDfaEverPreSeeded(): boolean {
-    return _everLoaded;
+/** The snapshot of each parser, by grammar. */
+const SNAPSHOTS = new Map<GrammarBinding, DfaSnapshot>([
+    [SYSML_GRAMMAR, new DfaSnapshot(SYSML_GRAMMAR, SYSML_DFA_SNAPSHOT)],
+    [KERML_GRAMMAR, new DfaSnapshot(KERML_GRAMMAR, KERML_DFA_SNAPSHOT)],
+]);
+
+/** The snapshot of `grammar`'s parser. */
+function snapshotOf(grammar: GrammarBinding): DfaSnapshot {
+    const snapshot = SNAPSHOTS.get(grammar);
+    if (!snapshot) throw new Error(`No DFA snapshot for grammar '${grammar.id}'`);
+    return snapshot;
+}
+
+/** Returns true if `grammar`'s DFA has been pre-seeded from its snapshot. */
+export function isDfaPreSeeded(grammar: GrammarBinding): boolean {
+    return snapshotOf(grammar).isPreSeeded();
+}
+
+/** Returns true if `grammar`'s DFA snapshot was ever loaded in this session. */
+export function wasDfaEverPreSeeded(grammar: GrammarBinding): boolean {
+    return snapshotOf(grammar).wasEverPreSeeded();
 }
 
 /**
- * Returns true if the DFA was pre-seeded and has NOT yet been fully
+ * Returns true if `grammar`'s DFA was pre-seeded and has NOT yet been fully
  * cleaned.  Used by the error-retry path: stale pre-seeded states
  * can persist in child DFA nodes even after `markDfaNotPreSeeded()`
  * clears the top-level flag.  A full `clearAllDFAStates()` is needed
  * once to purge them.
  */
-export function hasStaleDfaStates(): boolean {
-    return _everLoaded && !_dfaStatesCleaned;
+export function hasStaleDfaStates(grammar: GrammarBinding): boolean {
+    return snapshotOf(grammar).hasStaleStates();
 }
 
 /**
- * Mark the DFA as no longer pre-seeded WITHOUT destroying states.
+ * Mark `grammar`'s DFA as no longer pre-seeded WITHOUT destroying states.
  *
  * Called after the first file parse to prevent redundant retry checks.
  * DFA states (both pre-seeded and ATN-computed) are preserved.
  */
-export function markDfaNotPreSeeded(): void {
-    _loaded = false;
+export function markDfaNotPreSeeded(grammar: GrammarBinding): void {
+    snapshotOf(grammar).markNotPreSeeded();
 }
 
 /**
- * Clear pre-seeded DFA states that have empty ATNConfigSets.
+ * Clear `grammar`'s pre-seeded DFA states that have empty ATNConfigSets.
  *
  * Pre-seeded states use a shared empty ATNConfigSet as a fallback.
  * When the parser hits an uncovered token transition on these states,
@@ -68,83 +147,64 @@ export function markDfaNotPreSeeded(): void {
  * After clearing, the parser will lazily rebuild transitions from
  * the ATN for the affected decisions (~50-200 ms per decision).
  */
-export function clearPreSeededDFAStates(): void {
-    const dfas = (SysMLv2Parser as any).decisionsToDFA as any[];
-    for (const dfa of dfas) {
-        if (!dfa.s0) continue;
-
-        // Check if s0 has an empty ATNConfigSet (pre-seeded marker)
-        const configs = (dfa.s0 as any).configs;
-        if (configs && configs.length === 0) {
-            // This decision was entirely pre-seeded — clear it so
-            // the ATN rebuilds it correctly on next use.
-            if (dfa.isPrecedenceDfa) {
-                dfa.s0 = DFAState.fromState(-1);
-            } else {
-                dfa.s0 = undefined;
-            }
-            if (dfa.states && typeof dfa.states.clear === 'function') {
-                dfa.states.clear();
-            }
-        }
-    }
+export function clearPreSeededDFAStates(grammar: GrammarBinding): void {
+    snapshotOf(grammar).clearPreSeeded();
 }
 
 /**
- * Unconditionally clear ALL DFA states for every decision.
+ * Unconditionally clear ALL of `grammar`'s DFA states for every decision.
  *
  * Used when parse errors occur after the pre-seeded flag has been
  * cleared — child states deeper in the DFA graph may still hold
  * pre-seeded ERROR edges even though s0 was rebuilt by LL.
  * The ATN will lazily recompute correct states on the next parse.
+ * The other grammar's parser keeps its DFA states.
  */
-export function clearAllDFAStates(): void {
-    const dfas = (SysMLv2Parser as any).decisionsToDFA as any[];
-    for (const dfa of dfas) {
-        if (!dfa.s0) continue;
-        if (dfa.isPrecedenceDfa) {
-            dfa.s0 = DFAState.fromState(-1);
-        } else {
-            dfa.s0 = undefined;
-        }
-        if (dfa.states && typeof dfa.states.clear === 'function') {
-            dfa.states.clear();
-        }
-    }
-    _dfaStatesCleaned = true;
+export function clearAllDFAStates(grammar: GrammarBinding): void {
+    snapshotOf(grammar).clearAll();
 }
 
 /**
- * Pre-populate the parser's static DFA tables from the build-time snapshot.
+ * Pre-populate `grammar`'s parser's static DFA tables from its build-time
+ * snapshot.
  *
- * Must be called once at server startup, before any parsing occurs.
- * Accesses `SysMLv2Parser._ATN` (triggers ATN deserialization if needed)
- * and writes directly to the shared `decisionsToDFA` array.
+ * Must be called once at startup, before that parser parses anything.
+ * Triggers ATN deserialization if needed and writes directly to the
+ * parser's shared `decisionsToDFA` array.
  *
  * @returns The number of DFA states loaded.
  */
-export function loadDFASnapshot(): number {
-    if (_loaded) return 0;
+export function loadDFASnapshot(grammar: GrammarBinding): number {
+    return snapshotOf(grammar).load();
+}
 
-    // Trigger ATN initialisation (idempotent)
-    void SysMLv2Parser._ATN;
-
-    const dfas = (SysMLv2Parser as any).decisionsToDFA as any[];
+/**
+ * Pre-populate every parser's DFA tables (SysML and KerML) from their
+ * snapshots, as `loadDFASnapshot` does for one.
+ *
+ * @returns The number of DFA states loaded, over all parsers.
+ */
+export function loadDFASnapshots(): number {
     let totalStates = 0;
-
-    for (const snap of DFA_SNAPSHOT) {
-        loadDecision(dfas, snap);
-        totalStates += snap.s.length;
-    }
-
-    _loaded = true;
-    _everLoaded = true;
+    for (const snapshot of SNAPSHOTS.values()) totalStates += snapshot.load();
     return totalStates;
 }
 
 // ---------------------------------------------------------------------------
 // Internal helpers
 // ---------------------------------------------------------------------------
+
+/** Reset one decision's DFA, so the ATN rebuilds it on next use. */
+function resetDecision(dfa: any): void {
+    if (dfa.isPrecedenceDfa) {
+        dfa.s0 = DFAState.fromState(-1);
+    } else {
+        dfa.s0 = undefined;
+    }
+    if (dfa.states && typeof dfa.states.clear === 'function') {
+        dfa.states.clear();
+    }
+}
 
 function loadDecision(dfas: any[], snap: DecisionSnapshot): void {
     const dfa = dfas[snap.d];

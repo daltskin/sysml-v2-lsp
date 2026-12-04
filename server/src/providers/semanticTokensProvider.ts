@@ -1,3 +1,6 @@
+import { KerMLParser } from '../generated/KerMLParser.js';
+import { SysMLv2Parser } from '../generated/SysMLv2Parser.js';
+import { KerMLLexer } from '../generated/KerMLLexer.js';
 import { ParserRuleContext } from 'antlr4ng';
 import {
     SemanticTokens,
@@ -5,18 +8,19 @@ import {
     SemanticTokensParams,
 } from 'vscode-languageserver/node';
 import { DocumentManager } from '../documentManager.js';
-import { SysMLv2Lexer } from '../generated/SysMLv2Lexer.js';
-import { SysMLv2Parser } from '../generated/SysMLv2Parser.js';
-import { SYSML_KEYWORDS } from '../utils/sysmlKeywords.js';
+import { type GrammarBinding, RuleSet } from '../language/grammarBinding.js';
+import { type LanguageDefinition } from '../language/languages.js';
 import { OPERATOR_TOKENS, PUNCTUATION_TOKENS } from '../utils/symbolTokens.js';
 
 /** Rules whose target is a feature (SysML 8.2.2.6.5): subsetted, referenced, crossed or redefined. */
-const FEATURE_TARGET_RULES = new Set([
-    SysMLv2Parser.RULE_ownedSubsetting,
-    SysMLv2Parser.RULE_ownedReferenceSubsetting,
-    SysMLv2Parser.RULE_ownedCrossSubsetting,
-    SysMLv2Parser.RULE_ownedRedefinition,
-]);
+const FEATURE_TARGET_RULES = new RuleSet({
+    kerml: [
+        KerMLParser.RULE_ownedSubsetting,
+        KerMLParser.RULE_ownedReferenceSubsetting,
+        KerMLParser.RULE_ownedCrossSubsetting,
+        KerMLParser.RULE_ownedRedefinition,
+    ],
+});
 
 /**
  * The semantic token type of each specialization target name, by token index, from the production
@@ -26,20 +30,20 @@ const FEATURE_TARGET_RULES = new Set([
  * each chainingFeature of an OwnedFeatureChain, are features. Only the last name of each qualified
  * name is the target; its qualifiers are left to the context classification.
  */
-function specializationTargetTokens(tree: ParserRuleContext): Map<number, number> {
+function specializationTargetTokens(grammar: GrammarBinding, tree: ParserRuleContext): Map<number, number> {
     const targets = new Map<number, number>();
     const visit = (ctx: ParserRuleContext): void => {
-        if (isStandaloneFeatureTyping(ctx)) return;
+        if (isStandaloneFeatureTyping(grammar, ctx)) return;
         const qualifiedNames = ctx.children.filter(
-            (child): child is ParserRuleContext => child instanceof ParserRuleContext && child.ruleIndex === SysMLv2Parser.RULE_qualifiedName);
+            (child): child is ParserRuleContext => child instanceof ParserRuleContext && child.ruleIndex === grammar.kermlRule(KerMLParser.RULE_qualifiedName));
         let target: number | undefined;
-        if (ctx.ruleIndex === SysMLv2Parser.RULE_ownedSubclassification || ctx.ruleIndex === SysMLv2Parser.RULE_conjugatedPortTyping) target = TYPE_TARGET;
-        else if (ctx.ruleIndex === SysMLv2Parser.RULE_ownedFeatureTyping) target = qualifiedNames.length === 1 ? TYPE_TARGET : FEATURE_TARGET;
-        else if (FEATURE_TARGET_RULES.has(ctx.ruleIndex)) target = FEATURE_TARGET;
+        if (ctx.ruleIndex === grammar.kermlRule(KerMLParser.RULE_ownedSubclassification) || ctx.ruleIndex === grammar.sysmlRule(SysMLv2Parser.RULE_conjugatedPortTyping)) target = TYPE_TARGET;
+        else if (ctx.ruleIndex === grammar.kermlRule(KerMLParser.RULE_ownedFeatureTyping)) target = qualifiedNames.length === 1 ? TYPE_TARGET : FEATURE_TARGET;
+        else if (FEATURE_TARGET_RULES.has(grammar, ctx.ruleIndex)) target = FEATURE_TARGET;
         if (target !== undefined) {
             for (const qualifiedName of qualifiedNames) {
                 const names = qualifiedName.children.filter(
-                    (child): child is ParserRuleContext => child instanceof ParserRuleContext && child.ruleIndex === SysMLv2Parser.RULE_name);
+                    (child): child is ParserRuleContext => child instanceof ParserRuleContext && child.ruleIndex === grammar.kermlRule(KerMLParser.RULE_name));
                 const last = names[names.length - 1]?.start;
                 if (last) targets.set(last.tokenIndex, target);
             }
@@ -60,11 +64,11 @@ function specializationTargetTokens(tree: ParserRuleContext): Map<number, number
  * written with `typing` (KerML 8.2.4.3.2), and an OwnedFeatureTyping or ConjugatedPortTyping is
  * only part of a feature's declaration (SysML 8.2.2.6.5), so it is no typing target.
  */
-function isStandaloneFeatureTyping(ctx: ParserRuleContext): boolean {
-    return ctx.ruleIndex === SysMLv2Parser.RULE_featureTyping
-        && ctx.parent?.ruleIndex === SysMLv2Parser.RULE_nonFeatureElement
+function isStandaloneFeatureTyping(grammar: GrammarBinding, ctx: ParserRuleContext): boolean {
+    return ctx.ruleIndex === grammar.kermlRule(KerMLParser.RULE_featureTyping)
+        && ctx.parent?.ruleIndex === grammar.kermlRule(KerMLParser.RULE_nonFeatureElement)
         && ctx.children.some((child) => child instanceof ParserRuleContext
-            && (child.ruleIndex === SysMLv2Parser.RULE_ownedFeatureTyping || child.ruleIndex === SysMLv2Parser.RULE_conjugatedPortTyping));
+            && (child.ruleIndex === grammar.kermlRule(KerMLParser.RULE_ownedFeatureTyping) || child.ruleIndex === grammar.sysmlRule(SysMLv2Parser.RULE_conjugatedPortTyping)));
 }
 
 /** Module-level keyword sets — allocated once, shared by all provider instances. */
@@ -147,7 +151,7 @@ export class SemanticTokensProvider {
         // context-sensitive classification: `previousText` is the one just before this token.
         let previousText: string | undefined;
         let textBeforePrevious: string | undefined;
-        const targets = result.tree ? specializationTargetTokens(result.tree) : new Map<number, number>();
+        const targets = result.tree ? specializationTargetTokens(result.language.grammar, result.tree) : new Map<number, number>();
 
         for (const token of tokens) {
             if (!token.text || token.channel !== 0) {
@@ -155,7 +159,7 @@ export class SemanticTokensProvider {
             }
 
             const text = token.text;
-            const tokenType = targets.get(token.tokenIndex) ?? this.classifyTokenInContext(text, previousText, textBeforePrevious, token.type);
+            const tokenType = targets.get(token.tokenIndex) ?? this.classifyTokenInContext(result.language, text, previousText, textBeforePrevious, token.type);
 
             textBeforePrevious = previousText;
             previousText = text;
@@ -182,40 +186,41 @@ export class SemanticTokensProvider {
     /**
      * Classify a token using surrounding context to match tmLanguage scopes.
      */
-    private classifyTokenInContext(text: string, previous: string | undefined, beforePrevious: string | undefined, lexerType: number): number | undefined {
+    private classifyTokenInContext(language: LanguageDefinition, text: string, previous: string | undefined, beforePrevious: string | undefined, lexerType: number): number | undefined {
+        const grammar = language.grammar;
         // Comments
-        if (lexerType === SysMLv2Lexer.REGULAR_COMMENT || lexerType === SysMLv2Lexer.SINGLE_LINE_NOTE) {
+        if (lexerType === grammar.kermlToken(KerMLLexer.REGULAR_COMMENT) || lexerType === grammar.kermlToken(KerMLLexer.SINGLE_LINE_NOTE)) {
             return 7; // comment
         }
 
         // Strings: only the double-quoted form is a string literal (KerML 8.2.2.5, STRING_VALUE)
-        if (lexerType === SysMLv2Lexer.DOUBLE_STRING) {
+        if (lexerType === grammar.kermlToken(KerMLLexer.DOUBLE_STRING)) {
             return 8; // string
         }
 
         // Numbers
-        if (lexerType === SysMLv2Lexer.INTEGER || lexerType === SysMLv2Lexer.REAL) {
+        if (lexerType === grammar.kermlToken(KerMLLexer.INTEGER) || lexerType === grammar.kermlToken(KerMLLexer.REAL)) {
             return 9; // number
         }
 
         // Operators
-        if (OPERATOR_TOKENS.has(lexerType)) {
+        if (OPERATOR_TOKENS.in(grammar).has(lexerType)) {
             return 10; // operator
         }
 
         // Punctuation — let tmLanguage handle
-        if (PUNCTUATION_TOKENS.has(lexerType)) {
+        if (PUNCTUATION_TOKENS.in(grammar).has(lexerType)) {
             return undefined;
         }
 
         // SysML keywords
-        if (this.isKeyword(text)) {
+        if (this.isKeyword(language, text)) {
             return 6; // keyword
         }
 
         // Names — context-sensitive classification. A single-quoted name (KerML 8.2.2.3,
         // UNRESTRICTED_NAME) is a name like a basic one, not a string literal.
-        if (lexerType === SysMLv2Lexer.IDENTIFIER || lexerType === SysMLv2Lexer.STRING) {
+        if (lexerType === grammar.kermlToken(KerMLLexer.IDENTIFIER) || lexerType === grammar.kermlToken(KerMLLexer.STRING)) {
             return this.classifyIdentifier(previous, beforePrevious);
         }
 
@@ -263,7 +268,8 @@ export class SemanticTokensProvider {
         return STRUCTURAL_KEYWORDS.has(text);
     }
 
-    private isKeyword(text: string): boolean {
-        return SYSML_KEYWORDS.has(text);
+    /** Whether a text is a keyword of the document's language, from its grammar's lexer. */
+    private isKeyword(language: LanguageDefinition, text: string): boolean {
+        return language.keywordSet.has(text);
     }
 }

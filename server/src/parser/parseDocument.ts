@@ -1,6 +1,6 @@
-import { BailErrorStrategy, CharStream, CommonTokenStream, DefaultErrorStrategy, ParserRuleContext, PredictionMode } from 'antlr4ng';
-import { SysMLv2Lexer } from '../generated/SysMLv2Lexer.js';
-import { SysMLv2Parser } from '../generated/SysMLv2Parser.js';
+import { BailErrorStrategy, CharStream, CommonTokenStream, DefaultErrorStrategy, Lexer, ParserRuleContext, PredictionMode } from 'antlr4ng';
+import { type GrammarBinding, type GrammarParser } from '../language/grammarBinding.js';
+import { type LanguageDefinition, SYSML_LANGUAGE } from '../language/languages.js';
 import { clearAllDFAStates, hasStaleDfaStates, isDfaPreSeeded, markDfaNotPreSeeded } from './dfaLoader.js';
 import { SyntaxError, SysMLErrorListener } from './errorListener.js';
 import { normalizeUtf16Columns } from './positionUtils.js';
@@ -14,9 +14,11 @@ export interface ParseResult {
     /** The token stream (for position lookup and semantic tokens) */
     tokenStream: CommonTokenStream;
     /** The parser instance, available to contextual completion providers. */
-    parser: SysMLv2Parser;
+    parser: GrammarParser;
     /** The lexer instance */
-    lexer: SysMLv2Lexer;
+    lexer: Lexer;
+    /** The document's language, whose grammar built the tree. */
+    language: LanguageDefinition;
     /** Syntax errors collected during parsing */
     errors: SyntaxError[];
     /** Timing breakdown */
@@ -30,7 +32,7 @@ function withUtf16Columns(text: string, result: ParseResult): ParseResult {
 }
 
 /**
- * Parse a SysML document from raw text.
+ * Parse a document from raw text, with the grammar of its language.
  *
  * Uses SLL prediction mode first (fast path). If SLL fails with a
  * parse error, falls back to LL mode for correct error recovery.
@@ -47,9 +49,14 @@ function withUtf16Columns(text: string, result: ParseResult): ParseResult {
  * If a pre-seeded DFA parse produces errors, the first file that
  * triggers this pays a small one-time penalty (~200-500 ms for the
  * LL computation).  All subsequent parses are fast.
+ *
+ * `language` defaults to SysML for the callers written before KerML had a
+ * grammar of its own, which parse SysML text only; the server always passes
+ * the document's language.
  */
-export function parseDocument(text: string): ParseResult {
-    const result = parseDocumentCore(text);
+export function parseDocument(text: string, language: LanguageDefinition = SYSML_LANGUAGE): ParseResult {
+    const result = parseDocumentCore(text, language);
+    const grammar = language.grammar;
 
     // If errors occurred and the DFA still has stale pre-seeded states,
     // clear ALL DFA states and retry with LL-only mode.  Pre-seeded
@@ -57,10 +64,10 @@ export function parseDocument(text: string): ParseResult {
     // Uses hasStaleDfaStates() so the retry fires even when a previous
     // successful parse already cleared the pre-seeded flag.
     // Reuse the lexer & token stream from the first attempt to skip re-lexing.
-    if (result.errors.length > 0 && hasStaleDfaStates()) {
-        markDfaNotPreSeeded();
-        clearAllDFAStates();
-        return withUtf16Columns(text, parseDocumentLL(text, result.lexer, result.tokenStream));
+    if (result.errors.length > 0 && hasStaleDfaStates(grammar)) {
+        markDfaNotPreSeeded(grammar);
+        clearAllDFAStates(grammar);
+        return withUtf16Columns(text, parseDocumentLL(text, language, result.lexer, result.tokenStream));
     }
 
     // First successful parse with pre-seeded DFA: the pre-seeded
@@ -68,23 +75,23 @@ export function parseDocument(text: string): ParseResult {
     // clear the flag so we don't re-enter the error retry branch on
     // future parses.  The pre-seeded edges remain in the DFA and
     // keep subsequent parses fast.
-    if (isDfaPreSeeded()) {
-        markDfaNotPreSeeded();
+    if (isDfaPreSeeded(grammar)) {
+        markDfaNotPreSeeded(grammar);
     }
 
     return withUtf16Columns(text, result);
 }
 
-function parseDocumentCore(text: string): ParseResult {
+function parseDocumentCore(text: string, language: LanguageDefinition): ParseResult {
     const inputStream = CharStream.fromString(text);
-    const lexer = new SysMLv2Lexer(inputStream);
+    const lexer = language.grammar.createLexer(inputStream);
     const tokenStream = new CommonTokenStream(lexer);
 
     const lexStart = Date.now();
     tokenStream.fill();
     const lexMs = Date.now() - lexStart;
 
-    const parser = new SysMLv2Parser(tokenStream);
+    const parser = language.grammar.createParser(tokenStream);
 
     // Collect errors instead of throwing
     const errorListener = new SysMLErrorListener();
@@ -125,6 +132,7 @@ function parseDocumentCore(text: string): ParseResult {
         tokenStream,
         parser,
         lexer,
+        language,
         errors: errorListener.getErrors(),
         timing: { lexMs, parseMs },
     };
@@ -141,8 +149,8 @@ function parseDocumentCore(text: string): ParseResult {
  * Reuses the lexer/token stream from the failed SLL attempt to
  * avoid re-lexing (tokens are immutable once fill() is called).
  */
-function parseDocumentLL(text: string, prevLexer?: SysMLv2Lexer, prevTokenStream?: CommonTokenStream): ParseResult {
-    let lexer: SysMLv2Lexer;
+function parseDocumentLL(text: string, language: LanguageDefinition, prevLexer?: Lexer, prevTokenStream?: CommonTokenStream): ParseResult {
+    let lexer: Lexer;
     let tokenStream: CommonTokenStream;
     let lexMs: number;
 
@@ -154,14 +162,14 @@ function parseDocumentLL(text: string, prevLexer?: SysMLv2Lexer, prevTokenStream
         lexMs = 0;
     } else {
         const inputStream = CharStream.fromString(text);
-        lexer = new SysMLv2Lexer(inputStream);
+        lexer = language.grammar.createLexer(inputStream);
         tokenStream = new CommonTokenStream(lexer);
         const lexStart = Date.now();
         tokenStream.fill();
         lexMs = Date.now() - lexStart;
     }
 
-    const parser = new SysMLv2Parser(tokenStream);
+    const parser = language.grammar.createParser(tokenStream);
     const errorListener = new SysMLErrorListener();
     lexer.removeErrorListeners();
     parser.removeErrorListeners();
@@ -186,45 +194,50 @@ function parseDocumentLL(text: string, prevLexer?: SysMLv2Lexer, prevTokenStream
         tokenStream,
         parser,
         lexer,
+        language,
         errors: errorListener.getErrors(),
         timing: { lexMs, parseMs },
     };
 }
 
 // ── Batch parsing with instance reuse ───────────────────────────────
-// Reuses a single SysMLv2Lexer and SysMLv2Parser instance across
+// Reuses a single lexer and parser instance across
 // multiple files to avoid per-file constructor overhead.  The DFA
 // cache is static (shared across all instances anyway), but the
 // lexer/parser objects themselves carry non-trivial state that is
 // expensive to re-initialise 279+ times during a workspace scan.
 
-/** Shared lexer instance for batch parsing — lazily created. */
-let _batchLexer: SysMLv2Lexer | undefined;
-/** Shared parser instance for batch parsing — lazily created. */
-let _batchParser: SysMLv2Parser | undefined;
+/** Shared lexer instance for batch parsing, one per grammar — lazily created. */
+const _batchLexers = new Map<GrammarBinding, Lexer>();
+/** Shared parser instance for batch parsing, one per grammar — lazily created. */
+const _batchParsers = new Map<GrammarBinding, GrammarParser>();
 /** Shared error strategy instances to avoid per-parse allocation. */
 const _batchBailStrategy = new BailErrorStrategy();
 const _batchDefaultStrategy = new DefaultErrorStrategy();
 
-function getBatchLexer(input: CharStream): SysMLv2Lexer {
-    if (!_batchLexer) {
-        _batchLexer = new SysMLv2Lexer(input);
+function getBatchLexer(input: CharStream, grammar: GrammarBinding): Lexer {
+    let lexer = _batchLexers.get(grammar);
+    if (!lexer) {
+        lexer = grammar.createLexer(input);
+        _batchLexers.set(grammar, lexer);
     } else {
-        _batchLexer.inputStream = input;
-        _batchLexer.reset();
+        lexer.inputStream = input;
+        lexer.reset();
     }
-    _batchLexer.removeErrorListeners();
-    return _batchLexer;
+    lexer.removeErrorListeners();
+    return lexer;
 }
 
-function getBatchParser(tokenStream: CommonTokenStream): SysMLv2Parser {
-    if (!_batchParser) {
-        _batchParser = new SysMLv2Parser(tokenStream);
+function getBatchParser(tokenStream: CommonTokenStream, grammar: GrammarBinding): GrammarParser {
+    let parser = _batchParsers.get(grammar);
+    if (!parser) {
+        parser = grammar.createParser(tokenStream);
+        _batchParsers.set(grammar, parser);
     } else {
-        _batchParser.tokenStream = tokenStream;
+        parser.tokenStream = tokenStream;
     }
-    _batchParser.removeErrorListeners();
-    return _batchParser;
+    parser.removeErrorListeners();
+    return parser;
 }
 
 /**
@@ -242,17 +255,19 @@ function getBatchParser(tokenStream: CommonTokenStream): SysMLv2Parser {
  * instances, so callers must NOT hold references across multiple calls.
  * The DocumentManager only retains tree + tokenStream + errors, which
  * is fine.
+ *
+ * `language` defaults to SysML, as for `parseDocument`.
  */
-export function parseDocumentBatch(text: string): ParseResult {
+export function parseDocumentBatch(text: string, language: LanguageDefinition = SYSML_LANGUAGE): ParseResult {
     const inputStream = CharStream.fromString(text);
-    const lexer = getBatchLexer(inputStream);
+    const lexer = getBatchLexer(inputStream, language.grammar);
     const tokenStream = new CommonTokenStream(lexer);
 
     const lexStart = Date.now();
     tokenStream.fill();
     const lexMs = Date.now() - lexStart;
 
-    const parser = getBatchParser(tokenStream);
+    const parser = getBatchParser(tokenStream, language.grammar);
     const errorListener = new SysMLErrorListener();
 
     let tree: ParserRuleContext | null = null;
@@ -291,22 +306,23 @@ export function parseDocumentBatch(text: string): ParseResult {
 
     // If errors occurred and the DFA still has stale pre-seeded states,
     // clear ALL DFA states and retry with LL-only mode.
-    if (errors.length > 0 && hasStaleDfaStates()) {
-        markDfaNotPreSeeded();
-        clearAllDFAStates();
-        return withUtf16Columns(text, parseDocumentBatchLL(text, lexer, tokenStream, lexMs));
+    if (errors.length > 0 && hasStaleDfaStates(language.grammar)) {
+        markDfaNotPreSeeded(language.grammar);
+        clearAllDFAStates(language.grammar);
+        return withUtf16Columns(text, parseDocumentBatchLL(text, language, lexer, tokenStream, lexMs));
     }
 
     // Pre-seeded DFA working correctly — clear the flag but keep the
     // DFA edges for future parses.
-    if (isDfaPreSeeded()) {
-        markDfaNotPreSeeded();
+    if (isDfaPreSeeded(language.grammar)) {
+        markDfaNotPreSeeded(language.grammar);
     }
 
     return withUtf16Columns(text, {
         tree,
         tokenStream,
         parser,
+        language,
         lexer,
         errors,
         timing: { lexMs, parseMs },
@@ -319,12 +335,13 @@ export function parseDocumentBatch(text: string): ParseResult {
  */
 function parseDocumentBatchLL(
     _text: string,
-    lexer: SysMLv2Lexer,
+    language: LanguageDefinition,
+    lexer: Lexer,
     tokenStream: CommonTokenStream,
     lexMs: number,
 ): ParseResult {
     tokenStream.seek(0);
-    const parser = getBatchParser(tokenStream);
+    const parser = getBatchParser(tokenStream, language.grammar);
     const errorListener = new SysMLErrorListener();
     parser.addErrorListener(errorListener);
 
@@ -346,6 +363,7 @@ function parseDocumentBatchLL(
         tokenStream,
         parser,
         lexer,
+        language,
         errors: errorListener.getErrors(),
         timing: { lexMs, parseMs },
     };

@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { displayName, isAnonymous, type SysMLSymbol } from '../../server/src/symbols/sysmlElements.js';
+import { displayName, isAnonymous, type SysMLSymbol, SysMLElementKind } from '../../server/src/symbols/sysmlElements.js';
+import { TextDocument } from 'vscode-languageserver-textdocument';
+import { DocumentManager } from '../../server/src/documentManager.js';
 
 /** Helper: parse text and build a symbol table */
 async function buildST(text: string, uri = 'test://test.sysml') {
@@ -40,7 +42,7 @@ package Repro {
         for (const [name, typeName] of [['a', 'A'], ['b', 'B']]) {
             const usage = st.getSymbol(`Repro::Car::${name}`);
             expect(usage).toBeDefined();
-            expect(usage!.kind).toBe('calc');
+            expect(usage!.kind.keyword).toBe('calc');
             expect(usage!.typeNames).toEqual([typeName]);
             const parameter = st.getSymbol(`Repro::Car::${name}::engine`);
             expect(parameter).toBeDefined();
@@ -152,7 +154,7 @@ package Demo {
         expect(result.errors).toHaveLength(0);
         const source = st.findByName('a');
         expect(source).toHaveLength(1);
-        expect(source[0].kind).toBe('part');
+        expect(source[0].kind.keyword).toBe('part');
         expect(source[0].typeNames).toContain('Source');
     });
 
@@ -168,7 +170,7 @@ package Demo {
         expect(result.errors).toHaveLength(0);
         const connection = st.findByName('link');
         expect(connection).toHaveLength(1);
-        expect(connection[0].kind).toBe('connection');
+        expect(connection[0].kind.keyword).toBe('connection');
     });
 
     it('should extract item flows without mistaking payloads or endpoints for declared names', async () => {
@@ -182,7 +184,7 @@ package Demo {
 `);
 
         expect(result.errors).toHaveLength(0);
-        const flows = st.getSymbolsForUri('test://test.sysml').filter(s => s.kind === 'flow');
+        const flows = st.getSymbolsForUri('test://test.sysml').filter(s => s.kind.keyword === 'flow');
         expect(flows).toHaveLength(2);
         expect(flows.map(flow => [flow.name, isAnonymous(flow), flow.typeNames, flow.flowDetails])).toEqual([
             [
@@ -225,7 +227,7 @@ package Demo {
 `);
 
         expect(result.errors).toHaveLength(0);
-        const flows = st.getSymbolsForUri('test://test.sysml').filter(s => s.kind === 'flow');
+        const flows = st.getSymbolsForUri('test://test.sysml').filter(s => s.kind.keyword === 'flow');
         expect(flows.map(flow => [flow.name, isAnonymous(flow), displayName(flow)])).toEqual([
             ['', true, 'source.output→target.input'],
             ['outgoing', false, '<f1> outgoing'],
@@ -247,7 +249,7 @@ package Demo {
 
         expect(result.errors).toHaveLength(0);
         const flows = st.getSymbolsForUri('test://test.sysml').filter(s =>
-            s.kind === 'flow' || s.kind === 'succession flow',
+            s.kind.keyword === 'flow' || s.kind.keyword === 'succession flow',
         );
         const typed = flows.find(flow => flow.name === 'f');
         expect(typed?.typeNames).toEqual(['F']);
@@ -263,7 +265,7 @@ package Demo {
         expect(untyped?.flowDetails?.itemType).toBeUndefined();
         expect(untyped?.flowDetails?.payloadDeclared).toBe(true);
 
-        const succession = flows.find(flow => flow.kind === 'succession flow');
+        const succession = flows.find(flow => flow.kind.keyword === 'succession flow');
         expect(succession?.flowDetails).toEqual({
             payloadDeclared: false,
             source: 'producer',
@@ -284,7 +286,7 @@ package Demo {
 `);
 
         expect(result.errors).toHaveLength(0);
-        const flowDefs = st.getSymbolsForUri('test://test.sysml').filter(s => s.kind === 'flow def');
+        const flowDefs = st.getSymbolsForUri('test://test.sysml').filter(s => s.kind.keyword === 'flow def');
         expect(flowDefs.map(def => [def.qualifiedName, def.shortName, def.typeNames])).toEqual([
             ['Demo::Transfer', undefined, []],
             ['Demo::FuelFlow', 'ff', ['Transfer']],
@@ -308,12 +310,12 @@ package Demo {
 `);
 
         expect(result.errors).toHaveLength(0);
-        const messages = st.getSymbolsForUri('test://test.sysml').filter(s => s.kind === 'flow');
+        const messages = st.getSymbolsForUri('test://test.sysml').filter(s => s.kind.keyword === 'flow');
         expect(messages.map(message => [message.name, isAnonymous(message), displayName(message), message.flowDetails])).toEqual([
             ['m1', false, 'm1', { itemType: 'Fuel', payloadDeclared: true, source: 'tank.fuelSent', target: 'engine.fuelReceived', isMessage: true }],
             ['', true, 'tank.fuelSent→engine.fuelReceived', { itemType: 'Fuel', payloadDeclared: true, source: 'tank.fuelSent', target: 'engine.fuelReceived', isMessage: true }],
         ]);
-        expect(st.findByName('Fuel').map(fuel => fuel.kind)).toEqual(['item def']);
+        expect(st.findByName('Fuel').map(fuel => fuel.kind.keyword)).toEqual(['item def']);
     });
 
     it('should read every message form: named payload, plain-name ends, typed, payload only, bare, and in an occurrence', async () => {
@@ -339,7 +341,7 @@ package Demo {
 `);
 
         expect(result.errors).toHaveLength(0);
-        const messages = st.getSymbolsForUri('test://test.sysml').filter(s => s.kind === 'flow');
+        const messages = st.getSymbolsForUri('test://test.sysml').filter(s => s.kind.keyword === 'flow');
         expect(messages.map(m => [displayName(m), m.typeNames, m.flowDetails])).toEqual([
             ['m1', [], { itemType: 'Fuel', payloadDeclared: true, source: 'tank.sent', target: 'engine.received', isMessage: true }],
             ['m2', [], { payloadDeclared: false, source: 'tank', target: 'engine', isMessage: true }],
@@ -368,7 +370,7 @@ package Demo {
 `);
 
         expect(result.errors).toHaveLength(0);
-        const flows = st.getSymbolsForUri('test://test.sysml').filter(s => s.kind === 'flow');
+        const flows = st.getSymbolsForUri('test://test.sysml').filter(s => s.kind.keyword === 'flow');
         expect(flows.map(f => [f.flowDetails?.itemType, f.flowDetails?.payloadDeclared])).toEqual([
             ['P::Fuel', true],
             ['P::Fuel', true],
@@ -392,7 +394,7 @@ package Demo {
 `);
 
         expect(result.errors).toHaveLength(0);
-        const successions = st.getSymbolsForUri('test://test.sysml').filter(s => s.kind === 'succession flow');
+        const successions = st.getSymbolsForUri('test://test.sysml').filter(s => s.kind.keyword === 'succession flow');
         expect(successions.map(s => [displayName(s), s.typeNames, s.flowDetails])).toEqual([
             ['focus.image→shoot.image', [], { payloadDeclared: false, source: 'focus.image', target: 'shoot.image' }],
             ['sf', ['ImageFlow'], { itemType: 'Image', payloadDeclared: true, source: 'focus.image', target: 'shoot.image' }],
@@ -413,7 +415,7 @@ package Demo {
 `);
 
         expect(result.errors).toHaveLength(0);
-        const flows = st.getSymbolsForUri('test://test.sysml').filter(s => s.kind === 'flow');
+        const flows = st.getSymbolsForUri('test://test.sysml').filter(s => s.kind.keyword === 'flow');
         expect(flows.map(f => [displayName(f), f.flowDetails?.source, f.flowDetails?.target])).toEqual([
             ['flow1_2', 'a1.item1', 'a2.item2'],
             ['source.item1.subItem1→target.item2.subItem1', 'source.item1.subItem1', 'target.item2.subItem1'],
@@ -444,11 +446,11 @@ package Demo {
         // `interface source.p1 to target.p1;` declares no name -- `source` is an endpoint reference,
         // so the interface is labelled after the whole path instead, and flagged as anonymous. It has
         // no qualified name (KerML), is found by its symbol ID, and its declaration is not looked up.
-        expect(st.findByName('source').filter((s) => s.kind === 'interface')).toHaveLength(0);
+        expect(st.findByName('source').filter((s) => s.kind.keyword === 'interface')).toHaveLength(0);
         const symbols = st.getSymbolsForUri('test://test.sysml');
         for (const [path, line] of [['interface source.p1 to target.p1', 13], ['interface source.p2 to target.p2', 14]] as const) {
             const [iface] = symbols.filter((s) => s.declaration === path);
-            expect(iface?.kind).toBe('interface');
+            expect(iface?.kind.keyword).toBe('interface');
             expect(iface?.name).toBe('');
             expect(isAnonymous(iface)).toBe(true);
             expect(iface?.qualifiedName).toBeUndefined();
@@ -475,7 +477,7 @@ package Demo {
 `);
 
         expect(result.errors).toHaveLength(0);
-        const named = st.getSymbolsForUri('test://test.sysml').filter((s) => s.kind === 'interface');
+        const named = st.getSymbolsForUri('test://test.sysml').filter((s) => s.kind.keyword === 'interface');
         // Fan-out from the same end differs by its other end.
         expect(named.map((s) => s.declaration)).toEqual(['interface a.pa to b.pb', 'interface a.pa to c.pc']);
         expect(named.every((s) => isAnonymous(s))).toBe(true);
@@ -504,7 +506,7 @@ package Demo {
         expect(result.errors).toHaveLength(0);
         const link = st.findByName('link');
         expect(link).toHaveLength(1);
-        expect(link[0].kind).toBe('interface');
+        expect(link[0].kind.keyword).toBe('interface');
         expect(link[0].typeNames).toContain('I');
     });
 
@@ -521,9 +523,9 @@ package Demo {
 
         expect(result.errors).toHaveLength(0);
         const sourceState = st.getSymbol('Demo::Machine::a');
-        expect(sourceState?.kind).toBe('state');
+        expect(sourceState?.kind.keyword).toBe('state');
 
-        const transition = st.getAllSymbols().find(s => s.kind === 'transition');
+        const transition = st.getAllSymbols().find(s => s.kind.keyword === 'transition');
         expect(transition).toMatchObject({
             source: 'a',
             target: 'b',
@@ -547,7 +549,7 @@ package Demo {
 
         expect(result.errors).toHaveLength(0);
         expect(st.findByName('aToB')[0]).toMatchObject({
-            kind: 'transition',
+            kind: SysMLElementKind.TransitionUsage,
             source: 'a',
             target: 'b',
             transitionTrigger: 'Tick',
@@ -571,7 +573,7 @@ package Demo {
 `);
 
         expect(result.errors).toHaveLength(0);
-        const transitions = st.getAllSymbols().filter(s => s.kind === 'transition');
+        const transitions = st.getAllSymbols().filter(s => s.kind.keyword === 'transition');
         expect(transitions).toHaveLength(5);
         for (const transition of transitions) {
             expect(transition.typeNames).toEqual(['Command']);
@@ -1371,7 +1373,7 @@ part def A {
         ]);
         const topLevelAs = st.getAllSymbols().filter(s => s.name === 'A' && s.parentId === undefined);
         expect(topLevelAs).toHaveLength(2);
-        expect(topLevelAs.map(s => s.kind).sort()).toEqual(['package', 'part def']);
+        expect(topLevelAs.map(s => s.kind.keyword).sort()).toEqual(['package', 'part def']);
         // Each declaration's own child is still present too -- neither was
         // dropped along with its parent.
         expect(st.getAllSymbols().some(s => s.qualifiedName === 'A::B')).toBe(true);
@@ -1407,8 +1409,8 @@ part def NotA {
 
         const topLevelAs = st.getAllSymbols().filter(s => s.name === 'A' && s.parentId === undefined);
         expect(topLevelAs).toHaveLength(1);
-        expect(topLevelAs[0].kind).toBe('package');
-        expect(st.getSymbol('A')?.kind).toBe('package');
+        expect(topLevelAs[0].kind.keyword).toBe('package');
+        expect(st.getSymbol('A')?.kind.keyword).toBe('package');
     });
 
     it('goes back to a single "A" when the *package* side is removed instead, leaving the non-package sibling', async () => {
@@ -1432,8 +1434,8 @@ package NotA {
 
         const topLevelAs = st.getAllSymbols().filter(s => s.name === 'A' && s.parentId === undefined);
         expect(topLevelAs).toHaveLength(1);
-        expect(topLevelAs[0].kind).toBe('part def');
-        expect(st.getSymbol('A')?.kind).toBe('part def');
+        expect(topLevelAs[0].kind.keyword).toBe('part def');
+        expect(st.getSymbol('A')?.kind.keyword).toBe('part def');
     });
 });
 
@@ -1510,7 +1512,7 @@ package Demo {
     it('labels each with its declaration as written', async () => {
         const { st, result } = await buildST(text);
         expect(result.errors).toHaveLength(0);
-        const connections = st.getSymbolsForUri('test://test.sysml').filter((s) => s.kind === 'connection');
+        const connections = st.getSymbolsForUri('test://test.sysml').filter((s) => s.kind.keyword === 'connection');
         // binary, fan-out from the same end, n-ary, and an end with its own name
         expect(connections.map((s) => s.declaration)).toEqual(['connect a.p to b.p', 'connect a.p to c.p', 'connect (a.q, b.p, c.p, d.p)', 'connect e ::> d.p to b.p']);
         expect(connections.every((s) => isAnonymous(s))).toBe(true);
@@ -1527,13 +1529,13 @@ package Demo {
 }
 `);
         expect(result.errors).toHaveLength(0);
-        const connections = st.getSymbolsForUri('test://test.sysml').filter((s) => s.kind === 'connection');
+        const connections = st.getSymbolsForUri('test://test.sysml').filter((s) => s.kind.keyword === 'connection');
         expect(connections.map((s) => [s.declaration, isAnonymous(s)])).toEqual([['connect a.p to b.p', true], ['connect a.p to b.p', true]]);
         expect(connections.every((s) => s.qualifiedName === undefined)).toBe(true);
         // Neither shadows the other: each has its own symbol ID and is registered under it.
         expect(new Set(connections.map((s) => s.symbolId)).size).toBe(2);
         for (const connection of connections) expect(st.getSymbolById(connection.symbolId!)).toBe(connection);
-        expect(st.getAllSymbols().filter((s) => s.kind === 'connection')).toHaveLength(2);
+        expect(st.getAllSymbols().filter((s) => s.kind.keyword === 'connection')).toHaveLength(2);
     });
 
     // A quoted name may spell out an anonymous connection's declaration exactly; in either source order,
@@ -1551,7 +1553,7 @@ package Demo {
 }
 `);
             expect(result.errors).toHaveLength(0);
-            const connections = st.getSymbolsForUri('test://test.sysml').filter((s) => s.kind === 'connection');
+            const connections = st.getSymbolsForUri('test://test.sysml').filter((s) => s.kind.keyword === 'connection');
             const declared = connections.find((s) => !isAnonymous(s))!;
             const anonymous = connections.find((s) => isAnonymous(s))!;
             expect([declared.name, anonymous.declaration]).toEqual(['connect a.p to b.p', 'connect a.p to b.p']);
@@ -1573,7 +1575,7 @@ package Demo {
 
     it('keeps the ends\' own parts as they are', async () => {
         const { st } = await buildST(text);
-        expect(st.findByName('a').map((s) => s.kind)).toEqual(['part']);
+        expect(st.findByName('a').map((s) => s.kind.keyword)).toEqual(['part']);
     });
 });
 
@@ -1588,14 +1590,14 @@ package Demo {
 }
 `);
         expect(result.errors).toHaveLength(0);
-        const allocations = st.getSymbolsForUri('test://test.sysml').filter((s) => s.kind === 'allocation');
+        const allocations = st.getSymbolsForUri('test://test.sysml').filter((s) => s.kind.keyword === 'allocation');
         expect(allocations.map((s) => [s.name, s.declaration, s.qualifiedName])).toEqual([
             ['', 'allocate a to b', undefined],
             ['', 'allocate a to c', undefined],
             ['named', undefined, 'Demo::named'],
         ]);
         // The first end keeps its own name: only the part is found by it.
-        expect(st.findByName('a').map((s) => s.kind)).toEqual(['part']);
+        expect(st.findByName('a').map((s) => s.kind.keyword)).toEqual(['part']);
 
         const { findConflicts } = await import('../../server/src/symbols/namespaceResolver.js');
         expect(findConflicts(st.getIndexes()).size).toBe(0);
@@ -1622,9 +1624,9 @@ package Demo {
         expect(result.errors).toHaveLength(0);
         const running = st.getSymbol('Demo::Machine::running')!;
         expect(['arrive', 'work', 'leave'].map(name => st.getSymbol(`Demo::Machine::running::${name}`))).toMatchObject([
-            { kind: 'perform action', typeNames: ['Arrive'], parentId: running.symbolId },
-            { kind: 'perform action', typeNames: ['Work'], parentId: running.symbolId },
-            { kind: 'perform action', typeNames: ['Leave'], parentId: running.symbolId },
+            { kind: SysMLElementKind.PerformActionUsage, typeNames: ['Arrive'], parentId: running.symbolId },
+            { kind: SysMLElementKind.PerformActionUsage, typeNames: ['Work'], parentId: running.symbolId },
+            { kind: SysMLElementKind.PerformActionUsage, typeNames: ['Leave'], parentId: running.symbolId },
         ]);
     });
 });
@@ -1645,7 +1647,7 @@ package Demo {
     it('names each after its states, keeps them apart, and never lets a quoted declared name shadow one', async () => {
         const { st, result } = await buildST(text);
         expect(result.errors).toHaveLength(0);
-        const transitions = st.getSymbolsForUri('test://test.sysml').filter((s) => s.kind === 'transition');
+        const transitions = st.getSymbolsForUri('test://test.sysml').filter((s) => s.kind.keyword === 'transition');
         expect(transitions.map((s) => [s.name, s.declaration, s.qualifiedName])).toEqual([
             ['', 'transition first s1 then s2', undefined],
             ['', 'transition first s1 then s2', undefined],
@@ -1697,7 +1699,7 @@ package Demo {
         const all = st.getAllSymbols();
         const shared = all.filter((s) => s.declaration === 'interface a.pa to b.pb' || s.declaration === 'connect a.pa to b.pb');
         for (const kind of ['interface', 'connection']) {
-            expect(shared.filter((s) => s.kind === kind).map((s) => isAnonymous(s))).toEqual([true, true]);
+            expect(shared.filter((s) => s.kind.keyword === kind).map((s) => isAnonymous(s))).toEqual([true, true]);
         }
         expect(shared.every((s) => s.qualifiedName === undefined)).toBe(true);
         expect(new Set(shared.map((s) => s.symbolId)).size).toBe(4);
@@ -1726,7 +1728,7 @@ describe('anonymous elements indexed by symbol ID', () => {
 }
 `;
     const anonymousInterface = (st: { getSymbolsForUri(uri: string): SysMLSymbol[] }) =>
-        st.getSymbolsForUri('test://test.sysml').find((s) => s.kind === 'interface')!;
+        st.getSymbolsForUri('test://test.sysml').find((s) => s.kind.keyword === 'interface')!;
 
     /** `anonymousText` plus a declared part quoted like the anonymous interface's declaration; `qualifiedName` is the part's. */
     async function buildCollision() {
@@ -1760,7 +1762,7 @@ describe('anonymous elements indexed by symbol ID', () => {
         const iface = anonymousInterface(st);
         const declared = st.getSymbolsForUri('test://test.sysml').find((s) => s.qualifiedName === qualifiedName)!;
         expect(iface.qualifiedName).toBeUndefined();
-        expect(declared.kind).toBe('part');
+        expect(declared.kind.keyword).toBe('part');
         expect(st.getSymbol(qualifiedName)).toBe(declared);
         expect(st.getSymbolById(iface.symbolId!)).toBe(iface);
 
@@ -1871,10 +1873,10 @@ describe('anonymous elements indexed by symbol ID', () => {
             const indexes = buildSymbolIndexes(st.getAllSymbols());
             const members = new NamespaceResolver().getResolvedMembers(st.getSymbol('Demo')!, indexes);
             for (const [name, kind] of [['interface a.p to b.p', 'interface'], ['allocate a to b', 'allocation']] as const) {
-                const anonymous = st.getSymbolsForUri('test://test.sysml').find((s) => s.kind === kind)!;
+                const anonymous = st.getSymbolsForUri('test://test.sysml').find((s) => s.kind.keyword === kind)!;
                 expect([anonymous.declaration, isAnonymous(anonymous)]).toEqual([name, true]);
                 const declared = st.getSymbol(`Demo::${name}`)!;
-                expect([declared.kind, isAnonymous(declared)]).toEqual(['part def', false]);
+                expect([declared.kind.keyword, isAnonymous(declared)]).toEqual(['part def', false]);
                 expect(st.findByName(name)).toEqual([declared]);
                 expect(indexes.byName.get(name)).toEqual([declared]);
                 expect(members.get(name)?.map((m) => m.symbol)).toEqual([declared]);
@@ -1889,7 +1891,7 @@ describe('anonymous elements indexed by symbol ID', () => {
         const id = anonymousInterface(st).symbolId!;
         st.build('test://test.sysml', parseDocument(text.replace('interface a.p to b.p { attribute w; }', '')));
         expect(st.getSymbolById(id)).toBeUndefined();
-        expect(st.getSymbol(qualifiedName)?.kind).toBe('part');
+        expect(st.getSymbol(qualifiedName)?.kind.keyword).toBe('part');
         expect(st.getAllSymbols().some((s) => isAnonymous(s))).toBe(false);
     });
 });
@@ -1939,6 +1941,8 @@ describe('quoted names with a colon or keyword', () => {
             }
         }
         expect(packageContext).toBeDefined();
+        // A tree is read with its document's language, as `collect` sets it.
+        st['currentLanguage'] = result.language;
         const masked = st['maskedDeclaration'](packageContext!);
         expect(masked.text).toBe("package'0'");
         expect(masked.quotedName("'0'")).toBe("Structure: { then ' Context");
@@ -2029,6 +2033,8 @@ package P {
             }
         }
         expect(attribute).toBeDefined();
+        // A tree is read with its document's language, as `collect` sets it.
+        st['currentLanguage'] = result.language;
         const masked = st['maskedDeclaration'](attribute!);
         expect(masked.text).toBe("attributereferenceUnit:'0'");
         expect(masked.quotedName("'1'")).toBeUndefined();
@@ -2043,7 +2049,7 @@ package P {
 });
 
 describe('isAnonymous and displayName', () => {
-    const base = { kind: 'connection' as SysMLSymbol['kind'], symbolId: 'id', range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } }, selectionRange: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } }, uri: 'test://t.sysml', typeNames: [], specializationNames: [], children: [] };
+    const base = { kind: SysMLElementKind.ConnectionUsage as SysMLSymbol['kind'], symbolId: 'id', range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } }, selectionRange: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } }, uri: 'test://t.sysml', typeNames: [], specializationNames: [], children: [] };
 
     it('calls an element anonymous when it has neither a name nor a short name', async () => {
         const { displayName } = await import('../../server/src/symbols/sysmlElements.js');
@@ -2059,7 +2065,7 @@ describe('isAnonymous and displayName', () => {
         expect(displayName({ ...base, name: '', declaration: 'connection : C connect a.p to b.p', specialization: ': C', ends: ['a.p', 'b.p'] } as SysMLSymbol)).toBe(': C');
         expect(displayName({ ...base, name: '', declaration: 'connect a.p to b.p', ends: ['a.p', 'b.p'] } as SysMLSymbol)).toBe('a.p→b.p');
         expect(displayName({ ...base, name: '', declaration: 'connect (a, b, c)', ends: ['a', 'b', 'c'] } as SysMLSymbol)).toBe('a-b-c');
-        expect(displayName({ ...base, kind: 'transition' as SysMLSymbol['kind'], name: '', declaration: 'transition first s1 then s2', source: 's1', target: 's2' } as SysMLSymbol)).toBe('s1→s2');
+        expect(displayName({ ...base, kind: SysMLElementKind.TransitionUsage as SysMLSymbol['kind'], name: '', declaration: 'transition first s1 then s2', source: 's1', target: 's2' } as SysMLSymbol)).toBe('s1→s2');
         expect(displayName({ ...base, name: '', declaration: 'connection' } as SysMLSymbol)).toBe('connection');
         expect(displayName({ ...base, name: '' } as SysMLSymbol)).toBe('connection');
     });
@@ -2086,7 +2092,7 @@ describe('isAnonymous and displayName', () => {
     it('gives a typed element without a name or ends no name, its declaration, and a symbol ID through its owner', async () => {
         const { st, result } = await buildST('package Demo { connection def Cn; connection : Cn; }');
         expect(result.errors).toHaveLength(0);
-        const connection = st.getSymbolsForUri('test://test.sysml').find((s) => s.kind === 'connection')!;
+        const connection = st.getSymbolsForUri('test://test.sysml').find((s) => s.kind.keyword === 'connection')!;
         expect([connection.name, connection.declaration, connection.qualifiedName, isAnonymous(connection)]).toEqual(['', 'connection : Cn', undefined, true]);
         expect(st.getOwner(connection)).toBe(st.getSymbol('Demo'));
         expect(st.findByName('')).toEqual([]);
@@ -2118,10 +2124,10 @@ describe('anonymous usages and definitions', () => {
         const { st, result } = await build(body);
         expect(result.errors).toEqual([]);
         const [element] = membersOfW(st);
-        expect([element.kind, element.name, element.declaration, element.qualifiedName, isAnonymous(element)]).toEqual([kind, '', declaration, undefined, true]);
+        expect([element.kind.keyword, element.name, element.declaration, element.qualifiedName, isAnonymous(element)]).toEqual([kind, '', declaration, undefined, true]);
         // The type, or the feature it subsets, keeps its own name.
-        expect(st.findByName('Q').map((s) => s.kind)).toEqual(['port def']);
-        expect(st.findByName('P').map((s) => s.kind)).toEqual(['part def']);
+        expect(st.findByName('Q').map((s) => s.kind.keyword)).toEqual(['port def']);
+        expect(st.findByName('P').map((s) => s.kind.keyword)).toEqual(['part def']);
     });
 
     it.each([
@@ -2175,7 +2181,7 @@ package Demo {
 
         expect(result.errors).toHaveLength(0);
         const members = st.getSymbolsForUri('test://test.sysml').filter(s => st.getOwner(s)?.qualifiedName === 'Demo::P');
-        expect(members.map(s => [s.qualifiedName, s.kind, s.typeNames, s.multiplicity])).toEqual([
+        expect(members.map(s => [s.qualifiedName, s.kind.keyword, s.typeNames, s.multiplicity])).toEqual([
             ['Demo::P::r', 'ref', ['A'], undefined],
             ['Demo::P::x', 'ref', ['A'], undefined],
             ['Demo::P::y', 'ref', ['A'], undefined],
@@ -2198,7 +2204,7 @@ package Demo {
 }
 `);
 
-        expect(st.getAllSymbols().filter(s => s.kind === 'ref').map(s => s.qualifiedName)).toEqual([
+        expect(st.getAllSymbols().filter(s => s.kind.keyword === 'ref').map(s => s.qualifiedName)).toEqual([
             'Demo::Act::item1', 'Demo::Act::item2', 'Demo::act::p',
         ]);
     });
@@ -2215,7 +2221,7 @@ package Demo {
 `);
 
         const [x] = st.getAllSymbols().filter(s => st.getOwner(s)?.qualifiedName === 'Demo::q');
-        expect([x.qualifiedName, x.kind, isAnonymous(x)]).toEqual(['Demo::q::x', 'ref', false]);
+        expect([x.qualifiedName, x.kind.keyword, isAnonymous(x)]).toEqual(['Demo::q::x', 'ref', false]);
     });
 
     it('should give a body without a declaration an anonymous reference usage owning its members', async () => {
@@ -2229,7 +2235,7 @@ package Demo {
 `);
 
         expect(result.errors).toHaveLength(0);
-        const anonymous = st.getAllSymbols().find(s => s.kind === 'ref')!;
+        const anonymous = st.getAllSymbols().find(s => s.kind.keyword === 'ref')!;
         expect([isAnonymous(anonymous), displayName(anonymous), st.getOwner(anonymous)?.qualifiedName]).toEqual([true, 'ref', 'Demo']);
         expect(st.findByName('w').map(w => w.parentId)).toEqual([anonymous.symbolId]);
     });
@@ -2250,7 +2256,7 @@ package Demo {
 `);
 
         expect(result.errors.length).toBeGreaterThan(0);
-        expect(st.getAllSymbols().filter(s => s.kind === 'ref')).toEqual([]);
+        expect(st.getAllSymbols().filter(s => s.kind.keyword === 'ref')).toEqual([]);
     });
 
     it('should read every declaration form of a usage without a kind keyword', async () => {
@@ -2272,7 +2278,7 @@ package Demo {
 
         expect(result.errors).toHaveLength(0);
         const members = st.getSymbolsForUri('test://test.sysml').filter(s => st.getOwner(s)?.qualifiedName === 'Demo::b2');
-        expect(members.map(s => [s.name, s.kind, s.shortName, s.typeNames, s.multiplicity])).toEqual([
+        expect(members.map(s => [s.name, s.kind.keyword, s.shortName, s.typeNames, s.multiplicity])).toEqual([
             // As for any usage kind, a `:>>` redefinition is also listed with the type names.
             ['mass', 'ref', undefined, ['mass'], undefined],
             ['x', 'ref', undefined, [], undefined],
@@ -2337,7 +2343,7 @@ package Demo {
 `);
 
         expect(result.errors).toHaveLength(0);
-        const refs = st.getAllSymbols().filter(s => s.kind === 'ref').sort((a, b) => a.range.start.line - b.range.start.line);
+        const refs = st.getAllSymbols().filter(s => s.kind.keyword === 'ref').sort((a, b) => a.range.start.line - b.range.start.line);
         expect(refs.map(s => [st.getOwner(s)?.name, s.name, displayName(s), s.typeNames])).toEqual([
             ['Double', 'v', 'v', ['Real']],
             ['Double', '', ': Real', ['Real']],
@@ -2372,7 +2378,7 @@ package Demo {
 `);
 
         expect(result.errors).toHaveLength(0);
-        expect(st.getAllSymbols().filter(s => s.kind === 'ref')).toEqual([]);
+        expect(st.getAllSymbols().filter(s => s.kind.keyword === 'ref')).toEqual([]);
     });
 
     it('should give a lone `;` an anonymous reference usage symbol, an empty usage by the grammar', async () => {
@@ -2386,7 +2392,7 @@ package Demo {
 `);
 
         expect(result.errors).toHaveLength(0);
-        const refs = st.getAllSymbols().filter(s => s.kind === 'ref');
+        const refs = st.getAllSymbols().filter(s => s.kind.keyword === 'ref');
         expect(refs.map(s => [isAnonymous(s), displayName(s), st.getOwner(s)?.qualifiedName])).toEqual([[true, 'ref', 'Demo::P']]);
     });
 
@@ -2410,7 +2416,7 @@ package Demo {
         expect(result.errors).toHaveLength(0);
         const variants = st.getAllSymbols().filter(s => st.getOwner(s)?.qualifiedName === 'Demo::itemChoice')
             .sort((a, b) => a.range.start.line - b.range.start.line);
-        expect(variants.map(s => [s.qualifiedName, s.kind, isAnonymous(s), s.specializationNames])).toEqual([
+        expect(variants.map(s => [s.qualifiedName, s.kind.keyword, isAnonymous(s), s.specializationNames])).toEqual([
             ['Demo::itemChoice::part1', 'ref', false, []],
             ['Demo::itemChoice::item1', 'ref', false, []],
             ['Demo::itemChoice::q', 'ref', false, []],
@@ -2418,7 +2424,7 @@ package Demo {
         ]);
         expect(st.findByName('m').map(s => s.parentId)).toEqual([variants[3].symbolId]);
         // The usages it names keep their own symbols.
-        expect(st.findByName('part1').map(s => [s.qualifiedName, s.kind])).toEqual([['Demo::part1', 'part'], ['Demo::itemChoice::part1', 'ref']]);
+        expect(st.findByName('part1').map(s => [s.qualifiedName, s.kind.keyword])).toEqual([['Demo::part1', 'part'], ['Demo::itemChoice::part1', 'ref']]);
     });
 
     it('should name a variant after the usage it references, whichever of its names it is referenced by', async () => {
@@ -2588,7 +2594,7 @@ package Demo {
 
         const variants = st.getAllSymbols().filter(s => st.getOwner(s)?.qualifiedName === 'Demo::itemChoice')
             .sort((a, b) => a.range.start.line - b.range.start.line);
-        expect(variants.map(s => [s.kind, s.name, displayName(s)])).toEqual([['part', '', 'references part1'], ['item', 'item2', 'item2']]);
+        expect(variants.map(s => [s.kind.keyword, s.name, displayName(s)])).toEqual([['part', '', 'references part1'], ['item', 'item2', 'item2']]);
     });
 
     it('should give no symbol to a usage right after a token the parser skipped (known limit)', async () => {
@@ -2624,8 +2630,8 @@ package Demo {
         expect(result.errors).toHaveLength(0);
         const hazard = st.getSymbol('Demo::Hazard');
         const overTemperature = st.getSymbol('Demo::overTemperature');
-        expect(hazard).toMatchObject({ kind: 'concern def' });
-        expect(overTemperature).toMatchObject({ kind: 'concern', typeNames: ['Hazard'] });
+        expect(hazard).toMatchObject({ kind: SysMLElementKind.ConcernDef });
+        expect(overTemperature).toMatchObject({ kind: SysMLElementKind.ConcernUsage, typeNames: ['Hazard'] });
         expect(st.getSymbol('Demo::Hazard::severity')?.parentId).toBe(hazard?.symbolId);
         expect(st.getSymbol('Demo::overTemperature::limit')?.parentId).toBe(overTemperature?.symbolId);
         expect(st.getSymbol('Demo::limit')).toBeUndefined();
@@ -2648,14 +2654,36 @@ package Demo {
         const safety = st.getSymbol('Demo::Safety')!;
         for (const name of ['thermal', 'voltage']) {
             const framed = st.getSymbol(`Demo::Safety::${name}`);
-            expect(framed).toMatchObject({ kind: 'concern', typeNames: ['Hazard'], parentId: safety.symbolId });
+            expect(framed).toMatchObject({ kind: SysMLElementKind.ConcernUsage, typeNames: ['Hazard'], parentId: safety.symbolId });
             expect(st.getSymbol(`Demo::Safety::${name}::limit`)?.parentId).toBe(framed?.symbolId);
         }
         expect(st.getSymbol('Demo::Safety::limit')).toBeUndefined();
 
         // `frame overTemperature` refers to a concern declared elsewhere: it declares no name of its own.
-        const referenced = st.getAllSymbols().find(s => s.kind === 'concern' && s.parentId === safety.symbolId && !s.name);
+        const referenced = st.getAllSymbols().find(s => s.kind.keyword === 'concern' && s.parentId === safety.symbolId && !s.name);
         expect(referenced).toMatchObject({ declaration: 'overTemperature' });
         expect(st.getAllSymbols().find(s => s.name === 'margin')?.parentId).toBe(referenced?.symbolId);
+    });
+});
+
+/** The symbols of a `.kerml` document, by qualified name, with their type names. */
+function symbolsOfKerML(text: string): { name: string; typeNames: string[] }[] {
+    const dm = new DocumentManager();
+    dm.parse(TextDocument.create('file:///m/t.kerml', 'kerml', 1, text));
+    return dm.getSymbolTable('file:///m/t.kerml')!.getSymbolsForUri('file:///m/t.kerml').map(s => ({ name: s.qualifiedName ?? s.name, typeNames: s.typeNames }));
+}
+
+describe('type names from a declaration\'s own specializations', () => {
+    it('reads a KerML type\'s types from its own specializations, not from the relationship parts after them (KerML 8.2.4.1.1)', () => {
+        const symbols = new Map(symbolsOfKerML('package P { classifier A; classifier B; classifier C; classifier M;'
+            + ' classifier E specializes C intersects A, B; classifier Y specializes B disjoint from M; classifier U unions A, B;'
+            + ' classifier X conjugates C; feature f featured by A; feature g : A featured by B; }\n').map(s => [s.name, s.typeNames]));
+        expect(symbols.get('P::E')).toEqual(['C']);
+        expect(symbols.get('P::Y')).toEqual(['B']);
+        expect(symbols.get('P::U')).toEqual([]);
+        // A conjugation (KerML 8.3.3.1.2) is neither a typing nor a specialization.
+        expect(symbols.get('P::X')).toEqual([]);
+        expect(symbols.get('P::f')).toEqual([]);
+        expect(symbols.get('P::g')).toEqual(['A']);
     });
 });

@@ -10,6 +10,7 @@ import {
     loadDFASnapshot,
     markDfaNotPreSeeded,
 } from '../../../server/src/parser/dfaLoader.js';
+import { SYSML_GRAMMAR } from '../../../server/src/language/grammarBinding.js';
 import { benchmarkFn, type BenchmarkResult, type BenchmarkOptions } from '../utils/harness.js';
 import { parseRaw, resetDFA } from '../utils/rawParser.js';
 import type { SuiteReport } from '../reporters/jsonReporter.js';
@@ -62,17 +63,17 @@ export function runParseSuite(opts: BenchmarkOptions = {}): SuiteReport {
         // Warm parse (pre-seeded DFA each iteration)
         const warmResult = benchmarkFn(`warm/${file.label}`, () => {
             resetDFA();
-            loadDFASnapshot();
+            loadDFASnapshot(SYSML_GRAMMAR);
             const first = parseRaw(text);
             let result = first;
             let retries = 0;
 
             if (first.errors > 0) {
-                clearAllDFAStates();
+                clearAllDFAStates(SYSML_GRAMMAR);
                 result = parseRaw(text);
                 retries = 1;
             }
-            if (isDfaPreSeeded()) markDfaNotPreSeeded();
+            if (isDfaPreSeeded(SYSML_GRAMMAR)) markDfaNotPreSeeded(SYSML_GRAMMAR);
             if (result.errors > 0) throw new Error(`Warm parse failed for ${file.label}: ${result.errors} syntax errors`);
 
             return {

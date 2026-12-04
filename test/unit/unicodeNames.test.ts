@@ -21,6 +21,7 @@ import {
     extractQualifiedNameAt, joinQualifiedName, joinReference, quoteName, readNameAt,
     scanQualifiedNames, splitQualifiedName, unquoteName,
 } from '../../server/src/utils/identUtils.js';
+import { SYSML_RESERVED_KEYWORDS } from '../../server/src/utils/sysmlKeywords.js';
 
 const NAMES = [
     '\u03a9', '\u00b0C', 'm\u00b2', '\u6e29\u5ea6', '\u0645\u062d\u0631\u0643',
@@ -45,6 +46,9 @@ function completionEdit(item: CompletionItem): TextEdit {
     if (!item.textEdit || !('range' in item.textEdit)) throw new Error('Expected a completion TextEdit');
     return item.textEdit;
 }
+
+/** SysML's reserved keywords, which these cases are written against. */
+const SYSML = SYSML_RESERVED_KEYWORDS;
 
 describe('SysML unrestricted names (7.2.2 and KerML 8.2.2.3)', () => {
     it.each(NAMES)('creates a valid missing attribute type containing %j', name => {
@@ -83,13 +87,13 @@ describe('SysML unrestricted names (7.2.2 and KerML 8.2.2.3)', () => {
     });
 
     it('quotes a reference\'s names where they would read as a feature chain or a conjugation', () => {
-        expect(joinReference([{ global: false, names: ['P', 'a'] }, { global: false, names: ['b'] }])).toBe('P::a.b');
-        expect(joinReference([{ global: false, names: ['a.b'] }])).toBe("'a.b'");
-        expect(joinReference([{ global: false, names: ['P', '~P'] }])).toBe("P::'~P'");
-        expect(joinReference([{ global: false, names: ['P'] }], true)).toBe('~P');
-        expect(joinReference([{ global: true, names: ['P', 'A'] }, { global: true, names: ['x'] }])).toBe('$::P::A.$::x');
-        expect(joinReference([{ global: true, names: ['$', 'x'] }])).toBe("$::'$'::x");
-        expect(joinReference([{ global: false, names: ['a:', 'b'] }])).toBe("'a:'::b");
+        expect(joinReference([{ global: false, names: ['P', 'a'] }, { global: false, names: ['b'] }], false, SYSML)).toBe('P::a.b');
+        expect(joinReference([{ global: false, names: ['a.b'] }], false, SYSML)).toBe("'a.b'");
+        expect(joinReference([{ global: false, names: ['P', '~P'] }], false, SYSML)).toBe("P::'~P'");
+        expect(joinReference([{ global: false, names: ['P'] }], true, SYSML)).toBe('~P');
+        expect(joinReference([{ global: true, names: ['P', 'A'] }, { global: true, names: ['x'] }], false, SYSML)).toBe('$::P::A.$::x');
+        expect(joinReference([{ global: true, names: ['$', 'x'] }], false, SYSML)).toBe("$::'$'::x");
+        expect(joinReference([{ global: false, names: ['a:', 'b'] }], false, SYSML)).toBe("'a:'::b");
     });
 
     it('quotes generated imports without splitting namespace separators inside package names', () => {

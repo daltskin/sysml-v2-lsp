@@ -5,6 +5,9 @@
  * vscode-languageserver-textdocument resolve from server/node_modules.
  */
 import { describe, expect, it } from 'vitest';
+import { TextDocument } from 'vscode-languageserver-textdocument';
+import { DocumentManager } from '../../server/src/documentManager.js';
+import { CompletionProvider } from '../../server/src/providers/completionProvider.js';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -1717,7 +1720,7 @@ describe('Position-based features on an anonymous element', () => {
         const { dm } = await setup(text);
         const st = new SymbolTable();
         st.build(uri, dm.get(uri)!);
-        const connection = st.getSymbolsForUri(uri).find(s => s.kind === 'connection')!;
+        const connection = st.getSymbolsForUri(uri).find(s => s.kind.keyword === 'connection')!;
         expect(connection.selectionRange).toEqual({ start: { line: 3, character: 4 }, end: { line: 3, character: 11 } });
     });
 
@@ -1866,5 +1869,23 @@ describe('usages named after the feature they reference', () => {
 `, uri);
         const location = new DefinitionProvider(dm).provideDefinition({ textDocument: { uri }, position: { line: 4, character: 17 } });
         expect(location?.range.start).toEqual({ line: 2, character: 14 });
+    });
+});
+
+describe("Completion Provider: keywords of the document's language", () => {
+    it("offers KerML's keywords in a .kerml document and SysML's in a .sysml one", () => {
+        const dm = new DocumentManager();
+        const labels = (uri: string, languageId: string) => {
+            dm.parse(TextDocument.create(uri, languageId, 1, ''));
+            return new CompletionProvider(dm).provideCompletions({ textDocument: { uri }, position: { line: 0, character: 0 } })
+                .map(item => item.label);
+        };
+        const kerml = labels('file:///m/k.kerml', 'kerml');
+        expect(kerml).toContain('classifier');
+        expect(kerml).toContain('feature');
+        expect(kerml).not.toContain('part');
+        expect(kerml).not.toContain('part def');
+        const sysml = labels('file:///m/s.sysml', 'sysml');
+        expect(sysml.some(label => label.startsWith('part'))).toBe(true);
     });
 });

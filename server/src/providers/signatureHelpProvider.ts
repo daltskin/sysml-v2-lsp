@@ -7,7 +7,7 @@ import {
     TextDocuments,
 } from 'vscode-languageserver/node';
 import { DocumentManager } from '../documentManager.js';
-import { SysMLElementKind, displayName, isAnonymous } from '../symbols/sysmlElements.js';
+import { SysMLElementKind, displayName, isAnonymous, getKind } from '../symbols/sysmlElements.js';
 import { scanQualifiedNames, splitQualifiedName } from '../utils/identUtils.js';
 
 /**
@@ -73,14 +73,14 @@ export class SignatureHelpProvider {
 
         const paramInfos: ParameterInformation[] = params_list.map(p => ({
             label: isAnonymous(p) ? `: ${p.typeNames.join(', ')}` : p.typeNames.length > 0 ? `${displayName(p)} : ${p.typeNames.join(', ')}` : displayName(p),
-            documentation: p.documentation ?? `${p.kind} parameter`,
+            documentation: p.documentation ?? `${getKind(p.kind)} parameter`,
         }));
 
         const sigLabel = `${targetName}(${paramInfos.map(p => p.label).join(', ')})`;
 
         const sig: SignatureInformation = {
             label: sigLabel,
-            documentation: def.documentation ?? `${def.kind} ${displayName(def)}`,
+            documentation: def.documentation ?? `${getKind(def.kind)} ${displayName(def)}`,
             parameters: paramInfos,
         };
 

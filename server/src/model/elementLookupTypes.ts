@@ -91,6 +91,8 @@ export interface ElementMatch {
     /** SysML-specific element type keyword, e.g. 'part def', 'part'. Same
      *  value space as `SysMLElementDTO.type` (`sysmlModelTypes.ts`). */
     type: string;
+    /** The language whose abstract syntax defines the element's kind (KerML 8.3, SysML 8.3). */
+    language: 'kerml' | 'sysml';
     uri: string;
     range: RangeDTO;
 }

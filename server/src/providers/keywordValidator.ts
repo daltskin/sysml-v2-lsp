@@ -1,15 +1,18 @@
+import { KerMLLexer } from '../generated/KerMLLexer.js';
+import { SysMLv2Lexer } from '../generated/SysMLv2Lexer.js';
 import { Token } from 'antlr4ng';
 import { Diagnostic, DiagnosticSeverity } from 'vscode-languageserver/node';
-import { SysMLv2Lexer } from '../generated/SysMLv2Lexer.js';
+import { type GrammarBinding, TokenSet } from '../language/grammarBinding.js';
 import { ParseResult } from '../parser/parseDocument.js';
 import { EMPTY_NAME_MESSAGE, isEmptyName } from '../utils/emptyNames.js';
+import { kermlKeywordsOf, rejectedTokenIndexes, sysmlOnlyKeywordMessage } from '../parser/keywordAsName.js';
 
 /**
  * SysML definition/usage keywords — tokens that can appear at the start
  * of a top-level or body-level element. If an identifier looks very close
  * to one of these, it's likely a typo.
  */
-const DEFINITION_KEYWORDS: ReadonlySet<string> = new Set([
+export const DEFINITION_KEYWORDS: ReadonlySet<string> = new Set([
     'about', 'abstract', 'accept', 'action', 'actor', 'after', 'alias',
     'all', 'allocate', 'allocation', 'analysis', 'assert', 'assign',
     'assume', 'attribute', 'bind', 'binding', 'calc', 'case', 'comment',
@@ -62,14 +65,34 @@ function levenshtein(a: string, b: string): number {
 /**
  * Find the closest keyword to the given identifier, if within distance threshold.
  */
-function findClosestKeyword(identifier: string, maxDistance = 2): string | undefined {
+function findClosestKeyword(identifier: string, keywords: ReadonlySet<string>, maxDistance = 2): string | undefined {
     const lower = identifier.toLowerCase();
 
     // Don't flag very short identifiers (too many false positives)
     if (lower.length < 4) return undefined;
 
     // Don't flag if it's already a keyword
-    if (DEFINITION_KEYWORDS.has(lower)) return undefined;
+    if (keywords.has(lower)) return undefined;
+
+    // Memoized per keyword list: a KerML document's is not a SysML document's.
+    let cache = closestKeywordCache.get(keywords);
+    if (!cache) closestKeywordCache.set(keywords, cache = new Map());
+    if (cache.has(lower)) return cache.get(lower);
+    const match = closestKeyword(lower, keywords, maxDistance);
+    if (cache.size >= CLOSEST_KEYWORD_CACHE_MAX) {
+        const oldest = cache.keys().next().value;
+        if (oldest !== undefined) cache.delete(oldest);
+    }
+    cache.set(lower, match);
+    return match;
+}
+
+/** The memoized closest keywords, per keyword list (`findClosestKeyword`). */
+const closestKeywordCache = new WeakMap<ReadonlySet<string>, Map<string, string | undefined>>();
+const CLOSEST_KEYWORD_CACHE_MAX = 4096;
+
+/** The keyword of `keywords` closest to the lower-case word `lower`, within the distance its length allows. */
+function closestKeyword(lower: string, keywords: ReadonlySet<string>, maxDistance: number): string | undefined {
 
     // Scale max distance with word length: short words need closer match
     const effectiveMax = lower.length <= 5 ? 1 : maxDistance;
@@ -77,7 +100,7 @@ function findClosestKeyword(identifier: string, maxDistance = 2): string | undef
     let bestMatch: string | undefined;
     let bestDist = effectiveMax + 1;
 
-    for (const keyword of DEFINITION_KEYWORDS) {
+    for (const keyword of keywords) {
         // Quick length check to avoid unnecessary computation
         if (Math.abs(keyword.length - lower.length) > maxDistance) continue;
 
@@ -97,14 +120,18 @@ function findClosestKeyword(identifier: string, maxDistance = 2): string | undef
  * If an identifier is followed by one of these "keyword-like continuations",
  * it's likely a misspelled keyword, not a user-defined name.
  */
-const KEYWORD_CONTINUATIONS: ReadonlySet<number> = new Set([
-    SysMLv2Lexer.IDENTIFIER,  // e.g. "attributedd power" — followed by a name
-    SysMLv2Lexer.COLON,       // e.g. "attributedd : Type"
-    SysMLv2Lexer.DEF,         // e.g. "party def Foo"
-    SysMLv2Lexer.LBRACE,      // e.g. "packge { ... }"
-    SysMLv2Lexer.LBRACK,      // e.g. "attributedd [2]"
-    SysMLv2Lexer.ABOUT,       // e.g. keyword misuse
-]);
+const KEYWORD_CONTINUATIONS = new TokenSet({
+    kerml: [
+        KerMLLexer.IDENTIFIER,  // e.g. "attributedd power" — followed by a name
+        KerMLLexer.COLON,       // e.g. "attributedd : Type"
+        KerMLLexer.LBRACE,      // e.g. "packge { ... }"
+        KerMLLexer.LBRACK,      // e.g. "attributedd [2]"
+        KerMLLexer.ABOUT,       // e.g. keyword misuse
+    ],
+    sysml: [
+        SysMLv2Lexer.DEF,       // e.g. "party def Foo"
+    ],
+});
 
 /**
  * Token types that, when they precede an identifier, indicate the
@@ -115,97 +142,101 @@ const KEYWORD_CONTINUATIONS: ReadonlySet<number> = new Set([
  * an `identification`, `featureDeclaration`, `usageDeclaration`,
  * `qualifiedName`, or `ownedReferenceSubsetting`.
  */
-const NAME_PRECEDING_KEYWORDS: ReadonlySet<number> = new Set([
-    // ── SysML definition/usage element keywords ──
-    SysMLv2Lexer.PART, SysMLv2Lexer.PORT, SysMLv2Lexer.ITEM,
-    SysMLv2Lexer.ATTRIBUTE, SysMLv2Lexer.ACTION, SysMLv2Lexer.CALC,
-    SysMLv2Lexer.STATE, SysMLv2Lexer.CONSTRAINT, SysMLv2Lexer.REQUIREMENT,
-    SysMLv2Lexer.CONCERN, SysMLv2Lexer.CASE, SysMLv2Lexer.ANALYSIS,
-    SysMLv2Lexer.VERIFICATION, SysMLv2Lexer.VIEW, SysMLv2Lexer.VIEWPOINT,
-    SysMLv2Lexer.RENDERING, SysMLv2Lexer.METADATA, SysMLv2Lexer.PACKAGE,
-    SysMLv2Lexer.NAMESPACE, SysMLv2Lexer.ENUM, SysMLv2Lexer.ALLOCATION,
-    SysMLv2Lexer.CONNECTION, SysMLv2Lexer.INTERFACE, SysMLv2Lexer.OCCURRENCE,
-    SysMLv2Lexer.INDIVIDUAL, SysMLv2Lexer.FLOW, SysMLv2Lexer.SUCCESSION,
-    SysMLv2Lexer.BINDING, SysMLv2Lexer.MESSAGE, SysMLv2Lexer.TRANSITION,
-
-    // ── KerML element keywords ──
-    SysMLv2Lexer.TYPE, SysMLv2Lexer.CLASSIFIER, SysMLv2Lexer.DATATYPE,
-    SysMLv2Lexer.CLASS, SysMLv2Lexer.STRUCT, SysMLv2Lexer.ASSOC,
-    SysMLv2Lexer.METACLASS, SysMLv2Lexer.INTERACTION, SysMLv2Lexer.BEHAVIOR,
-    SysMLv2Lexer.FUNCTION, SysMLv2Lexer.PREDICATE, SysMLv2Lexer.FEATURE,
-    SysMLv2Lexer.CONNECTOR, SysMLv2Lexer.STEP, SysMLv2Lexer.EXPR,
-    SysMLv2Lexer.BOOL, SysMLv2Lexer.INV, SysMLv2Lexer.MULTIPLICITY,
-
-    // ── Annotation / membership keywords ──
-    SysMLv2Lexer.ALIAS, SysMLv2Lexer.COMMENT, SysMLv2Lexer.DOC,
-    SysMLv2Lexer.REP, SysMLv2Lexer.DEPENDENCY, SysMLv2Lexer.IMPORT,
-
-    // ── Keyword + DEF / keyword modifiers ──
-    SysMLv2Lexer.DEF, SysMLv2Lexer.REF, SysMLv2Lexer.ALL,
-
-    // ── Feature prefix / visibility modifiers ──
-    SysMLv2Lexer.ABSTRACT, SysMLv2Lexer.VARIATION, SysMLv2Lexer.DERIVED,
-    SysMLv2Lexer.COMPOSITE, SysMLv2Lexer.CONST, SysMLv2Lexer.CONSTANT,
-    SysMLv2Lexer.VAR, SysMLv2Lexer.MEMBER, SysMLv2Lexer.RETURN,
-    SysMLv2Lexer.PUBLIC, SysMLv2Lexer.PRIVATE, SysMLv2Lexer.PROTECTED,
-
-    // ── Directionality ──
-    SysMLv2Lexer.IN, SysMLv2Lexer.OUT, SysMLv2Lexer.INOUT,
-    SysMLv2Lexer.END,
-
-    // ── Actor / role keywords ──
-    SysMLv2Lexer.ACTOR, SysMLv2Lexer.STAKEHOLDER, SysMLv2Lexer.SUBJECT,
-    SysMLv2Lexer.VARIANT, SysMLv2Lexer.SNAPSHOT, SysMLv2Lexer.TIMESLICE,
-
-    // ── Action control node keywords ──
-    SysMLv2Lexer.FORK, SysMLv2Lexer.JOIN, SysMLv2Lexer.MERGE,
-    SysMLv2Lexer.DECIDE,
-
-    // ── Reference-preceding keywords (perform x, exhibit x, …) ──
-    SysMLv2Lexer.PERFORM, SysMLv2Lexer.EXHIBIT, SysMLv2Lexer.INCLUDE,
-    SysMLv2Lexer.SATISFY, SysMLv2Lexer.ASSERT, SysMLv2Lexer.VERIFY,
-    SysMLv2Lexer.RENDER, SysMLv2Lexer.CONNECT, SysMLv2Lexer.ALLOCATE,
-    SysMLv2Lexer.BIND, SysMLv2Lexer.EXPOSE, SysMLv2Lexer.EVENT,
-
-    // ── Succession / flow keywords ──
-    SysMLv2Lexer.FIRST, SysMLv2Lexer.THEN, SysMLv2Lexer.TO,
-    SysMLv2Lexer.FROM,
-
-    // ── Relationship keywords ──
-    SysMLv2Lexer.REDEFINES, SysMLv2Lexer.SUBSETS,
-    SysMLv2Lexer.SPECIALIZES, SysMLv2Lexer.REFERENCES,
-    SysMLv2Lexer.CONJUGATES, SysMLv2Lexer.CHAINS, SysMLv2Lexer.CROSSES,
-    SysMLv2Lexer.UNIONS, SysMLv2Lexer.INTERSECTS, SysMLv2Lexer.DIFFERENCES,
-
-    // ── KerML relationship element keywords ──
-    SysMLv2Lexer.SPECIALIZATION, SysMLv2Lexer.CONJUGATION,
-    SysMLv2Lexer.DISJOINING, SysMLv2Lexer.INVERTING,
-    SysMLv2Lexer.FEATURING, SysMLv2Lexer.TYPING, SysMLv2Lexer.REDEFINITION,
-    SysMLv2Lexer.SUBTYPE, SysMLv2Lexer.SUBCLASSIFIER,
-    SysMLv2Lexer.SUBSET, SysMLv2Lexer.CONJUGATE,
-    SysMLv2Lexer.DISJOINT, SysMLv2Lexer.INVERSE,
-
-    // ── Requirement / state body keywords ──
-    SysMLv2Lexer.ASSUME, SysMLv2Lexer.REQUIRE, SysMLv2Lexer.FRAME,
-    SysMLv2Lexer.OBJECTIVE, SysMLv2Lexer.ENTRY, SysMLv2Lexer.DO,
-    SysMLv2Lexer.EXIT,
-
-    // ── Misc keywords preceding a name or qualified name ──
-    SysMLv2Lexer.ACCEPT, SysMLv2Lexer.SEND, SysMLv2Lexer.ASSIGN,
-    SysMLv2Lexer.TERMINATE, SysMLv2Lexer.FOR, SysMLv2Lexer.ABOUT,
-    SysMLv2Lexer.BY, SysMLv2Lexer.FILTER, SysMLv2Lexer.NEW,
-    SysMLv2Lexer.META, SysMLv2Lexer.OF,
-
-    // ── Punctuation that precedes names ──
-    SysMLv2Lexer.COLON, SysMLv2Lexer.COLON_GT, SysMLv2Lexer.COLON_GT_GT,
-    SysMLv2Lexer.COLON_COLON, SysMLv2Lexer.COLON_COLON_GT,
-    SysMLv2Lexer.GT,           // closing angle bracket: <'shortName'> name
-    SysMLv2Lexer.FAT_ARROW,    // => target (crosses)
-    SysMLv2Lexer.TILDE,        // ~ conjugatedType
-    SysMLv2Lexer.COMMA,        // list separator in specializations
-    SysMLv2Lexer.HASH,         // # prefixMetadataFeature
-    SysMLv2Lexer.AT,           // @ metadata annotation
-]);
+const NAME_PRECEDING_KEYWORDS = new TokenSet({
+    kerml: [
+        // ── Definition/usage element keywords that are KerML tokens too ──
+        KerMLLexer.METADATA, KerMLLexer.PACKAGE,
+        KerMLLexer.NAMESPACE,
+        KerMLLexer.FLOW, KerMLLexer.SUCCESSION,
+        KerMLLexer.BINDING,
+        // ── KerML element keywords ──
+        KerMLLexer.TYPE, KerMLLexer.CLASSIFIER, KerMLLexer.DATATYPE,
+        KerMLLexer.CLASS, KerMLLexer.STRUCT, KerMLLexer.ASSOC,
+        KerMLLexer.METACLASS, KerMLLexer.INTERACTION, KerMLLexer.BEHAVIOR,
+        KerMLLexer.FUNCTION, KerMLLexer.PREDICATE, KerMLLexer.FEATURE,
+        KerMLLexer.CONNECTOR, KerMLLexer.STEP, KerMLLexer.EXPR,
+        KerMLLexer.BOOL, KerMLLexer.INV, KerMLLexer.MULTIPLICITY,
+        // ── Annotation / membership keywords ──
+        KerMLLexer.ALIAS, KerMLLexer.COMMENT, KerMLLexer.DOC,
+        KerMLLexer.REP, KerMLLexer.DEPENDENCY, KerMLLexer.IMPORT,
+        // ── Keyword + DEF / keyword modifiers ──
+        KerMLLexer.ALL,
+        // ── Feature prefix / visibility modifiers ──
+        KerMLLexer.ABSTRACT, KerMLLexer.DERIVED,
+        KerMLLexer.COMPOSITE, KerMLLexer.CONST,
+        KerMLLexer.VAR, KerMLLexer.MEMBER, KerMLLexer.RETURN,
+        KerMLLexer.PUBLIC, KerMLLexer.PRIVATE, KerMLLexer.PROTECTED,
+        // ── Directionality ──
+        KerMLLexer.IN, KerMLLexer.OUT, KerMLLexer.INOUT,
+        KerMLLexer.END,
+        // ── Succession / flow keywords ──
+        KerMLLexer.FIRST, KerMLLexer.THEN, KerMLLexer.TO,
+        KerMLLexer.FROM,
+        // ── Relationship keywords ──
+        KerMLLexer.REDEFINES, KerMLLexer.SUBSETS,
+        KerMLLexer.SPECIALIZES, KerMLLexer.REFERENCES,
+        KerMLLexer.CONJUGATES, KerMLLexer.CHAINS, KerMLLexer.CROSSES,
+        KerMLLexer.UNIONS, KerMLLexer.INTERSECTS, KerMLLexer.DIFFERENCES,
+        // ── KerML relationship element keywords ──
+        KerMLLexer.SPECIALIZATION, KerMLLexer.CONJUGATION,
+        KerMLLexer.DISJOINING, KerMLLexer.INVERTING,
+        KerMLLexer.FEATURING, KerMLLexer.TYPING, KerMLLexer.REDEFINITION,
+        KerMLLexer.SUBTYPE, KerMLLexer.SUBCLASSIFIER,
+        KerMLLexer.SUBSET, KerMLLexer.CONJUGATE,
+        KerMLLexer.DISJOINT, KerMLLexer.INVERSE,
+        // ── Misc keywords preceding a name or qualified name ──
+        KerMLLexer.FOR, KerMLLexer.ABOUT,
+        KerMLLexer.BY, KerMLLexer.FILTER, KerMLLexer.NEW,
+        KerMLLexer.META, KerMLLexer.OF,
+        // ── Punctuation that precedes names ──
+        KerMLLexer.COLON, KerMLLexer.COLON_GT, KerMLLexer.COLON_GT_GT,
+        KerMLLexer.COLON_COLON, KerMLLexer.COLON_COLON_GT,
+        KerMLLexer.GT,  // closing angle bracket: <'shortName'> name
+        KerMLLexer.FAT_ARROW,  // => target (crosses)
+        KerMLLexer.TILDE,  // ~ conjugatedType
+        KerMLLexer.COMMA,  // list separator in specializations
+        KerMLLexer.HASH,  // # prefixMetadataFeature
+        KerMLLexer.AT_SIGN,  // @ metadata feature (KerML 8.2.5.12)
+    ],
+    sysml: [
+        // ── SysML definition/usage element keywords ──
+        SysMLv2Lexer.PART, SysMLv2Lexer.PORT, SysMLv2Lexer.ITEM,
+        SysMLv2Lexer.ATTRIBUTE, SysMLv2Lexer.ACTION, SysMLv2Lexer.CALC,
+        SysMLv2Lexer.STATE, SysMLv2Lexer.CONSTRAINT, SysMLv2Lexer.REQUIREMENT,
+        SysMLv2Lexer.CONCERN, SysMLv2Lexer.CASE, SysMLv2Lexer.ANALYSIS,
+        SysMLv2Lexer.VERIFICATION, SysMLv2Lexer.VIEW, SysMLv2Lexer.VIEWPOINT,
+        SysMLv2Lexer.RENDERING,
+        SysMLv2Lexer.ENUM, SysMLv2Lexer.ALLOCATION,
+        SysMLv2Lexer.CONNECTION, SysMLv2Lexer.INTERFACE, SysMLv2Lexer.OCCURRENCE,
+        SysMLv2Lexer.INDIVIDUAL,
+        SysMLv2Lexer.MESSAGE, SysMLv2Lexer.TRANSITION,
+        // ── Keyword + DEF / keyword modifiers ──
+        SysMLv2Lexer.DEF, SysMLv2Lexer.REF,
+        // ── Feature prefix / visibility modifiers ──
+        SysMLv2Lexer.VARIATION,
+        SysMLv2Lexer.CONSTANT,
+        // ── Actor / role keywords ──
+        SysMLv2Lexer.ACTOR, SysMLv2Lexer.STAKEHOLDER, SysMLv2Lexer.SUBJECT,
+        SysMLv2Lexer.VARIANT, SysMLv2Lexer.SNAPSHOT, SysMLv2Lexer.TIMESLICE,
+        // ── Action control node keywords ──
+        SysMLv2Lexer.FORK, SysMLv2Lexer.JOIN, SysMLv2Lexer.MERGE,
+        SysMLv2Lexer.DECIDE,
+        // ── Reference-preceding keywords (perform x, exhibit x, …) ──
+        SysMLv2Lexer.PERFORM, SysMLv2Lexer.EXHIBIT, SysMLv2Lexer.INCLUDE,
+        SysMLv2Lexer.SATISFY, SysMLv2Lexer.ASSERT, SysMLv2Lexer.VERIFY,
+        SysMLv2Lexer.RENDER, SysMLv2Lexer.CONNECT, SysMLv2Lexer.ALLOCATE,
+        SysMLv2Lexer.BIND, SysMLv2Lexer.EXPOSE, SysMLv2Lexer.EVENT,
+        // ── Requirement / state body keywords ──
+        SysMLv2Lexer.ASSUME, SysMLv2Lexer.REQUIRE, SysMLv2Lexer.FRAME,
+        SysMLv2Lexer.OBJECTIVE, SysMLv2Lexer.ENTRY, SysMLv2Lexer.DO,
+        SysMLv2Lexer.EXIT,
+        // ── Misc keywords preceding a name or qualified name ──
+        SysMLv2Lexer.ACCEPT, SysMLv2Lexer.SEND, SysMLv2Lexer.ASSIGN,
+        SysMLv2Lexer.TERMINATE,
+        // ── Punctuation that precedes names ──
+        SysMLv2Lexer.AT,  // @ metadata annotation
+    ],
+});
 
 /**
  * Check if an identifier looks like a keyword typo based on context:
@@ -213,18 +244,18 @@ const NAME_PRECEDING_KEYWORDS: ReadonlySet<number> = new Set([
  * - The PREVIOUS visible token is NOT a definition keyword (which would mean
  *   this identifier is a user-defined name, not a typo)
  */
-function looksLikeKeywordPosition(visibleTokens: Token[], index: number): boolean {
+function looksLikeKeywordPosition(grammar: GrammarBinding, visibleTokens: readonly Token[], index: number): boolean {
     // Check previous token — if it's a definition keyword, this is a name, not a typo
     if (index > 0) {
         const prev = visibleTokens[index - 1];
-        if (NAME_PRECEDING_KEYWORDS.has(prev.type)) {
+        if (NAME_PRECEDING_KEYWORDS.in(grammar).has(prev.type)) {
             return false; // This identifier is a name after a keyword
         }
         // If preceded by dot, '=', ':=', or path/type punctuation — this is
         // a value, type reference, or path segment, not a keyword position.
-        if (prev.type === SysMLv2Lexer.DOT ||
-            prev.type === SysMLv2Lexer.EQ ||
-            prev.type === SysMLv2Lexer.COLON_EQ) {
+        if (prev.type === grammar.kermlToken(KerMLLexer.DOT) ||
+            prev.type === grammar.kermlToken(KerMLLexer.EQ) ||
+            prev.type === grammar.kermlToken(KerMLLexer.COLON_EQ)) {
             return false;
         }
         // If preceded by '->' (collection invoke operator), this is a
@@ -237,7 +268,7 @@ function looksLikeKeywordPosition(visibleTokens: Token[], index: number): boolea
     // Check next token — if it's something that follows a keyword, this is likely a typo
     if (index + 1 < visibleTokens.length) {
         const next = visibleTokens[index + 1];
-        if (KEYWORD_CONTINUATIONS.has(next.type)) {
+        if (KEYWORD_CONTINUATIONS.in(grammar).has(next.type)) {
             return true;
         }
     }
@@ -249,12 +280,12 @@ function looksLikeKeywordPosition(visibleTokens: Token[], index: number): boolea
 }
 
 /**
- * Walk the token stream and produce diagnostics for identifiers
- * that look like misspelled SysML keywords.
+ * Walk the token stream and produce diagnostics for identifiers that look
+ * like misspelled keywords of the document's language, or, in a KerML
+ * document, are keywords of SysML only.
  */
 export function validateKeywords(result: ParseResult): Diagnostic[] {
-    const diagnostics: Diagnostic[] = [];
-
+    const grammar = result.language.grammar;
     result.tokenStream.fill();
     const allTokens = result.tokenStream.getTokens();
 
@@ -267,11 +298,24 @@ export function validateKeywords(result: ParseResult): Diagnostic[] {
             visibleTokens.push(t);
         }
     }
+    const rejected = kermlKeywordsOf(grammar)
+        ? rejectedTokenIndexes(grammar, result.tree, result.errors.map(e => e.offendingSymbol), allTokens)
+        : undefined;
+    return validateKeywordTokens(grammar, visibleTokens, rejected);
+}
 
+/**
+ * The keyword diagnostics of a document's visible tokens, for the main thread
+ * (`validateKeywords`) and the parse worker alike. In a KerML document only a
+ * word the parser rejected (`rejected`, `rejectedTokenIndexes`) is a misplaced
+ * keyword: a KerML name, also one in an expression, may be spelled like a SysML keyword.
+ */
+export function validateKeywordTokens(grammar: GrammarBinding, visibleTokens: readonly Token[], rejected: ReadonlySet<number> | undefined): Diagnostic[] {
+    const diagnostics: Diagnostic[] = [];
     for (let i = 0; i < visibleTokens.length; i++) {
         const token = visibleTokens[i];
 
-        if (isEmptyName(token)) {
+        if (isEmptyName(grammar, token)) {
             const line = (token.line ?? 1) - 1;
             const char = token.column ?? 0;
             diagnostics.push({
@@ -285,15 +329,31 @@ export function validateKeywords(result: ParseResult): Diagnostic[] {
         }
 
         // Only check IDENTIFIER tokens
-        if (token.type !== SysMLv2Lexer.IDENTIFIER) continue;
+        if (token.type !== grammar.kermlToken(KerMLLexer.IDENTIFIER)) continue;
 
         const text = token.text;
         if (!text) continue;
 
         // Only flag identifiers that look like they're in a keyword position
-        if (!looksLikeKeywordPosition(visibleTokens, i)) continue;
+        if (!looksLikeKeywordPosition(grammar, visibleTokens, i)) continue;
+        if (kermlKeywordsOf(grammar) && !rejected?.has(token.tokenIndex)) continue;
 
-        const suggestion = findClosestKeyword(text);
+        // A word only SysML reserves, in a KerML document.
+        const sysmlOnly = sysmlOnlyKeywordMessage(grammar, text);
+        if (sysmlOnly) {
+            const line = (token.line ?? 1) - 1;
+            const char = token.column ?? 0;
+            diagnostics.push({
+                severity: DiagnosticSeverity.Error,
+                range: { start: { line, character: char }, end: { line, character: char + text.length } },
+                message: sysmlOnly,
+                source: 'sysml',
+                data: { keyword: text },
+            });
+            continue;
+        }
+
+        const suggestion = findClosestKeyword(text, kermlKeywordsOf(grammar) ?? DEFINITION_KEYWORDS);
         if (!suggestion) continue; // No close keyword match → likely a valid shorthand usage name
 
         const line = (token.line ?? 1) - 1; // 0-based
