@@ -1,9 +1,10 @@
 import { Range } from 'vscode-languageserver/node';
 import { canonicalUri } from '../utils/documentUri.js';
 import { escapedName } from '../utils/identUtils.js';
+import { SYSML_RESERVED_KEYWORDS } from '../utils/sysmlKeywords.js';
 import { getUrlPrefix } from '../utils/uuid.js';
 import { RegistryIds } from './ids.js';
-import { ImportTarget, OwnedSpecialization, ReferenceChain, SysMLElementKind, SysMLSymbol, isAnonymous, nameText } from './sysmlElements.js';
+import { ImportTarget, OwnedSpecialization, ReferenceChain, KerMLElementKind, SysMLSymbol, isAnonymous, nameText, SysMLElementKind } from './sysmlElements.js';
 
 /** Where an element or relationship is declared. */
 export interface Declaration {
@@ -14,7 +15,7 @@ export interface Declaration {
 /** An element of the registry: one per element, however many declarations it has. */
 export interface RegistryElement {
     symbolId: string;
-    kind: SysMLElementKind;
+    kind: SysMLElementKind | KerMLElementKind;
     name?: string;
     shortName?: string;
     /** For a package: whether it is a library package (SysML 8.2.2.5). */
@@ -45,6 +46,13 @@ export interface RegistryRelationship {
     chain?: ReferenceChain;
     /** For a typing: whether it is a conjugated port typing (`~P`). */
     conjugated?: boolean;
+    /**
+     * For a relationship declared on its own (`OwnedSpecialization.specific`):
+     * its specific as written and parsed. Its `ownerId` and `sourceId` are then
+     * the relationship's own element; its specific is resolved by name
+     * (`NamespaceResolver.resolveSpecific`).
+     */
+    specific?: { target: string; chain: ReferenceChain };
     declarations: Declaration[];
 }
 
@@ -151,6 +159,11 @@ export class ElementRegistry {
     /** The relationship with `symbolId`, if any. */
     getRelationship(symbolId: string): RegistryRelationship | undefined {
         return this.relationships.get(symbolId);
+    }
+
+    /** The relationships declared on their own (`RegistryRelationship.specific`), in no particular order. */
+    standaloneRelationships(): RegistryRelationship[] {
+        return [...this.relationships.values()].filter(relationship => relationship.specific !== undefined);
     }
 
     /** The relationship a declaration's parsed specialization or import is. */
@@ -418,8 +431,8 @@ export class ElementRegistry {
         };
         for (const symbol of node.symbols) {
             for (const specialization of symbol.ownedSpecializations ?? []) {
-                const { kind, target, range, chain, conjugated } = specialization;
-                add(specialization, { kind, target, chain, conjugated, declarations: [{ uri: symbol.uri, range: range ?? symbol.range }] }, `${kind} ${target}`);
+                const { kind, target, range, chain, conjugated, specific } = specialization;
+                add(specialization, { kind, target, chain, conjugated, specific, declarations: [{ uri: symbol.uri, range: range ?? symbol.range }] }, `${kind} ${target}`);
             }
             for (const imp of symbol.importTargets ?? []) {
                 add(imp, { kind: 'import', target: imp.target, declarations: [{ uri: symbol.uri, range: imp.range ?? symbol.range }] }, `import ${imp.kind} ${imp.target}`);
@@ -441,7 +454,7 @@ function byFirstDeclaration(a: Node, b: Node): number {
  */
 function packageKey(symbol: SysMLSymbol, topLevel = false): string | undefined {
     const name = writtenName(symbol);
-    if (symbol.kind !== SysMLElementKind.Package || name === undefined) return undefined;
+    if (symbol.kind !== KerMLElementKind.Package || name === undefined) return undefined;
     return `${topLevel ? `${getUrlPrefix(symbol.uri)}\0` : ''}${symbol.isLibraryPackage ? 'library ' : ''}${name}`;
 }
 
@@ -453,7 +466,7 @@ function packageKey(symbol: SysMLSymbol, topLevel = false): string | undefined {
 function groupByPath<T extends { node: Node; path: string }>(entries: readonly T[]): Map<string, Node[]> {
     const groups = new Map<string, Node[]>();
     for (const { node, path } of entries) groups.set(path, [...groups.get(path) ?? [], node]);
-    const isPackage = (node: Node) => node.element.kind === SysMLElementKind.Package ? 0 : 1;
+    const isPackage = (node: Node) => node.element.kind === KerMLElementKind.Package ? 0 : 1;
     for (const group of groups.values()) group.sort((a, b) => isPackage(a) - isPackage(b) || byFirstDeclaration(a, b));
     return groups;
 }
@@ -464,12 +477,13 @@ function groupByPath<T extends { node: Node; path: string }>(entries: readonly T
  * anonymous element.
  */
 function writtenName(symbol: SysMLSymbol): string | undefined {
-    return isAnonymous(symbol) ? undefined : escapedName(nameText(symbol));
+    // One fixed keyword set for every language, so a path, and the symbol ID derived from it, doesn't depend on it.
+    return isAnonymous(symbol) ? undefined : escapedName(nameText(symbol), SYSML_RESERVED_KEYWORDS);
 }
 
 /** An element's own path segment: its name as written, or, anonymous, its declaration as written. */
 function segmentOf(symbol: SysMLSymbol): string {
-    return writtenName(symbol) ?? symbol.declaration ?? symbol.kind;
+    return writtenName(symbol) ?? symbol.declaration ?? symbol.kind.keyword;
 }
 
 function compare(a: string, b: string): number {

@@ -89,6 +89,8 @@ update-grammar: ## Pull pinned grammar release, rebuild parser, and regenerate D
 	@echo "📥 Fetching grammar from $(GRAMMAR_REPO)..."
 	curl -fsSL $(GRAMMAR_BASE_URL)/SysMLv2Lexer.g4 -o grammar/SysMLv2Lexer.g4
 	curl -fsSL $(GRAMMAR_BASE_URL)/SysMLv2Parser.g4 -o grammar/SysMLv2Parser.g4
+	curl -fsSL $(GRAMMAR_BASE_URL)/KerMLLexer.g4 -o grammar/KerMLLexer.g4
+	curl -fsSL $(GRAMMAR_BASE_URL)/KerMLParser.g4 -o grammar/KerMLParser.g4
 	@echo "✅ Grammar files updated from $(GRAMMAR_REPO)"
 	@echo ""
 	@echo "🔧 Rebuilding parser and DFA snapshot..."

@@ -1,7 +1,7 @@
+import { KerMLLexer } from '../generated/KerMLLexer.js';
 import { Location, Position, Range } from 'vscode-languageserver/node';
 import { TextDocument } from 'vscode-languageserver-textdocument';
 import { DocumentManager } from '../documentManager.js';
-import { SysMLv2Lexer } from '../generated/SysMLv2Lexer.js';
 import { joinQualifiedName, scanFeaturePaths, splitQualifiedName } from '../utils/identUtils.js';
 import { NameResolution, ownerOf, ResolutionMode } from './namespaceResolver.js';
 import { isAnonymous, SysMLSymbol } from './sysmlElements.js';
@@ -50,7 +50,7 @@ export class NameReferences {
         // The document's own declarations, a package's among them however many documents declare it.
         const symbols = this.symbolTable.getSymbolsForUri(uri);
         const braces = parsed.tokenStream.getTokens()
-            .filter(token => token.type === SysMLv2Lexer.LBRACE)
+            .filter(token => token.type === parsed.language.grammar.kermlToken(KerMLLexer.LBRACE))
             .map(token => doc.offsetAt({ line: token.line - 1, character: token.column }));
         const namespaces = symbols.flatMap(symbol => {
             const start = doc.offsetAt(symbol.range.start);

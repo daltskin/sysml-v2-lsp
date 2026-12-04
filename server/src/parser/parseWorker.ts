@@ -6,26 +6,28 @@
  * subsequent parse of the same or different file is near-instant (~50 ms).
  *
  * Protocol (message-based):
- *   Main → Worker: ParseRequest  { id, text, uri, version }
+ *   Main → Worker: ParseRequest  { id, text, uri, version, language }
  *   Worker → Main: ParseResponse { id, uri, version, errors, keywordDiagnostics, timing, mode }
  *   Main → Worker: CancelRequest { id, cancel: true }
  */
 
+import { KerMLLexer } from '../generated/KerMLLexer.js';
 import {
     BailErrorStrategy,
     CharStream,
     CommonTokenStream,
     DefaultErrorStrategy,
+    type ParseTree,
     PredictionMode,
     Token,
 } from 'antlr4ng';
 import { parentPort, receiveMessageOnPort } from 'node:worker_threads';
-import { SysMLv2Lexer } from '../generated/SysMLv2Lexer.js';
-import { SysMLv2Parser } from '../generated/SysMLv2Parser.js';
-import { clearAllDFAStates, hasStaleDfaStates, isDfaPreSeeded, loadDFASnapshot, markDfaNotPreSeeded } from './dfaLoader.js';
+import { type GrammarBinding, KERML_GRAMMAR, SYSML_GRAMMAR, TokenSet } from '../language/grammarBinding.js';
+import { SYSML_LANGUAGE } from '../language/languages.js';
+import { clearAllDFAStates, hasStaleDfaStates, isDfaPreSeeded, loadDFASnapshots, markDfaNotPreSeeded } from './dfaLoader.js';
 import { SysMLErrorListener } from './errorListener.js';
-import { keywordAsNameMessage, NAME_PRECEDING_KEYWORDS } from './keywordAsName.js';
-import { EMPTY_NAME_MESSAGE, isEmptyName } from '../utils/emptyNames.js';
+import { keywordAsNameMessage, kermlKeywordsOf, rejectedTokenIndexes, languageName, NAME_PRECEDING_KEYWORDS, statementKeywordExamples } from './keywordAsName.js';
+import { DEFINITION_KEYWORDS, validateKeywordTokens } from '../providers/keywordValidator.js';
 import { OPERATOR_TOKENS } from '../utils/symbolTokens.js';
 import { WARMUP_TEXT } from './warmupText.js';
 import { normalizeUtf16Columns } from './positionUtils.js';
@@ -61,10 +63,10 @@ function createWarmupChunks(): string[] {
 
 function parseSnippet(text: string): void {
     const input = CharStream.fromString(text);
-    const lexer = new SysMLv2Lexer(input);
+    const lexer = SYSML_GRAMMAR.createLexer(input);
     const tokens = new CommonTokenStream(lexer);
     tokens.fill();
-    const parser = new SysMLv2Parser(tokens);
+    const parser = SYSML_GRAMMAR.createParser(tokens);
     parser.removeErrorListeners();
     parser.interpreter.predictionMode = PredictionMode.SLL;
     parser.errorHandler = new BailErrorStrategy();
@@ -81,92 +83,7 @@ function parseSnippet(text: string): void {
     }
 }
 
-// ---- Keyword validator (inlined to avoid cross-dependency complexity) ----
-
-const DEFINITION_KEYWORDS: ReadonlySet<string> = new Set([
-    'about', 'abstract', 'accept', 'action', 'actor', 'after', 'alias',
-    'all', 'allocate', 'allocation', 'analysis', 'assert', 'assign',
-    'assume', 'attribute', 'bind', 'binding', 'calc', 'case', 'comment',
-    'concern', 'connect', 'connection', 'constraint', 'decide', 'def',
-    'default', 'defined', 'dependency', 'derived', 'do', 'doc', 'else',
-    'end', 'entry', 'enum', 'event', 'exhibit', 'exit', 'expose',
-    'feature', 'filter', 'first', 'flow', 'for', 'fork', 'frame', 'from',
-    'if', 'import', 'in', 'include', 'individual', 'inout', 'interface',
-    'item', 'join', 'language', 'library', 'locale', 'merge', 'message',
-    'meta', 'metadata', 'multiplicity', 'namespace', 'nonunique', 'not',
-    'null', 'objective', 'occurrence', 'of', 'ordered', 'out', 'package',
-    'parallel', 'part', 'perform', 'port', 'private', 'protected',
-    'public', 'readonly', 'redefines', 'ref', 'references', 'render',
-    'rendering', 'rep', 'require', 'requirement', 'return', 'satisfy',
-    'send', 'snapshot', 'specializes', 'stakeholder', 'state', 'subject',
-    'subsets', 'succession', 'then', 'timeslice', 'to', 'transition',
-    'type', 'use', 'variant', 'variation', 'verification', 'verify',
-    'view', 'viewpoint', 'when', 'while', 'datatype',
-]);
-
-/** Two-row Levenshtein — O(min(m,n)) space. */
-function levenshtein(a: string, b: string): number {
-    if (a.length < b.length) { const t = a; a = b; b = t; }
-    const m = a.length;
-    const n = b.length;
-
-    let prev = new Uint16Array(n + 1);
-    let curr = new Uint16Array(n + 1);
-    for (let j = 0; j <= n; j++) prev[j] = j;
-
-    for (let i = 1; i <= m; i++) {
-        curr[0] = i;
-        for (let j = 1; j <= n; j++) {
-            const cost = a.charCodeAt(i - 1) === b.charCodeAt(j - 1) ? 0 : 1;
-            curr[j] = Math.min(
-                prev[j] + 1,
-                curr[j - 1] + 1,
-                prev[j - 1] + cost,
-            );
-        }
-        [prev, curr] = [curr, prev];
-    }
-    return prev[n];
-}
-
-/** Memoization cache for keyword distance lookups — avoids recomputing
- *  Levenshtein distances for the same identifier across files. */
-const keywordCache = new Map<string, string | undefined>();
-const KEYWORD_CACHE_MAX = 4096;
-
-function findClosestKeyword(identifier: string): string | undefined {
-    const lower = identifier.toLowerCase();
-    if (lower.length < 4 || DEFINITION_KEYWORDS.has(lower)) return undefined;
-
-    const cached = keywordCache.get(lower);
-    if (cached !== undefined) return cached;
-    if (keywordCache.has(lower)) return undefined; // explicit undefined entry
-
-    const maxDistance = lower.length <= 5 ? 1 : 2;
-    let bestMatch: string | undefined;
-    let bestDist = maxDistance + 1;
-    for (const keyword of DEFINITION_KEYWORDS) {
-        if (Math.abs(keyword.length - lower.length) > maxDistance) continue;
-        const dist = levenshtein(lower, keyword);
-        if (dist > 0 && dist < bestDist) {
-            bestDist = dist;
-            bestMatch = keyword;
-        }
-    }
-
-    // Evict oldest entries if cache grows too large
-    if (keywordCache.size >= KEYWORD_CACHE_MAX) {
-        const firstKey = keywordCache.keys().next().value;
-        if (firstKey !== undefined) keywordCache.delete(firstKey);
-    }
-    keywordCache.set(lower, bestMatch);
-    return bestMatch;
-}
-
-const KEYWORD_CONTINUATIONS: ReadonlySet<number> = new Set([
-    SysMLv2Lexer.IDENTIFIER, SysMLv2Lexer.COLON, SysMLv2Lexer.DEF,
-    SysMLv2Lexer.LBRACE, SysMLv2Lexer.LBRACK, SysMLv2Lexer.ABOUT,
-]);
+// ---- Keyword validator: the main thread's (`validateKeywordTokens`) ----
 
 interface SerializedDiagnostic {
     severity: number;
@@ -177,76 +94,27 @@ interface SerializedDiagnostic {
     data?: Record<string, unknown>;
 }
 
-export function validateKeywordsFromTokens(tokenStream: CommonTokenStream, prebuiltVisible?: Token[]): SerializedDiagnostic[] {
-    const diagnostics: SerializedDiagnostic[] = [];
-
+/**
+ * The keyword diagnostics of a document's tokens, as `validateKeywords` gives
+ * them on the main thread. In a KerML document only the tokens in `rejected`
+ * (`rejectedTokenIndexes`) are checked.
+ */
+export function validateKeywordsFromTokens(
+    grammar: GrammarBinding,
+    tokenStream: CommonTokenStream,
+    prebuiltVisible?: Token[],
+    rejected?: ReadonlySet<number>,
+): SerializedDiagnostic[] {
     let visible: Token[];
     if (prebuiltVisible) {
         visible = prebuiltVisible;
     } else {
         tokenStream.fill();
-        const allTokens = tokenStream.getTokens();
-        visible = [];
-        for (let j = 0; j < allTokens.length; j++) {
-            const t = allTokens[j];
-            if (t.channel === 0 && t.type !== Token.EOF) visible.push(t);
-        }
+        visible = tokenStream.getTokens().filter(t => t.channel === 0 && t.type !== Token.EOF);
     }
-
-    for (let i = 0; i < visible.length; i++) {
-        const tok = visible[i];
-        if (isEmptyName(tok)) {
-            const line = (tok.line ?? 1) - 1;
-            const char = tok.column ?? 0;
-            diagnostics.push({
-                severity: 1, // DiagnosticSeverity.Error
-                range: { start: { line, character: char }, end: { line, character: char + 2 } },
-                message: EMPTY_NAME_MESSAGE,
-                source: 'sysml',
-                code: 'empty-name',
-            });
-            continue;
-        }
-        if (tok.type !== SysMLv2Lexer.IDENTIFIER || !tok.text) continue;
-
-        // Check previous token — if it's a definition keyword, this is a name
-        if (i > 0 && NAME_PRECEDING_KEYWORDS.has(visible[i - 1].type)) continue;
-
-        // If preceded by dot, '=', or ':=' — this is a value/path, not a keyword
-        if (i > 0) {
-            const prevType = visible[i - 1].type;
-            if (prevType === SysMLv2Lexer.DOT ||
-                prevType === SysMLv2Lexer.EQ ||
-                prevType === SysMLv2Lexer.COLON_EQ) {
-                continue;
-            }
-        }
-
-        // Check next token — if it's a keyword continuation, this might be a typo
-        let positionOk = i === 0;
-        if (!positionOk && i + 1 < visible.length && KEYWORD_CONTINUATIONS.has(visible[i + 1].type)) {
-            positionOk = true;
-        }
-        if (!positionOk) continue;
-
-        const suggestion = findClosestKeyword(tok.text);
-        if (!suggestion) continue; // No close keyword match → likely a valid shorthand usage name
-
-        const line = (tok.line ?? 1) - 1;
-        const char = tok.column ?? 0;
-        const message = `Unknown keyword '${tok.text}'. Did you mean '${suggestion}'?`;
-        diagnostics.push({
-            severity: 1, // DiagnosticSeverity.Error
-            range: {
-                start: { line, character: char },
-                end: { line, character: char + tok.text.length },
-            },
-            message,
-            source: 'sysml',
-            data: { typo: tok.text, suggestion },
-        });
-    }
-    return diagnostics;
+    // In a KerML document, a missing `rejected` checks no word: nothing was rejected.
+    return validateKeywordTokens(grammar, visible, kermlKeywordsOf(grammar) ? rejected ?? new Set() : undefined)
+        .map(diagnostic => ({ ...diagnostic, severity: diagnostic.severity ?? 1, source: diagnostic.source ?? 'sysml', code: diagnostic.code === undefined ? undefined : String(diagnostic.code) }) as SerializedDiagnostic);
 }
 
 // ---- Worker message types ----
@@ -256,6 +124,8 @@ export interface ParseRequest {
     text: string;
     uri: string;
     version: number;
+    /** The document's language, which decides the grammar it is parsed with. */
+    language: 'kerml' | 'sysml';
 }
 
 export interface CancelRequest {
@@ -314,13 +184,13 @@ const ST_STRING = 8;
 const ST_NUMBER = 9;
 const ST_OPERATOR = 10;
 
-function classifyTokenType(text: string, lexerType: number): number | undefined {
-    if (lexerType === SysMLv2Lexer.REGULAR_COMMENT || lexerType === SysMLv2Lexer.SINGLE_LINE_NOTE) return ST_COMMENT;
-    if (lexerType === SysMLv2Lexer.STRING || lexerType === SysMLv2Lexer.DOUBLE_STRING) return ST_STRING;
-    if (lexerType === SysMLv2Lexer.INTEGER || lexerType === SysMLv2Lexer.REAL) return ST_NUMBER;
-    if (OPERATOR_TOKENS.has(lexerType)) return ST_OPERATOR;
+function classifyTokenType(grammar: GrammarBinding, text: string, lexerType: number): number | undefined {
+    if (lexerType === grammar.kermlToken(KerMLLexer.REGULAR_COMMENT) || lexerType === grammar.kermlToken(KerMLLexer.SINGLE_LINE_NOTE)) return ST_COMMENT;
+    if (lexerType === grammar.kermlToken(KerMLLexer.STRING) || lexerType === grammar.kermlToken(KerMLLexer.DOUBLE_STRING)) return ST_STRING;
+    if (lexerType === grammar.kermlToken(KerMLLexer.INTEGER) || lexerType === grammar.kermlToken(KerMLLexer.REAL)) return ST_NUMBER;
+    if (OPERATOR_TOKENS.in(grammar).has(lexerType)) return ST_OPERATOR;
     if (SEMANTIC_KEYWORDS.has(text)) return ST_KEYWORD;
-    if (lexerType === SysMLv2Lexer.IDENTIFIER) return ST_VARIABLE;
+    if (lexerType === grammar.kermlToken(KerMLLexer.IDENTIFIER)) return ST_VARIABLE;
     return undefined;
 }
 
@@ -329,7 +199,7 @@ function classifyTokenType(text: string, lexerType: number): number | undefined 
  * Returns a flat array of [deltaLine, deltaStart, length, tokenType, modifiers]
  * tuples matching SemanticTokensBuilder output format.
  */
-export function buildSemanticTokenData(tokenStream: CommonTokenStream): number[] {
+export function buildSemanticTokenData(grammar: GrammarBinding, tokenStream: CommonTokenStream): number[] {
     tokenStream.fill();
     const allTokens = tokenStream.getTokens();
     const data: number[] = [];
@@ -340,7 +210,7 @@ export function buildSemanticTokenData(tokenStream: CommonTokenStream): number[]
         const tok = allTokens[i];
         if (!tok.text || tok.channel !== 0) continue;
 
-        const tokenType = classifyTokenType(tok.text, tok.type);
+        const tokenType = classifyTokenType(grammar, tok.text, tok.type);
         if (tokenType === undefined) continue;
 
         const line = (tok.line ?? 1) - 1; // 0-based
@@ -365,11 +235,12 @@ export function buildSemanticTokenData(tokenStream: CommonTokenStream): number[]
  * Tokens that indicate the end of a statement / block — when ANTLR reports
  * an error on one of these, the real culprit is likely the preceding token.
  */
-const BOUNDARY_TOKENS = new Set([
-    Token.EOF,
-    SysMLv2Lexer.RBRACE,       // }
-    SysMLv2Lexer.SEMI,          // ;
-]);
+const BOUNDARY_TOKENS = new TokenSet({
+    kerml: [
+        KerMLLexer.RBRACE,  // }
+        KerMLLexer.SEMI,  // ;
+    ],
+});
 
 /**
  * When ANTLR reports an error on `}`, `<EOF>`, or `;`, and the previous
@@ -383,6 +254,7 @@ const BOUNDARY_TOKENS = new Set([
  * redundant filtering and O(n) linear searches.
  */
 function improveErrorLocations(
+    grammar: GrammarBinding,
     errors: SerializedError[],
     visible: Token[],
     positionIndex: Map<string, number>,
@@ -399,14 +271,14 @@ function improveErrorLocations(
         // ── Keyword-as-name detection ──
         // A reserved keyword used as a name gets a clear message; any other
         // misplaced keyword keeps the parser's own message.
-        const keywordMessage = keywordAsNameMessage(visible[errIdx - 1], errToken, visible[errIdx + 1]);
+        const keywordMessage = keywordAsNameMessage(grammar, visible[errIdx - 1], errToken, visible[errIdx + 1]);
         if (keywordMessage) {
             return { line: err.line, column: err.column, length: errToken.text!.length, message: keywordMessage };
         }
 
         // ── Boundary token relocation ──
         // Only relocate for boundary tokens
-        if (!BOUNDARY_TOKENS.has(errToken.type) && errToken.type !== Token.EOF) return err;
+        if (!BOUNDARY_TOKENS.in(grammar).has(errToken.type) && errToken.type !== Token.EOF) return err;
 
         if (errIdx <= 0) return err;
 
@@ -414,12 +286,12 @@ function improveErrorLocations(
         if (!prev.text) return err;
 
         // If the previous token is an identifier (not a keyword), point there
-        if (prev.type === SysMLv2Lexer.IDENTIFIER) {
+        if (prev.type === grammar.kermlToken(KerMLLexer.IDENTIFIER)) {
             return {
                 line: (prev.line ?? 1) - 1,
                 column: prev.column ?? 0,
                 length: prev.text.length,
-                message: `Unexpected identifier '${prev.text}'. Expected a SysML keyword (package, part, attribute, action, etc.)`,
+                message: `Unexpected identifier '${prev.text}'. Expected a ${languageName(grammar)} keyword (${statementKeywordExamples(grammar)}, etc.)`,
             };
         }
 
@@ -455,7 +327,7 @@ const STATEMENT_START_KEYWORDS: ReadonlySet<string> = new Set([
  * is expected. These are words like "banana" that aren't close enough to any
  * keyword to trigger the typo detector, yet clearly don't belong.
  */
-export function flagUnknownIdentifiers(tokenStream: CommonTokenStream, prebuiltVisible?: Token[]): SerializedDiagnostic[] {
+export function flagUnknownIdentifiers(grammar: GrammarBinding, tokenStream: CommonTokenStream, prebuiltVisible?: Token[]): SerializedDiagnostic[] {
     const diagnostics: SerializedDiagnostic[] = [];
 
     let visible: Token[];
@@ -472,14 +344,14 @@ export function flagUnknownIdentifiers(tokenStream: CommonTokenStream, prebuiltV
 
     for (let i = 0; i < visible.length; i++) {
         const tok = visible[i];
-        if (tok.type !== SysMLv2Lexer.IDENTIFIER || !tok.text) continue;
+        if (tok.type !== grammar.kermlToken(KerMLLexer.IDENTIFIER) || !tok.text) continue;
 
         const lower = tok.text.toLowerCase();
 
         // Skip if it IS a known keyword (shouldn't happen since keywords
         // have their own token types, but belt-and-suspenders)
-        if (STATEMENT_START_KEYWORDS.has(lower)) continue;
-        if (DEFINITION_KEYWORDS.has(lower)) continue;
+        // In a KerML document, every SysML keyword: KerML's own, and SysML's, which `validateKeywordsFromTokens` reports.
+        if (kermlKeywordsOf(grammar) ? SYSML_LANGUAGE.keywordSet.has(lower) : STATEMENT_START_KEYWORDS.has(lower) || DEFINITION_KEYWORDS.has(lower)) continue;
 
         // Check if this identifier is in a "statement start" position:
         // - First token in the file (i === 0)
@@ -493,27 +365,27 @@ export function flagUnknownIdentifiers(tokenStream: CommonTokenStream, prebuiltV
             const prevType = prev.type;
 
             // After opening brace, closing brace, or semicolon → statement start
-            if (prevType === SysMLv2Lexer.LBRACE ||
-                prevType === SysMLv2Lexer.RBRACE ||
-                prevType === SysMLv2Lexer.SEMI) {
+            if (prevType === grammar.kermlToken(KerMLLexer.LBRACE) ||
+                prevType === grammar.kermlToken(KerMLLexer.RBRACE) ||
+                prevType === grammar.kermlToken(KerMLLexer.SEMI)) {
                 isStatementPosition = true;
             }
 
             // If prev is a keyword that takes a name, then THIS token is
             // the name, not an error.  Skip it.
-            if (NAME_PRECEDING_KEYWORDS.has(prevType)) continue;
+            if (NAME_PRECEDING_KEYWORDS.in(grammar).has(prevType)) continue;
 
             // If prev is a ':' ':>' ':>>' '::>' '=' then this is a value/type, skip
-            if (prevType === SysMLv2Lexer.COLON ||
-                prevType === SysMLv2Lexer.COLON_GT ||
-                prevType === SysMLv2Lexer.COLON_GT_GT ||
-                prevType === SysMLv2Lexer.COLON_COLON ||
-                prevType === SysMLv2Lexer.EQ) {
+            if (prevType === grammar.kermlToken(KerMLLexer.COLON) ||
+                prevType === grammar.kermlToken(KerMLLexer.COLON_GT) ||
+                prevType === grammar.kermlToken(KerMLLexer.COLON_GT_GT) ||
+                prevType === grammar.kermlToken(KerMLLexer.COLON_COLON) ||
+                prevType === grammar.kermlToken(KerMLLexer.EQ)) {
                 continue;
             }
 
             // If prev is a dot (feature chain), skip
-            if (prevType === SysMLv2Lexer.DOT) continue;
+            if (prevType === grammar.kermlToken(KerMLLexer.DOT)) continue;
         }
 
         if (!isStatementPosition) continue;
@@ -528,34 +400,34 @@ export function flagUnknownIdentifiers(tokenStream: CommonTokenStream, prebuiltV
             const next = visible[i + 1];
             // If followed by ':', '=', '{', ':>', ':>>', ';' →
             // this could be a valid usage name — skip
-            if (next.type === SysMLv2Lexer.COLON ||
-                next.type === SysMLv2Lexer.EQ ||
-                next.type === SysMLv2Lexer.LBRACE ||
-                next.type === SysMLv2Lexer.COLON_GT ||
-                next.type === SysMLv2Lexer.COLON_GT_GT ||
-                next.type === SysMLv2Lexer.SEMI ||
-                next.type === SysMLv2Lexer.LBRACK ||
+            if (next.type === grammar.kermlToken(KerMLLexer.COLON) ||
+                next.type === grammar.kermlToken(KerMLLexer.EQ) ||
+                next.type === grammar.kermlToken(KerMLLexer.LBRACE) ||
+                next.type === grammar.kermlToken(KerMLLexer.COLON_GT) ||
+                next.type === grammar.kermlToken(KerMLLexer.COLON_GT_GT) ||
+                next.type === grammar.kermlToken(KerMLLexer.SEMI) ||
+                next.type === grammar.kermlToken(KerMLLexer.LBRACK) ||
                 // If followed by '::', this is a qualified name / namespace path
                 // (e.g., toaster::maxTemp in a constraint body)
-                next.type === SysMLv2Lexer.COLON_COLON ||
+                next.type === grammar.kermlToken(KerMLLexer.COLON_COLON) ||
                 // If followed by '.', this is a feature chain expression
                 // (e.g., bicycle.totalMass in a constraint body)
-                next.type === SysMLv2Lexer.DOT ||
+                next.type === grammar.kermlToken(KerMLLexer.DOT) ||
                 // If followed by an operator, this is an expression
                 // (e.g., maxSpeed > 0, width == 100)
-                next.type === SysMLv2Lexer.LT ||
-                next.type === SysMLv2Lexer.GT ||
-                next.type === SysMLv2Lexer.LE ||
-                next.type === SysMLv2Lexer.GE ||
-                next.type === SysMLv2Lexer.EQ_EQ ||
-                next.type === SysMLv2Lexer.BANG_EQ ||
-                next.type === SysMLv2Lexer.PLUS ||
-                next.type === SysMLv2Lexer.MINUS ||
-                next.type === SysMLv2Lexer.STAR ||
-                next.type === SysMLv2Lexer.SLASH ||
-                next.type === SysMLv2Lexer.AND ||
-                next.type === SysMLv2Lexer.OR ||
-                next.type === SysMLv2Lexer.IMPLIES) {
+                next.type === grammar.kermlToken(KerMLLexer.LT) ||
+                next.type === grammar.kermlToken(KerMLLexer.GT) ||
+                next.type === grammar.kermlToken(KerMLLexer.LE) ||
+                next.type === grammar.kermlToken(KerMLLexer.GE) ||
+                next.type === grammar.kermlToken(KerMLLexer.EQ_EQ) ||
+                next.type === grammar.kermlToken(KerMLLexer.BANG_EQ) ||
+                next.type === grammar.kermlToken(KerMLLexer.PLUS) ||
+                next.type === grammar.kermlToken(KerMLLexer.MINUS) ||
+                next.type === grammar.kermlToken(KerMLLexer.STAR) ||
+                next.type === grammar.kermlToken(KerMLLexer.SLASH) ||
+                next.type === grammar.kermlToken(KerMLLexer.AND) ||
+                next.type === grammar.kermlToken(KerMLLexer.OR) ||
+                next.type === grammar.kermlToken(KerMLLexer.IMPLIES)) {
                 continue;
             }
         }
@@ -568,7 +440,7 @@ export function flagUnknownIdentifiers(tokenStream: CommonTokenStream, prebuiltV
                 start: { line, character: char },
                 end: { line, character: char + tok.text.length },
             },
-            message: `Unexpected '${tok.text}'. Expected a SysML keyword (package, part, attribute, action, etc.)`,
+            message: `Unexpected '${tok.text}'. Expected a ${languageName(grammar)} keyword (${statementKeywordExamples(grammar)}, etc.)`,
             source: 'sysml',
         });
     }
@@ -584,28 +456,32 @@ const cancelledIds = new Set<number>();
 
 /** Handle a single parse request (real file). */
 function handleParseRequest(msg: ParseRequest): void {
+    const grammar = msg.language === 'kerml' ? KERML_GRAMMAR : SYSML_GRAMMAR;
     const { id, text, uri, version } = msg;
 
     // --- Lex ---
     const lexStart = Date.now();
     const inputStream = CharStream.fromString(text);
-    const lexer = new SysMLv2Lexer(inputStream);
+    const lexer = grammar.createLexer(inputStream);
     const tokenStream = new CommonTokenStream(lexer);
     tokenStream.fill();
     const lexMs = Date.now() - lexStart;
 
     // --- SLL attempt ---
     const parseStart = Date.now();
-    const parser = new SysMLv2Parser(tokenStream);
+    const parser = grammar.createParser(tokenStream);
     parser.removeErrorListeners();
     parser.interpreter.predictionMode = PredictionMode.SLL;
     parser.errorHandler = new BailErrorStrategy();
 
     let errors: SerializedError[] = [];
     let mode: 'SLL' | 'LL' = 'SLL';
+    // The tree and the syntax errors' offending tokens, for the keyword checks (`rejectedTokenIndexes`).
+    let tree: ParseTree | null = null;
+    let offending: (Token | undefined)[] = [];
 
     try {
-        parser.rootNamespace();
+        tree = parser.rootNamespace();
     } catch {
         // SLL failed → LL fallback
         mode = 'LL';
@@ -620,11 +496,12 @@ function handleParseRequest(msg: ParseRequest): void {
         parser.addErrorListener(errorListener);
 
         try {
-            parser.rootNamespace();
+            tree = parser.rootNamespace();
         } catch {
             // best effort
         }
 
+        offending = errorListener.getErrors().map(e => e.offendingSymbol);
         errors = errorListener.getErrors().map(e => ({
             line: e.line,
             column: e.column,
@@ -641,14 +518,14 @@ function handleParseRequest(msg: ParseRequest): void {
     // fires even when a previous successful parse already cleared the
     // pre-seeded flag — stale child states can persist in the DFA graph.
     // Reuse the existing token stream via seek(0) to avoid re-lexing.
-    if (errors.length > 0 && hasStaleDfaStates()) {
-        markDfaNotPreSeeded();
-        clearAllDFAStates();
+    if (errors.length > 0 && hasStaleDfaStates(grammar)) {
+        markDfaNotPreSeeded(grammar);
+        clearAllDFAStates(grammar);
 
         // Reuse token stream — tokens are immutable after fill()
         tokenStream.seek(0);
 
-        const retryParser = new SysMLv2Parser(tokenStream);
+        const retryParser = grammar.createParser(tokenStream);
         lexer.removeErrorListeners();
         retryParser.removeErrorListeners();
         retryParser.interpreter.predictionMode = PredictionMode.LL;
@@ -658,11 +535,12 @@ function handleParseRequest(msg: ParseRequest): void {
         retryParser.addErrorListener(retryListener);
 
         try {
-            retryParser.rootNamespace();
+            tree = retryParser.rootNamespace();
         } catch {
             // best effort
         }
 
+        offending = retryListener.getErrors().map(e => e.offendingSymbol);
         errors = retryListener.getErrors().map(e => ({
             line: e.line,
             column: e.column,
@@ -673,8 +551,8 @@ function handleParseRequest(msg: ParseRequest): void {
     }
 
     // Clear the pre-seeded flag after first successful parse
-    if (isDfaPreSeeded()) {
-        markDfaNotPreSeeded();
+    if (isDfaPreSeeded(grammar)) {
+        markDfaNotPreSeeded(grammar);
     }
 
     // --- Build visible token array once for all post-parse analysis ---
@@ -695,12 +573,12 @@ function handleParseRequest(msg: ParseRequest): void {
     // ANTLR often reports "mismatched input '}'" or "<EOF>" when the real
     // problem is an unknown identifier on the line/token before.  Walk the
     // errors and relocate them to the actual culprit identifier.
-    errors = improveErrorLocations(errors, visible, positionIndex);
+    errors = improveErrorLocations(grammar, errors, visible, positionIndex);
 
     // --- Flag unknown identifiers in statement-start positions ---
     // If an identifier isn't a SysML keyword and appears where a statement
     // keyword is expected, flag it as an error.  This catches "banana" etc.
-    const unknownIdDiags = flagUnknownIdentifiers(tokenStream, visible);
+    const unknownIdDiags = flagUnknownIdentifiers(grammar, tokenStream, visible);
 
     const parseMs = Date.now() - parseStart;
 
@@ -711,7 +589,7 @@ function handleParseRequest(msg: ParseRequest): void {
     }
 
     // Keyword validation (uses pre-built visible array, runs in ~5ms)
-    const keywordDiagnostics = validateKeywordsFromTokens(tokenStream, visible);
+    const keywordDiagnostics = validateKeywordsFromTokens(grammar, tokenStream, visible, rejectedTokenIndexes(grammar, tree, offending, allTokens));
 
     // Merge unknown-identifier diagnostics (avoids duplicates with ANTLR errors)
     const errorPositions = new Set(errors.map(e => `${e.line}:${e.column}`));
@@ -723,7 +601,7 @@ function handleParseRequest(msg: ParseRequest): void {
     }
 
     // Build semantic tokens (uses token stream, runs in ~5ms)
-    const semanticTokenData = buildSemanticTokenData(tokenStream);
+    const semanticTokenData = buildSemanticTokenData(grammar, tokenStream);
 
     const response: ParseResponse = {
         id,
@@ -749,7 +627,7 @@ function handleParseRequest(msg: ParseRequest): void {
 setImmediate(() => {
     // Attempt DFA snapshot load first — skips warm-up entirely if successful
     try {
-        const states = loadDFASnapshot();
+        const states = loadDFASnapshots();
         parentPort?.postMessage({
             warmup: true,
             elapsed: 0,

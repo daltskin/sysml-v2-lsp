@@ -7,6 +7,9 @@
  * not to an unrelated element of the same name elsewhere.
  */
 import { describe, expect, it } from 'vitest';
+import { TextDocument } from 'vscode-languageserver-textdocument';
+import { DocumentManager } from '../../server/src/documentManager.js';
+import { SysMLModelProvider } from '../../server/src/model/sysmlModelProvider.js';
 
 /** The declaration line go-to-definition finds for the first `name` after `marker` in `text`. */
 async function definitionLine(text: string, marker: string, name: string): Promise<string | undefined> {
@@ -351,5 +354,317 @@ package P {
     }
 }`;
         expect((await resolvedMembers(text, 'P::A')).get('p')).toEqual(['P::A::p']);
+    });
+});
+
+describe('features inherited from KerML types (KerML 8.3.3.1)', () => {
+    type ModelElement = { name: string; type: string; symbolId: string; children: ModelElement[]; relationships: { type: string; target: string; targetId?: string }[] };
+    const elementsOf = (dm: DocumentManager, uri: string): ModelElement[] => {
+        const flat = (elements: ModelElement[]): ModelElement[] => elements.flatMap(e => [e, ...flat(e.children)]);
+        return flat(new SysMLModelProvider(dm).getModel(uri, 1, ['elements']).elements as ModelElement[]);
+    };
+
+    it('resolves a redefinition to a feature its owner inherits from a KerML type (KerML 8.3.3.1), through every general', () => {
+        const dm = new DocumentManager();
+        dm.parse(TextDocument.create('file:///i/k.kerml', 'kerml', 1, `package K {
+    metaclass Meta { feature annotatedElement; }
+    classifier A { feature x; }
+    classifier B :> A;
+    classifier C :> B { feature redefines x; }
+    feature f : A { feature redefines x; }
+}
+`));
+        dm.parse(TextDocument.create('file:///i/s.sysml', 'sysml', 1, `package S {
+    private import K::*;
+    metadata def M :> Meta { ref :>> annotatedElement; }
+    part def D :> C { attribute :>> x; }
+}
+`));
+        const kerml = elementsOf(dm, 'file:///i/k.kerml');
+        const idOf = (owner: string, name: string) => {
+            const parent = kerml.find(e => e.name === owner)!;
+            return parent.children.find(e => e.name === name)!.symbolId;
+        };
+        const redefined = (elements: ModelElement[], owner: string) =>
+            elements.find(e => e.name === owner)!.children.flatMap(e => e.relationships).find(r => r.type === 'redefinition')?.targetId;
+        // Within KerML: through one and two generals, and from a feature's type.
+        expect(redefined(kerml, 'C')).toBe(idOf('A', 'x'));
+        expect(redefined(kerml, 'f')).toBe(idOf('A', 'x'));
+        // From SysML: a definition specializing a KerML metaclass or classifier.
+        const sysml = elementsOf(dm, 'file:///i/s.sysml');
+        expect(redefined(sysml, 'M')).toBe(idOf('Meta', 'annotatedElement'));
+        // `C`'s feature, named `x` after the feature it redefines (KerML 8.3.3.3.4), takes the place of `A`'s.
+        expect(kerml.find(e => e.name === 'C')!.children.map(e => e.name)).toEqual(['x']);
+        expect(redefined(sysml, 'D')).toBe(idOf('C', 'x'));
+    });
+
+    type ModelRelationship = { type: string; source?: string; sourceId?: string; target: string; targetId?: string };
+    const relationshipsOf = (dm: DocumentManager, uri: string): ModelRelationship[] =>
+        elementsOf(dm, uri).flatMap(e => e.relationships as ModelRelationship[]);
+    const idOf = (elements: ModelElement[], owner: string, name?: string) => {
+        const parent = elements.find(e => e.name === owner)!;
+        return name === undefined ? parent.symbolId : parent.children.find(e => e.name === name)!.symbolId;
+    };
+
+    it('inherits through a type\'s specializations (KerML 8.2.4.1.1 `SpecializationPart`)', () => {
+        const dm = new DocumentManager();
+        dm.parse(TextDocument.create('file:///i/t.kerml', 'kerml', 1, `package K {
+    class A { feature fa; }
+    type T1 :> A;
+    type T specializes A, T1 { feature :>> fa; }
+}
+`));
+        const elements = elementsOf(dm, 'file:///i/t.kerml');
+        const specializations = elements.find(e => e.name === 'T')!.relationships.filter(r => r.type === 'specializes');
+        expect(specializations.map(r => [r.target, r.targetId])).toEqual([['A', idOf(elements, 'A')], ['T1', idOf(elements, 'T1')]]);
+        const redefinition = elements.find(e => e.name === 'T')!.children[0].relationships.find(r => r.type === 'redefinition');
+        expect(redefinition?.targetId).toBe(idOf(elements, 'A', 'fa'));
+    });
+
+    it('relates a relationship declared on its own from its specific to its general, without the specific inheriting through it (KerML 7.3.2.3, 8.2.4.1.2, 8.2.4.2.2, 8.2.4.3)', () => {
+        const relationships = [
+            'subclassifier B :> A;',
+            'specialization S subtype D specializes A;',
+            'typing x : A;',
+            'subset C::g :> C::f;',
+            'redefinition E::h :>> A::fa;',
+        ];
+        const types = 'class A { feature fa; } class B; class D; class C { feature f; feature g; } class E :> A { feature h; } feature x { feature :>> fa; }';
+        const users = 'class B2 :> B { feature :>> fa; } class D2 :> D { feature :>> fa; }';
+        // Declared before or after the elements they relate.
+        for (const text of [`${types} ${relationships.join(' ')} ${users}`, `${relationships.join(' ')} ${users} ${types}`]) {
+            const dm = new DocumentManager();
+            dm.parse(TextDocument.create('file:///i/r.kerml', 'kerml', 1, `package K { ${text} }\n`));
+            const elements = elementsOf(dm, 'file:///i/r.kerml');
+            const standalone = relationshipsOf(dm, 'file:///i/r.kerml').filter(r => r.source !== undefined && ['B', 'D', 'x', 'C::g', 'E::h'].includes(r.source));
+            const fa = idOf(elements, 'A', 'fa');
+            expect(standalone.map(r => [r.type, r.source, r.sourceId, r.target, r.targetId]), text).toEqual([
+                ['specializes', 'B', idOf(elements, 'B'), 'A', idOf(elements, 'A')],
+                ['specializes', 'D', idOf(elements, 'D'), 'A', idOf(elements, 'A')],
+                ['typing', 'x', idOf(elements, 'x'), 'A', idOf(elements, 'A')],
+                ['subsetting', 'C::g', idOf(elements, 'C', 'g'), 'C::f', idOf(elements, 'C', 'f')],
+                ['redefinition', 'E::h', idOf(elements, 'E', 'h'), 'A::fa', fa],
+            ]);
+            // The relationship is owned by the package, not by its specific: the specific inherits nothing through it.
+            for (const owner of ['B2', 'D2', 'x']) {
+                const redefinition = elements.find(e => e.name === owner)!.children[0].relationships.find(r => r.type === 'redefinition');
+                expect(redefinition, `${owner}: ${text}`).toBeDefined();
+                expect(redefinition!.targetId, `${owner}: ${text}`).toBeUndefined();
+            }
+        }
+        // Through its own specializations, the same types inherit `fa`.
+        const dm = new DocumentManager();
+        dm.parse(TextDocument.create('file:///i/o.kerml', 'kerml', 1, 'package K { class A { feature fa; } class B :> A; class D specializes A; feature x : A { feature :>> fa; } class B2 :> B { feature :>> fa; } class D2 :> D { feature :>> fa; } }\n'));
+        const owned = elementsOf(dm, 'file:///i/o.kerml');
+        for (const owner of ['B2', 'D2', 'x']) {
+            expect(owned.find(e => e.name === owner)!.children[0].relationships.find(r => r.type === 'redefinition')?.targetId, owner).toBe(idOf(owned, 'A', 'fa'));
+        }
+    });
+
+    it('resolves neither an owned redefinition nor a protected member through a relationship declared on its own (KerML 8.2.3.5.1, 7.3.2.3)', () => {
+        const declarations = 'class A { protected feature pf; feature f; }';
+        const targets = (text: string) => {
+            const dm = new DocumentManager();
+            dm.parse(TextDocument.create('file:///i/p.kerml', 'kerml', 1, `package K { ${text} }\n`));
+            const elements = elementsOf(dm, 'file:///i/p.kerml');
+            const e = elements.find(element => element.name === 'E')!;
+            return [e.children[0].relationships.find(r => r.type === 'redefinition'), e.children[1].relationships.find(r => r.type === 'subsetting')]
+                .map(relationship => {
+                    expect(relationship).toBeDefined();
+                    return relationship!.targetId === undefined ? undefined : relationship!.targetId === idOf(elements, 'A', 'f') ? 'A::f' : relationship!.targetId === idOf(elements, 'A', 'pf') ? 'A::pf' : 'other';
+                });
+        };
+        const user = 'class E { feature redefines f; feature q :> pf; }';
+        for (const text of [`${declarations} ${user} subclassifier E :> A;`, `subclassifier E :> A; ${user} ${declarations}`]) {
+            expect(targets(text), text).toEqual([undefined, undefined]);
+        }
+        expect(targets(`${declarations} class E :> A { feature redefines f; feature q :> pf; }`)).toEqual(['A::f', 'A::pf']);
+    });
+
+    it('gives the last feature of a feature chain declared as a specific no general (KerML 7.3.4.6)', () => {
+        const dm = new DocumentManager();
+        dm.parse(TextDocument.create('file:///i/ch.kerml', 'kerml', 1, `package K {
+    class B { feature fb; }
+    class A { feature p; }
+    class O { feature a : A; feature b : B; subset a.p :> b; }
+    class X :> A { feature :>> p { feature :>> fb; } }
+}
+`));
+        const elements = elementsOf(dm, 'file:///i/ch.kerml');
+        const [subset] = relationshipsOf(dm, 'file:///i/ch.kerml').filter(r => r.source === 'a.p');
+        // The chained feature is no element of the model: no `sourceId`; its general still resolves.
+        expect([subset.sourceId, subset.targetId]).toEqual([undefined, idOf(elements, 'O', 'b')]);
+        // `A::p` doesn't inherit `B`'s features through it.
+        const p = elements.find(e => e.name === 'X')!.children[0];
+        expect(p.children[0].relationships.find(r => r.type === 'redefinition')?.targetId).toBeUndefined();
+    });
+
+    it('resolves a specific through the own specializations of its qualifier only, not through another relationship declared on its own (KerML 7.3.2.3, 8.2.3.5.1)', () => {
+        const parts = ['class Base { class Inner; }', 'class Sub;', 'subclassifier Sub :> Base;', 'class G { feature g; }', 'subclassifier Sub::Inner :> G;', 'class W :> Base::Inner { feature :>> g; }'];
+        for (const order of [[0, 1, 2, 3, 4, 5], [4, 2, 5, 3, 1, 0]]) {
+            const dm = new DocumentManager();
+            dm.parse(TextDocument.create('file:///i/si.kerml', 'kerml', 1, `package SI { ${order.map(i => parts[i]).join(' ')} }\n`));
+            const elements = elementsOf(dm, 'file:///i/si.kerml');
+            // `Sub` inherits no `Inner`: the specific is unresolved, and `W` inherits no `g`.
+            const [relationship] = relationshipsOf(dm, 'file:///i/si.kerml').filter(r => r.source === 'Sub::Inner');
+            expect([relationship.sourceId, relationship.targetId], order.join()).toEqual([undefined, idOf(elements, 'G')]);
+            const redefinition = elements.find(e => e.name === 'W')!.children[0].relationships.find(r => r.type === 'redefinition');
+            expect(redefinition, order.join()).toBeDefined();
+            expect(redefinition!.targetId, order.join()).toBeUndefined();
+        }
+        // With `Sub :> Base` its own specialization, `Sub::Inner` is `Base::Inner`; the relationship still gives no inheritance.
+        const dm = new DocumentManager();
+        dm.parse(TextDocument.create('file:///i/so.kerml', 'kerml', 1, `package SI { class Base { class Inner; } class Sub :> Base; class G { feature g; } subclassifier Sub::Inner :> G; class W :> Base::Inner { feature :>> g; } }\n`));
+        const elements = elementsOf(dm, 'file:///i/so.kerml');
+        const [relationship] = relationshipsOf(dm, 'file:///i/so.kerml').filter(r => r.source === 'Sub::Inner');
+        expect(relationship.sourceId).toBe(idOf(elements, 'Base', 'Inner'));
+        expect(elements.find(e => e.name === 'W')!.children[0].relationships.find(r => r.type === 'redefinition')!.targetId).toBeUndefined();
+    });
+
+    it('inherits through an anonymous type (KerML 8.2.4.1.1)', () => {
+        const dm = new DocumentManager();
+        dm.parse(TextDocument.create('file:///i/an.kerml', 'kerml', 1, 'package K { class A { feature f; } type :> A { feature :>> f; } }\n'));
+        const elements = elementsOf(dm, 'file:///i/an.kerml');
+        const type = elements.find(e => e.type === 'type')!;
+        expect(type.children[0].relationships.find(r => r.type === 'redefinition')?.targetId).toBe(idOf(elements, 'A', 'f'));
+    });
+
+    it('relates a relationship declared on its own across documents, whatever their order', () => {
+        for (const order of [[0, 1], [1, 0]]) {
+            const documents = [
+                ['file:///i/a.kerml', 'package A { class Base { feature fb; } class Sub; }\n'],
+                ['file:///i/b.kerml', 'package B { subclassifier A::Sub :> A::Base; class User :> A::Sub { feature :>> fb; } }\n'],
+            ];
+            const dm = new DocumentManager();
+            for (const i of order) dm.parse(TextDocument.create(documents[i][0], 'kerml', 1, documents[i][1]));
+            const a = elementsOf(dm, 'file:///i/a.kerml');
+            const [relationship] = relationshipsOf(dm, 'file:///i/b.kerml').filter(r => r.source === 'A::Sub');
+            expect([relationship.sourceId, relationship.targetId], order.join()).toEqual([idOf(a, 'Sub'), idOf(a, 'Base')]);
+            // `Sub` inherits nothing through it, so neither does `User`.
+            const user = elementsOf(dm, 'file:///i/b.kerml').find(e => e.name === 'User')!;
+            const redefinition = user.children[0].relationships.find(r => r.type === 'redefinition');
+            expect(redefinition, order.join()).toBeDefined();
+            expect(redefinition!.targetId, order.join()).toBeUndefined();
+        }
+    });
+
+    it('inherits through the typing of a connector, binding and succession (KerML 8.2.5.5)', () => {
+        const dm = new DocumentManager();
+        dm.parse(TextDocument.create('file:///i/c.kerml', 'kerml', 1, `package K {
+    assoc A { end feature e1; end feature e2; feature fa; }
+    feature a; feature b;
+    connector n : A from a to b { feature :>> fa; }
+    connector n3 : A (a, b) { feature :>> fa; }
+    binding bb : A of a = b { feature :>> fa; }
+    succession ss : A first a then b { feature :>> fa; }
+}
+`));
+        const elements = elementsOf(dm, 'file:///i/c.kerml');
+        for (const name of ['n', 'n3', 'bb', 'ss']) {
+            const element = elements.find(e => e.name === name)!;
+            expect(element.relationships.filter(r => r.type === 'typing').map(r => r.targetId), name).toEqual([idOf(elements, 'A')]);
+            expect(element.children[0].relationships.find(r => r.type === 'redefinition')?.targetId, name).toBe(idOf(elements, 'A', 'fa'));
+        }
+    });
+});
+
+describe('features a redefinition declared on its own removes from inherited memberships (KerML 8.3.3.1.10 `removeRedefinedFeatures`)', () => {
+    type Element = { name: string; symbolId: string; children: Element[]; relationships: { type: string; source?: string; sourceId?: string; targetId?: string }[] };
+    /** Every element of `documents` (parsed in the given order) by qualified name, and the relationships of the elements. */
+    const modelOf = (documents: [string, string][]) => {
+        const dm = new DocumentManager();
+        for (const [path, text] of documents) dm.parse(TextDocument.create(`file:///h/${path}`, path.endsWith('.kerml') ? 'kerml' : 'sysml', 1, `${text}\n`));
+        const byName = new Map<string, Element>();
+        const all: Element[] = [];
+        const walk = (elements: Element[], prefix: string) => {
+            for (const element of elements) {
+                const name = `${prefix}${element.name}`;
+                all.push(element);
+                if (element.name) byName.set(name, element);
+                walk(element.children, `${name}::`);
+            }
+        };
+        for (const [path] of documents) walk(new SysMLModelProvider(dm).getModel(`file:///h/${path}`, 1, ['elements']).elements as Element[], '');
+        const qualifiedNameOf = (id: string | undefined) => id === undefined ? undefined : [...byName].find(([, element]) => element.symbolId === id)?.[0];
+        return {
+            /** The qualified name of the target of `element`'s one relationship of `type`; undefined when unresolved. */
+            targetOf: (element: string, type: string) => {
+                const relationships = byName.get(element)!.relationships.filter(r => r.type === type);
+                expect(relationships, element).toHaveLength(1);
+                return qualifiedNameOf(relationships[0].targetId);
+            },
+            /** The qualified name of the specific of the relationship declared on its own written as `source`. */
+            specificOf: (source: string) => {
+                const relationships = all.flatMap(e => e.relationships).filter(r => r.source === source);
+                expect(relationships, source).toHaveLength(1);
+                return qualifiedNameOf(relationships[0].sourceId);
+            },
+        };
+    };
+    const kerml = (text: string) => modelOf([['k.kerml', `package P { ${text} }`]]);
+
+    it('removes the redefined feature from the members of the redefining feature\'s owner, declared before or after it', () => {
+        const declarations = 'class A { feature f; } class B :> A { feature g; } feature p :> B::f; feature q :> B::g;';
+        for (const text of [`${declarations} redefinition B::g redefines A::f;`, `redefinition B::g redefines A::f; ${declarations}`]) {
+            const model = kerml(text);
+            expect(model.targetOf('P::p', 'subsetting'), text).toBeUndefined();
+            expect(model.targetOf('P::q', 'subsetting'), text).toBe('P::B::g');
+        }
+        // Without the relationship, `B::f` is `A::f`.
+        expect(kerml(declarations).targetOf('P::p', 'subsetting')).toBe('P::A::f');
+    });
+
+    it('removes it from the owner\'s specializations too, as the owned redefinition does', () => {
+        for (const redefinition of ['class B :> A { feature g; } redefinition B::g redefines A::f;', 'class B :> A { feature g redefines f; }']) {
+            const model = kerml(`class A { feature f; } ${redefinition} class C :> B; feature p :> C::f; class D :> B { feature redefines f; }`);
+            expect(model.targetOf('P::p', 'subsetting'), redefinition).toBeUndefined();
+            expect(model.targetOf('P::D::f', 'redefinition'), redefinition).toBeUndefined();
+        }
+    });
+
+    it('removes the features of a chain of such redefinitions, and those of several redefining one feature', () => {
+        const chain = kerml('class A { feature f; } class B :> A { feature g; } class C :> B { feature h; } redefinition C::h :>> B::g; redefinition B::g :>> A::f; feature pf :> C::f; feature pg :> C::g; feature ph :> C::h;');
+        expect([chain.targetOf('P::pf', 'subsetting'), chain.targetOf('P::pg', 'subsetting'), chain.targetOf('P::ph', 'subsetting')]).toEqual([undefined, undefined, 'P::C::h']);
+        const several = kerml('class A { feature f; } class B :> A { feature g1; feature g2; } redefinition B::g1 :>> A::f; redefinition B::g2 :>> A::f; feature pf :> B::f; feature p1 :> B::g1; feature p2 :> B::g2;');
+        expect([several.targetOf('P::pf', 'subsetting'), several.targetOf('P::p1', 'subsetting'), several.targetOf('P::p2', 'subsetting')]).toEqual([undefined, 'P::B::g1', 'P::B::g2']);
+    });
+
+    it('keeps the feature inherited through another general, as an inherited feature\'s redefined features are its own redefinitions\' only (`allRedefinedFeatures`)', () => {
+        // `C` inherits `A::f` from `A`, and `B::g`, which redefines `A::f` by a relationship declared on its own: `A::f` stays.
+        expect(kerml('class A { feature f; } class B :> A { feature g; } redefinition B::g :>> A::f; class C :> A, B; feature p :> C::f;').targetOf('P::p', 'subsetting')).toBe('P::A::f');
+        // By its own redefinition, `B::g` removes `A::f` from `C` too.
+        expect(kerml('class A { feature f; } class B :> A { feature g redefines f; } class C :> A, B; feature p :> C::f;').targetOf('P::p', 'subsetting')).toBeUndefined();
+    });
+
+    it('removes it across documents and languages, in both document orders', () => {
+        const documents: [string, string][] = [
+            ['s.sysml', 'package S { part def A { attribute f; } part def B :> A { attribute g; } }'],
+            ['r.kerml', 'package R { redefinition S::B::g redefines S::A::f; feature p :> S::B::f; feature q :> S::B::g; }'],
+        ];
+        for (const order of [documents, [...documents].reverse()]) {
+            const model = modelOf(order);
+            expect([model.targetOf('R::p', 'subsetting'), model.targetOf('R::q', 'subsetting')], order[0][0]).toEqual([undefined, 'S::B::g']);
+        }
+    });
+
+    it('resolves a specific again once such a redefinition removed the feature it named, in both orders', () => {
+        const relationships = ['redefinition C::g :>> A::f;', 'subset C::f :> Z::z;'];
+        for (const order of [relationships, [...relationships].reverse()]) {
+            const model = kerml(`class A { feature f; } class C :> A { feature g; } class Z { feature z; } ${order.join(' ')}`);
+            expect([model.specificOf('C::g'), model.specificOf('C::f')], order.join(' ')).toEqual(['P::C::g', undefined]);
+        }
+    });
+
+    it('ends on a redefinition naming the feature it removes, and on a cycle of two, with one result in every order', () => {
+        const self = ['class A { feature f; } class B :> A { feature g; }', 'redefinition B::g redefines B::f;', 'feature p :> B::f;'];
+        const cycle = ['class A { feature f; } class B :> A { feature g; } class C :> A { feature h; }', 'redefinition B::g :>> C::h;', 'redefinition C::h :>> B::g;', 'feature pb :> B::f; feature pc :> C::f;'];
+        const outcomes = (parts: string[], read: (model: ReturnType<typeof kerml>) => unknown) => {
+            const orders = parts.length === 3 ? [[0, 1, 2], [2, 1, 0], [1, 0, 2]] : [[0, 1, 2, 3], [3, 2, 1, 0], [2, 1, 3, 0]];
+            return new Set(orders.map(order => JSON.stringify(read(kerml(order.map(i => parts[i]).join(' '))))));
+        };
+        expect(outcomes(self, model => [model.specificOf('B::g'), model.targetOf('P::p', 'subsetting')]).size).toBe(1);
+        // `B::g` and `C::h` redefine features of the other type, which neither inherits: `A::f` stays in both.
+        expect([...outcomes(cycle, model => [model.specificOf('B::g'), model.specificOf('C::h'), model.targetOf('P::pb', 'subsetting'), model.targetOf('P::pc', 'subsetting')])])
+            .toEqual([JSON.stringify(['P::B::g', 'P::C::h', 'P::A::f', 'P::A::f'])]);
     });
 });

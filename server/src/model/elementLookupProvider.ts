@@ -4,7 +4,7 @@
  */
 
 import { DocumentManager } from '../documentManager.js';
-import { SysMLElementKind, SysMLSymbol } from '../symbols/sysmlElements.js';
+import { KerMLElementKind, SysMLSymbol, getKind } from '../symbols/sysmlElements.js';
 import { ParsedQualifiedName, escapedQualifiedName, joinQualifiedName, parseQualifiedName } from '../utils/identUtils.js';
 import type {
     ElementLookupQueryKind,
@@ -47,7 +47,7 @@ export class ElementLookupProvider {
             // A package declared in several documents is one element, reported once.
             const matchedPackages = new Set<string>();
             results[query.name] = matches.filter(sym => {
-                if (sym.kind !== SysMLElementKind.Package) return true;
+                if (sym.kind !== KerMLElementKind.Package) return true;
                 if (matchedPackages.has(sym.symbolId)) return false;
                 matchedPackages.add(sym.symbolId);
                 return true;
@@ -124,9 +124,10 @@ export class ElementLookupProvider {
         return {
             name: sym.name,
             shortName: sym.shortName,
-            qualifiedName: sym.qualifiedName === undefined ? null : escapedQualifiedName(sym.qualifiedName),
+            qualifiedName: sym.qualifiedName === undefined ? null : escapedQualifiedName(sym.qualifiedName, this.documentManager.getLanguage(sym.uri).reservedKeywords),
             symbolId: sym.symbolId,
-            type: sym.kind,
+            type: getKind(sym.kind),
+            language: sym.language,
             uri: sym.uri,
             range: sym.range,
         };

@@ -134,9 +134,9 @@ describe('symbolId (KerML 9.1)', () => {
         expect(st.getSymbol('Demo::my car')!.symbolId).toBe(idOf("Demo::'my car'"));
         expect(st.getSymbol('Demo::part')!.symbolId).toBe(idOf("Demo::'part'"));
         // Without a qualified name: the owner's path, `/` and the declaration as written.
-        const anonymousPart = symbols.find((s) => s.kind === 'part' && s.name === '')!;
+        const anonymousPart = symbols.find((s) => s.kind.keyword === 'part' && s.name === '')!;
         expect(anonymousPart.symbolId).toBe(idOf("Demo::'my car'/part : Engine"));
-        const connection = symbols.find((s) => s.kind === 'connection')!;
+        const connection = symbols.find((s) => s.kind.keyword === 'connection')!;
         expect(connection.symbolId).toBe(idOf('Demo/connect a.p to b.p'));
         const flowRate = symbols.find((s) => s.name === 'flowRate')!;
         expect(flowRate.symbolId).toBe(idOf('Demo/connect a.p to b.p/flowRate'));

@@ -154,7 +154,8 @@ describe('operator semantic tokens', () => {
         const { parseDocument } = await import('../../server/src/parser/parseDocument.js');
         const { buildSemanticTokenData } = await import('../../server/src/parser/parseWorker.js');
         const type = await operatorType();
-        const fromWorker = tokensOfType(buildSemanticTokenData(parseDocument(text).tokenStream), type);
+        const parsed = parseDocument(text);
+        const fromWorker = tokensOfType(buildSemanticTokenData(parsed.language.grammar, parsed.tokenStream), type);
         expect(fromWorker).toEqual(tokensOfType(await providerData(), type));
         for (const occurrence of operators) expect(fromWorker).toContain(await at(occurrence));
     });
@@ -164,25 +165,28 @@ describe('symbol token classification', () => {
     it.each(specialTerminals)('gives the symbol of %s (`%s`, %s) the operator token', async (_terminal, symbol, token) => {
         const { lex, typeOf } = await lexer();
         const { OPERATOR_TOKENS } = await import('../../server/src/utils/symbolTokens.js');
+        const { SYSML_GRAMMAR } = await import('../../server/src/language/grammarBinding.js');
         expect(lex(symbol).map((t) => t.type)).toEqual([typeOf(token)]);
-        expect(OPERATOR_TOKENS.has(typeOf(token))).toBe(true);
+        expect(OPERATOR_TOKENS.in(SYSML_GRAMMAR).has(typeOf(token))).toBe(true);
     });
 
     it('leaves the symbol of DEFINED_BY and TYPED_BY (`:`) punctuation', async () => {
         const { lex, typeOf } = await lexer();
         const { OPERATOR_TOKENS, PUNCTUATION_TOKENS } = await import('../../server/src/utils/symbolTokens.js');
+        const { SYSML_GRAMMAR } = await import('../../server/src/language/grammarBinding.js');
         expect(lex(':').map((t) => t.type)).toEqual([typeOf('COLON')]);
-        expect(PUNCTUATION_TOKENS.has(typeOf('COLON'))).toBe(true);
-        expect(OPERATOR_TOKENS.has(typeOf('COLON'))).toBe(false);
+        expect(PUNCTUATION_TOKENS.in(SYSML_GRAMMAR).has(typeOf('COLON'))).toBe(true);
+        expect(OPERATOR_TOKENS.in(SYSML_GRAMMAR).has(typeOf('COLON'))).toBe(false);
     });
 
     it('puts every symbol of the specification in exactly one of the operator and punctuation sets', async () => {
         const { lex } = await lexer();
         const { OPERATOR_TOKENS, PUNCTUATION_TOKENS } = await import('../../server/src/utils/symbolTokens.js');
+        const { SYSML_GRAMMAR } = await import('../../server/src/language/grammarBinding.js');
         expect(specSymbols).toHaveLength(43);
         const unclassified = specSymbols.filter((symbol) => {
             const tokens = lex(symbol);
-            return tokens.length !== 1 || OPERATOR_TOKENS.has(tokens[0].type) === PUNCTUATION_TOKENS.has(tokens[0].type);
+            return tokens.length !== 1 || OPERATOR_TOKENS.in(SYSML_GRAMMAR).has(tokens[0].type) === PUNCTUATION_TOKENS.in(SYSML_GRAMMAR).has(tokens[0].type);
         });
         expect(unclassified).toEqual([]);
     });
@@ -190,6 +194,7 @@ describe('symbol token classification', () => {
     it('puts every symbol of the lexer in exactly one of the operator and punctuation sets', async () => {
         const { SysMLv2Lexer, lex } = await lexer();
         const { OPERATOR_TOKENS, PUNCTUATION_TOKENS } = await import('../../server/src/utils/symbolTokens.js');
+        const { SYSML_GRAMMAR } = await import('../../server/src/language/grammarBinding.js');
         const symbols = SysMLv2Lexer.literalNames
             .map((literal, type) => ({ literal, type }))
             .filter(({ literal }) => literal && !/^'[A-Za-z]/.test(literal));
@@ -199,7 +204,7 @@ describe('symbol token classification', () => {
         for (const { literal, type } of symbols) {
             // A symbol the lexer skips (a bare `//` comment) never reaches the token stream.
             if (!lex(literal!.slice(1, -1)).some((token) => token.type === type)) continue;
-            if (OPERATOR_TOKENS.has(type) === PUNCTUATION_TOKENS.has(type)) unclassified.push(literal!);
+            if (OPERATOR_TOKENS.in(SYSML_GRAMMAR).has(type) === PUNCTUATION_TOKENS.in(SYSML_GRAMMAR).has(type)) unclassified.push(literal!);
         }
         expect(unclassified).toEqual([]);
     });

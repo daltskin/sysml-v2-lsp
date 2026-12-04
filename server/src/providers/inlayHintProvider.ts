@@ -5,7 +5,7 @@ import {
     Position,
 } from 'vscode-languageserver/node';
 import { DocumentManager } from '../documentManager.js';
-import { isDefinition, isUsage, SysMLElementKind } from '../symbols/sysmlElements.js';
+import { isDefinition, isUsage, KerMLElementKind } from '../symbols/sysmlElements.js';
 
 /**
  * Provides inlay hints — ghost text shown inline for:
@@ -62,7 +62,7 @@ export class InlayHintProvider {
             }
 
             // Show element kind for parts/attributes with children (structural context)
-            if (sym.kind === SysMLElementKind.Package && sym.children.length > 0) {
+            if (sym.kind === KerMLElementKind.Package && sym.children.length > 0) {
                 hints.push({
                     position: Position.create(
                         sym.selectionRange.end.line,

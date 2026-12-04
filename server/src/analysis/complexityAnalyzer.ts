@@ -26,7 +26,7 @@
  */
 
 import { memberNamesOf } from '../symbols/namespaceResolver.js';
-import { SysMLElementKind, SysMLSymbol, isDefinition, isUsage } from '../symbols/sysmlElements.js';
+import { SysMLElementKind, KerMLElementKind, SysMLSymbol, isDefinition, isUsage, getKind } from '../symbols/sysmlElements.js';
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -126,7 +126,7 @@ export function analyseComplexity(symbols: SysMLSymbol[]): ComplexityReport {
 
     const defs = symbols.filter(s => isDefinition(s.kind));
     const usages = symbols.filter(s => isUsage(s.kind));
-    const packages = symbols.filter(s => s.kind === SysMLElementKind.Package);
+    const packages = symbols.filter(s => s.kind === KerMLElementKind.Package);
 
     // --- Nesting depth ---
     const depthMap = computeDepths(symbols);
@@ -198,7 +198,7 @@ export function analyseComplexity(symbols: SysMLSymbol[]): ComplexityReport {
         return {
             qualifiedName: d.qualifiedName ?? null,
             symbolId: d.symbolId,
-            kind: d.kind,
+            kind: getKind(d.kind),
             childCount: cc,
             depth: dp,
             typeRefs: tr,

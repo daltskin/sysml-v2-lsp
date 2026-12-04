@@ -6,6 +6,7 @@
  * spinning up a transport.
  */
 
+import { languageOf } from './language/languages.js';
 import type { Diagnostic } from 'vscode-languageserver/node';
 import type { ComplexityReport } from './analysis/complexityAnalyzer.js';
 import { analyseComplexity } from './analysis/complexityAnalyzer.js';
@@ -16,7 +17,7 @@ import { parseDocument } from './parser/parseDocument.js';
 import { SemanticValidator } from './providers/semanticValidator.js';
 import { SymbolTable } from './symbols/symbolTable.js';
 import type { SysMLSymbol } from './symbols/sysmlElements.js';
-import { SysMLElementKind, displayName, isDefinition, isUsage, nameText } from './symbols/sysmlElements.js';
+import { SysMLElementKind, displayName, isDefinition, isUsage, nameText, getKind, KerMLElementKind } from './symbols/sysmlElements.js';
 import { memberNamesOf } from './symbols/namespaceResolver.js';
 import { SYSML_KEYWORDS_ARRAY as SYSML_KEYWORDS } from './utils/sysmlKeywords.js';
 export { SYSML_KEYWORDS_ARRAY as SYSML_KEYWORDS } from './utils/sysmlKeywords.js';
@@ -79,7 +80,8 @@ export function formatSymbol(sym: SysMLSymbol): Record<string, unknown> {
     return {
         name: nameText(sym),
         ...(sym.shortName !== undefined ? { shortName: sym.shortName } : {}),
-        kind: sym.kind,
+        kind: getKind(sym.kind),
+        language: sym.language,
         ...(sym.declaration ? { declaration: sym.declaration } : {}),
         // The text to show, as in the outline: its name, or for an anonymous element `: Engine`, `a.p→b.p`
         displayName: displayName(sym),
@@ -133,7 +135,7 @@ export function parseAndBuild(
         };
     }
 
-    const result = parseDocument(text);
+    const result = parseDocument(text, languageOf(uri));
     ctx.symbolTable.build(uri, result);
     ctx.loadedDocuments.set(uri, text);
     ctx.loadedDocumentHashes.set(uri, hash);
@@ -170,7 +172,7 @@ export function handleParse(
     const allSymbols = ctx.symbolTable.getSymbolsForUri(docUri);
     const topLevel = allSymbols
         .filter((s) => !s.parentId)
-        .map((s) => `${s.kind} ${s.qualifiedName ?? displayName(s)}`);
+        .map((s) => `${getKind(s.kind)} ${s.qualifiedName ?? displayName(s)}`);
     if (topLevel.length > 0) {
         summary.topLevelElements = topLevel;
     }
@@ -307,15 +309,15 @@ export function handlePreview(
     // Diff mode: compare original and modified
     if (opts.originalCode) {
         const origUri = 'preview-original.sysml';
-        const origResult = parseDocument(opts.originalCode);
+        const origResult = parseDocument(opts.originalCode, languageOf(origUri));
         const origTable = new SymbolTable();
         origTable.build(origUri, origResult);
         const origSymbols = origTable.getSymbolsForUri(origUri);
 
         const diff = diffSymbols(origSymbols, allSymbols);
         result.diff = {
-            added: diff.added.map(s => `${s.kind} ${s.qualifiedName ?? displayName(s)}`),
-            changed: diff.changed.map(s => `${s.kind} ${s.qualifiedName ?? displayName(s)}`),
+            added: diff.added.map(s => `${getKind(s.kind)} ${s.qualifiedName ?? displayName(s)}`),
+            changed: diff.changed.map(s => `${getKind(s.kind)} ${s.qualifiedName ?? displayName(s)}`),
             removed: diff.removed,
             unchangedCount: diff.unchanged.length,
         };
@@ -403,7 +405,7 @@ export function handleGetDiagnostics(
 
 export function handleGetSymbols(
     ctx: McpContext,
-    opts: { kind?: string; uri?: string; definitionsOnly?: boolean; usagesOnly?: boolean; code?: string },
+    opts: { kind?: string; language?: 'kerml' | 'sysml'; uri?: string; definitionsOnly?: boolean; usagesOnly?: boolean; code?: string },
 ): { count: number; symbols: Record<string, unknown>[] } {
     if (opts.code) {
         const docUri = opts.uri ?? 'untitled.sysml';
@@ -414,7 +416,10 @@ export function handleGetSymbols(
         : ctx.symbolTable.getAllSymbols();
 
     if (opts.kind) {
-        symbols = symbols.filter((s) => s.kind.toLowerCase() === opts.kind!.toLowerCase());
+        symbols = symbols.filter((s) => getKind(s.kind).toLowerCase() === opts.kind!.toLowerCase());
+    }
+    if (opts.language) {
+        symbols = symbols.filter((s) => s.language === opts.language);
     }
     if (opts.definitionsOnly) {
         symbols = symbols.filter((s) => isDefinition(s.kind));
@@ -476,10 +481,10 @@ export function handleGetHierarchy(
         return { found: false, message: `No symbol "${name}" found` };
     }
 
-    const ancestors: Array<{ name: string; declaration?: string; displayName: string; kind: string; qualifiedName: string | null }> = [];
+    const ancestors: Array<{ name: string; declaration?: string; displayName: string; kind: string; language: 'kerml' | 'sysml'; qualifiedName: string | null }> = [];
     let parent = ctx.symbolTable.getOwner(target);
     while (parent) {
-        ancestors.unshift({ name: nameText(parent), ...(parent.shortName !== undefined ? { shortName: parent.shortName } : {}), ...(parent.declaration ? { declaration: parent.declaration } : {}), displayName: displayName(parent), kind: parent.kind, qualifiedName: parent.qualifiedName ?? null });
+        ancestors.unshift({ name: nameText(parent), ...(parent.shortName !== undefined ? { shortName: parent.shortName } : {}), ...(parent.declaration ? { declaration: parent.declaration } : {}), displayName: displayName(parent), kind: getKind(parent.kind), language: parent.language, qualifiedName: parent.qualifiedName ?? null });
         parent = ctx.symbolTable.getOwner(parent);
     }
 
@@ -489,7 +494,8 @@ export function handleGetHierarchy(
         .map((s) => ({
             name: nameText(s),
             ...(s.shortName !== undefined ? { shortName: s.shortName } : {}),
-            kind: s.kind,
+            kind: getKind(s.kind),
+            language: s.language,
             qualifiedName: s.qualifiedName ?? null,
             ...(s.typeNames.length > 0 ? { type: s.typeNames.join(', ') } : {}),
         }));
@@ -498,7 +504,8 @@ export function handleGetHierarchy(
         element: {
             name: nameText(target),
             ...(target.shortName !== undefined ? { shortName: target.shortName } : {}),
-            kind: target.kind,
+            kind: getKind(target.kind),
+            language: target.language,
             qualifiedName: target.qualifiedName ?? null,
             ...(target.typeNames.length > 0 ? { type: target.typeNames.join(', ') } : {}),
         },
@@ -516,15 +523,23 @@ export function handleGetModelSummary(
         ensureParsed(ctx, uri ?? 'untitled.sysml', code);
     }
     const allSymbols = ctx.symbolTable.getAllSymbols();
+    // Per language, as a KerML flow and a SysML flow usage share the keyword `flow`.
+    // Per keyword, as before KerML had kinds of its own, and per language, where
+    // KerML's `flow` and SysML's flow usage are told apart.
     const kindCounts: Record<string, number> = {};
+    const languageCounts: Record<'kerml' | 'sysml', Record<string, number>> = { kerml: {}, sysml: {} };
     for (const sym of allSymbols) {
-        kindCounts[sym.kind] = (kindCounts[sym.kind] ?? 0) + 1;
+        const keyword = getKind(sym.kind);
+        kindCounts[keyword] = (kindCounts[keyword] ?? 0) + 1;
+        const counts = languageCounts[sym.language];
+        counts[keyword] = (counts[keyword] ?? 0) + 1;
     }
-    const sorted = Object.entries(kindCounts).sort(([, a], [, b]) => b - a);
+    const sorted = (counts: Record<string, number>) => Object.fromEntries(Object.entries(counts).sort(([, a], [, b]) => b - a));
     return {
         totalSymbols: allSymbols.length,
         loadedDocuments: Array.from(ctx.loadedDocuments.keys()),
-        elementsByKind: Object.fromEntries(sorted),
+        elementsByKind: sorted(kindCounts),
+        elementsByLanguage: { kerml: sorted(languageCounts.kerml), sysml: sorted(languageCounts.sysml) },
         definitions: allSymbols.filter((s) => isDefinition(s.kind)).length,
         usages: allSymbols.filter((s) => isUsage(s.kind)).length,
     };
@@ -553,11 +568,12 @@ export function handleGetComplexity(
 // ---------------------------------------------------------------------------
 
 export function getElementKinds(): { definitions: string[]; usages: string[]; other: string[]; total: number } {
-    const kinds = Object.values(SysMLElementKind);
+    const kinds = [...Object.values(KerMLElementKind), ...Object.values(SysMLElementKind)];
     return {
-        definitions: kinds.filter((k) => isDefinition(k)),
-        usages: kinds.filter((k) => isUsage(k)),
-        other: kinds.filter((k) => !isDefinition(k) && !isUsage(k)),
+        definitions: kinds.filter((k) => isDefinition(k)).map(getKind),
+        usages: kinds.filter((k) => isUsage(k)).map(getKind),
+        // By role, so each keyword occurs once per list: KerML's `flow` is here, SysML's in `usages`
+        other: kinds.filter((k) => !isDefinition(k) && !isUsage(k)).map(getKind),
         total: kinds.length,
     };
 }
@@ -644,8 +660,8 @@ export function handlePromptReviewSysml(
 
     const context = [
         `Parsed: ${symbolCount} symbols, ${errors.length} syntax errors`,
-        `Definitions: ${defs.map((d) => `${d.kind} ${displayName(d)}`).join(', ') || 'none'}`,
-        `Usages: ${usages.map((u) => `${u.kind} ${displayName(u)}`).join(', ') || 'none'}`,
+        `Definitions: ${defs.map((d) => `${getKind(d.kind)} ${displayName(d)}`).join(', ') || 'none'}`,
+        `Usages: ${usages.map((u) => `${getKind(u.kind)} ${displayName(u)}`).join(', ') || 'none'}`,
     ];
     if (errors.length > 0) {
         context.push(`Errors: ${errors.map((e) => `line ${e.line + 1}: ${e.message}`).join('; ')}`);
