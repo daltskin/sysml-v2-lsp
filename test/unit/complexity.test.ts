@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { SysMLSymbol } from '../../server/src/symbols/sysmlElements.js';
-import { SysMLElementKind } from '../../server/src/symbols/sysmlElements.js';
+import { KerMLElementKind, SysMLElementKind } from '../../server/src/symbols/sysmlElements.js';
 
 /**
  * Unit tests for the Model Complexity Analyser.
@@ -18,7 +18,7 @@ import { SysMLElementKind } from '../../server/src/symbols/sysmlElements.js';
  * A hand-made symbol. Its symbol ID defaults to its qualified name, so a
  * member names its owner by that (`parent`).
  */
-function sym({ parent, ...overrides }: Partial<SysMLSymbol> & { name: string; kind: SysMLElementKind; parent?: string }): SysMLSymbol {
+function sym({ parent, ...overrides }: Partial<SysMLSymbol> & { name: string; kind: SysMLElementKind | KerMLElementKind; parent?: string }): SysMLSymbol {
     const qualifiedName = overrides.qualifiedName ?? overrides.name;
     return {
         qualifiedName,
@@ -59,7 +59,7 @@ describe('Model Complexity Analyser', () => {
     describe('element counts', () => {
         it('should count definitions and usages', async () => {
             const symbols: SysMLSymbol[] = [
-                sym({ name: 'Pkg', kind: SysMLElementKind.Package, qualifiedName: 'Pkg' }),
+                sym({ name: 'Pkg', kind: KerMLElementKind.Package, qualifiedName: 'Pkg' }),
                 sym({ name: 'Vehicle', kind: SysMLElementKind.PartDef, qualifiedName: 'Pkg::Vehicle', parent: 'Pkg' }),
                 sym({ name: 'engine', kind: SysMLElementKind.PartUsage, qualifiedName: 'Pkg::Vehicle::engine', parent: 'Pkg::Vehicle', typeName: 'Engine' }),
                 sym({ name: 'Engine', kind: SysMLElementKind.PartDef, qualifiedName: 'Pkg::Engine', parent: 'Pkg' }),
@@ -75,7 +75,7 @@ describe('Model Complexity Analyser', () => {
     describe('nesting depth', () => {
         it('should compute max depth correctly', async () => {
             const symbols: SysMLSymbol[] = [
-                sym({ name: 'A', kind: SysMLElementKind.Package, qualifiedName: 'A' }),
+                sym({ name: 'A', kind: KerMLElementKind.Package, qualifiedName: 'A' }),
                 sym({ name: 'B', kind: SysMLElementKind.PartDef, qualifiedName: 'A::B', parent: 'A' }),
                 sym({ name: 'c', kind: SysMLElementKind.PartUsage, qualifiedName: 'A::B::c', parent: 'A::B' }),
                 sym({ name: 'd', kind: SysMLElementKind.AttributeUsage, qualifiedName: 'A::B::c::d', parent: 'A::B::c' }),
@@ -111,7 +111,7 @@ describe('Model Complexity Analyser', () => {
 
         it('should return 0 when there are no definitions', async () => {
             const symbols: SysMLSymbol[] = [
-                sym({ name: 'Pkg', kind: SysMLElementKind.Package, qualifiedName: 'Pkg' }),
+                sym({ name: 'Pkg', kind: KerMLElementKind.Package, qualifiedName: 'Pkg' }),
             ];
             const r = await analyse(symbols);
             expect(r.avgChildrenPerDef).toBe(0);
@@ -199,7 +199,7 @@ describe('Model Complexity Analyser', () => {
             ];
             // Larger model with more nesting
             const large: SysMLSymbol[] = [];
-            const pkg = sym({ name: 'Pkg', kind: SysMLElementKind.Package, qualifiedName: 'Pkg' });
+            const pkg = sym({ name: 'Pkg', kind: KerMLElementKind.Package, qualifiedName: 'Pkg' });
             large.push(pkg);
             for (let i = 0; i < 10; i++) {
                 const def = sym({

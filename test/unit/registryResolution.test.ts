@@ -3,6 +3,9 @@ import { parseDocument } from '../../server/src/parser/parseDocument.js';
 import { buildSymbolIndexes, NamespaceResolver } from '../../server/src/symbols/namespaceResolver.js';
 import type { SysMLSymbol } from '../../server/src/symbols/sysmlElements.js';
 import { SymbolTable } from '../../server/src/symbols/symbolTable.js';
+import { TextDocument } from 'vscode-languageserver-textdocument';
+import { DocumentManager } from '../../server/src/documentManager.js';
+import { SysMLModelProvider } from '../../server/src/model/sysmlModelProvider.js';
 
 /** A symbol table of `documents`, and a resolution of `name` from the declaration at `line` of document `uri`. */
 function resolver(documents: Array<{ uri: string; text: string }>) {
@@ -443,5 +446,78 @@ describe('duplicate definitions over every declaration of a namespace (KerML 8.3
             { uri: 'file:///w/a.sysml', text: 'package M { part def D; part D; }\npackage N { part def D; }\n' },
             { uri: 'file:///w/b.sysml', text: 'package O { part def D; }\n' },
         ])).toEqual({ 'a.sysml': [], 'b.sysml': [] });
+    });
+});
+
+describe('imports and references across documents and languages', () => {
+    it('reads the imports of a KerML document\'s root namespace, packages, namespaces and types, and a package\'s filter', () => {
+        const dm = new DocumentManager();
+        dm.parse(TextDocument.create('file:///p/k.kerml', 'kerml', 1, `private import KM::Root::Element;
+standard library package KM {
+    package Root { metaclass Element; metaclass Other; }
+    package Core {
+        public import Root::*;
+        metaclass Type specializes Element;
+    }
+    package Kernel { public import Core::*; metaclass Class specializes Type; }
+    namespace N { private import Root::Other; classifier X :> Other; }
+    classifier T { private import Root::Other; feature f : Other; }
+    package F { filter true; private import Root::*; }
+}
+classifier Top :> Element;
+`));
+        dm.parse(TextDocument.create('file:///p/s.sysml', 'sysml', 1, 'package S { public import KM::Kernel::*; metadata def A specializes Class; metadata def B specializes Type; metadata def C specializes Element; }\n'));
+        const st = dm.getSymbolTable('file:///p/k.kerml')!;
+        const imports = (name: string) => st.getSymbol(name)!.importTargets?.map(i => i.target);
+        expect(imports('KM::Core')).toEqual(['Root']);
+        expect(imports('KM::N')).toEqual(['Root::Other']);
+        expect(imports('KM::T')).toEqual(['Root::Other']);
+        expect(st.getSymbol('KM::F')!.filterConditions).toHaveLength(1);
+        const unresolved = (uri: string) => new SysMLModelProvider(dm).getModel(uri, 1, ['relationships']).relationships!
+            .filter(r => r.targetId === undefined).map(r => `${r.source} ${r.type} ${r.target}`);
+        // Each specialization resolves: through re-exports, and in the root namespace and a namespace or type.
+        expect(unresolved('file:///p/k.kerml')).toEqual([]);
+        expect(unresolved('file:///p/s.sysml')).toEqual([]);
+    });
+
+    it('resolves a SysML reference to an element of a KerML document, and reports each kind with its language', () => {
+        const dm = new DocumentManager();
+        dm.parse(TextDocument.create('file:///w/k.kerml', 'kerml', 1, 'package K { classifier C; feature a { out feature x; } feature b { in feature y; } flow kf from a.x to b.y; }\n'));
+        dm.parse(TextDocument.create('file:///w/s.sysml', 'sysml', 1, 'package S { part def D; part p : K::C; part q : D { flow sf from a to b; } }\n'));
+        type Element = { name: string; type: string; language: string; symbolId: string; children: Element[]; relationships: { type: string; targetId?: string }[] };
+        const flat = (elements: Element[]): Element[] => elements.flatMap(e => [e, ...flat(e.children)]);
+        const kerml = flat(new SysMLModelProvider(dm).getModel('file:///w/k.kerml', 1, ['elements']).elements as Element[]);
+        const sysml = flat(new SysMLModelProvider(dm).getModel('file:///w/s.sysml', 1, ['elements']).elements as Element[]);
+        const c = kerml.find(e => e.name === 'C')!;
+        expect([c.type, c.language]).toEqual(['classifier', 'kerml']);
+        const p = sysml.find(e => e.name === 'p')!;
+        expect([p.type, p.language]).toEqual(['part', 'sysml']);
+        expect(p.relationships.find(r => r.type === 'typing')?.targetId).toBe(c.symbolId);
+        // A KerML flow and a SysML flow usage are both `flow`, told apart by their language.
+        expect(kerml.find(e => e.name === 'kf')).toMatchObject({ type: 'flow', language: 'kerml' });
+        expect(sysml.find(e => e.name === 'sf')).toMatchObject({ type: 'flow', language: 'sysml' });
+    });
+
+    it('selects a KerML element by the metadata of its prefix in a filter and a filtered import (KerML 8.2.4.1.1 `TypePrefix`, 8.2.4.3 `FeaturePrefix`, 8.2.5.13)', () => {
+        const dm = new DocumentManager();
+        dm.parse(TextDocument.create('file:///f/k.kerml', 'kerml', 1, `metaclass M;
+package A { #M class X; class Y; #M feature fx; abstract #M class Z; assoc As { end #M feature e; end feature e2; } }
+package F { public import A::*; filter @M; }
+package I { public import A::*[@M]; }
+package U {
+    feature t1 : F::X; feature t2 : F::Y; feature t3 : F::fx; feature t4 : F::Z;
+    feature u1 : I::X; feature u2 : I::Y; feature u3 : I::fx;
+}
+`));
+        dm.parse(TextDocument.create('file:///f/s.sysml', 'sysml', 1, 'package S { part p1 : I::X; part p2 : I::Y; }\n'));
+        expect(dm.get('file:///f/k.kerml')!.errors).toEqual([]);
+        const resolved = (uri: string) => new SysMLModelProvider(dm).getModel(uri, 1, ['relationships']).relationships!
+            .filter(r => r.type === 'typing').map(r => [r.source, r.targetId !== undefined]);
+        expect(resolved('file:///f/k.kerml')).toEqual([
+            ['t1', true], ['t2', false], ['t3', true], ['t4', true],
+            ['u1', true], ['u2', false], ['u3', true],
+        ]);
+        // From a SysML document too.
+        expect(resolved('file:///f/s.sysml')).toEqual([['p1', true], ['p2', false]]);
     });
 });

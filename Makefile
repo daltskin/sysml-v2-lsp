@@ -82,13 +82,15 @@ clean: ## Clean build artifacts
 	npm run clean
 
 GRAMMAR_REPO := daltskin/sysml-v2-grammar
-GRAMMAR_BRANCH := v2026.09.1
+GRAMMAR_BRANCH := v2026.09.2
 GRAMMAR_BASE_URL := https://raw.githubusercontent.com/$(GRAMMAR_REPO)/$(GRAMMAR_BRANCH)/grammar
 
 update-grammar: ## Pull pinned grammar release, rebuild parser, and regenerate DFA snapshot
 	@echo "📥 Fetching grammar from $(GRAMMAR_REPO)..."
 	curl -fsSL $(GRAMMAR_BASE_URL)/SysMLv2Lexer.g4 -o grammar/SysMLv2Lexer.g4
 	curl -fsSL $(GRAMMAR_BASE_URL)/SysMLv2Parser.g4 -o grammar/SysMLv2Parser.g4
+	curl -fsSL $(GRAMMAR_BASE_URL)/KerMLLexer.g4 -o grammar/KerMLLexer.g4
+	curl -fsSL $(GRAMMAR_BASE_URL)/KerMLParser.g4 -o grammar/KerMLParser.g4
 	@echo "✅ Grammar files updated from $(GRAMMAR_REPO)"
 	@echo ""
 	@echo "🔧 Rebuilding parser and DFA snapshot..."

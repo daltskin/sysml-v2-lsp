@@ -25,6 +25,7 @@ import {
     handleGetSymbols,
     handleParse,
     handlePreview,
+    previewLanguageError,
     handlePromptExplainElement,
     handlePromptGenerateSysml,
     handlePromptReviewSysml,
@@ -163,7 +164,8 @@ server.registerTool(
             'Optionally filter by element kind (e.g., "part def", "action") or document URI. ' +
             'Provide `code` to parse inline without a separate parse call.',
         inputSchema: {
-            kind: z.string().optional().describe('Filter by SysML element kind (e.g., "part def", "port", "action def")'),
+            kind: z.string().optional().describe('Filter by element kind keyword (e.g., "part def", "port", "action def", "classifier")'),
+            language: z.enum(['kerml', 'sysml']).optional().describe('Filter by the language defining the element kind (a KerML flow and a SysML flow usage are both "flow")'),
             uri: z.string().optional().describe('Filter by document URI. If omitted, returns symbols from all loaded documents.'),
             definitionsOnly: z.boolean().optional().describe('If true, return only definition elements (types)'),
             usagesOnly: z.boolean().optional().describe('If true, return only usage elements (instances)'),
@@ -286,7 +288,7 @@ const previewInputSchema = {
         'parent, and related types will be rendered — useful for large models.',
     ),
     uri: z.string().optional().describe(
-        'A URI/name for the document (defaults to "preview.sysml")',
+        'A URI/name for the document (defaults to "preview.sysml"). A KerML document (".kerml") is rejected: the preview supports SysML only.',
     ),
 };
 
@@ -317,6 +319,11 @@ function buildPreviewToolResponse(args: {
         return buildStructuredToolResponse({
             error: 'No SysML source is available to visualise. Provide `code`, or provide a `uri` that has been parsed in this MCP session.',
         });
+    }
+
+    const languageError = previewLanguageError(resolvedUri ?? 'preview.sysml');
+    if (languageError) {
+        return buildStructuredToolResponse({ error: languageError });
     }
 
     const result = handlePreview(ctx, {

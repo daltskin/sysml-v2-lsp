@@ -30,7 +30,8 @@ import type { RangeDTO } from './sysmlModelTypes.js';
  * - `'qualifiedName'` -- matches by `qualifiedName`; see `ElementLookupQuery.name`'s
  *   doc comment for exactly how, including the `scope` interaction. `name`, and
  *   `scope`, are read as qualified names in the textual notation (KerML 8.2.3.5.1),
- *   by the grammar's lexer and `qualifiedName` rule, so any spelling of the same
+ *   by the lexer and `qualifiedName` rule of the query's `documentLanguage` (or of
+ *   SysML, then KerML, without one), so any spelling of the same
  *   names matches, quoted or not; other text matches nothing. A global name
  *   (`$::`, KerML 7.2.5.1) matches only the element with exactly that qualified
  *   name, from the root, and ignores `scope`.
@@ -69,6 +70,16 @@ export interface ElementLookupQuery {
      * gaps."
      */
     scope?: string;
+    /**
+     * The language of the documents to search: only elements declared in a document
+     * read in this language match (its `languageId`, else its extension), and `name`
+     * and `scope` are read in its notation, which decides the keywords they can't use
+     * as basic names (SysML v2 8.2.2.1.2). Not `ElementMatch.language`, the language
+     * of an element's kind. Omitted, every document is searched, and `name` and `scope`
+     * are read as SysML, then as KerML. Any other value fails the request with
+     * `InvalidParams`.
+     */
+    documentLanguage?: 'kerml' | 'sysml';
 }
 
 export interface SysMLElementLookupParams {
@@ -91,6 +102,8 @@ export interface ElementMatch {
     /** SysML-specific element type keyword, e.g. 'part def', 'part'. Same
      *  value space as `SysMLElementDTO.type` (`sysmlModelTypes.ts`). */
     type: string;
+    /** The language whose abstract syntax defines the element's kind (KerML 8.3, SysML 8.3). */
+    language: 'kerml' | 'sysml';
     uri: string;
     range: RangeDTO;
 }

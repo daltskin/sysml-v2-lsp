@@ -1,4 +1,5 @@
 import { TextDocument } from 'vscode-languageserver-textdocument';
+import { type LanguageDefinition, languageOf } from './language/languages.js';
 import { Diagnostic } from 'vscode-languageserver/node';
 import { parseDocument, parseDocumentBatch, ParseResult } from './parser/parseDocument.js';
 import { SymbolTable } from './symbols/symbolTable.js';
@@ -12,8 +13,12 @@ export class DocumentManager {
     private cache = new Map<string, CachedDocument>();
     /** Shared workspace-wide symbol table — rebuilt incrementally. */
     private wsSymbolTable = new SymbolTable();
-    /** Tracks per-URI versions that were last built into the workspace table. */
-    private wsBuiltVersions = new Map<string, number>();
+    /**
+     * The revision (`getRevision`) of each URI's text last built into the
+     * workspace table. Not its version: a file read from disk always has
+     * version 0, also after it changed there.
+     */
+    private wsBuiltRevisions = new Map<string, number>();
     /**
      * Whether the initial workspace-wide file scan has finished. `true` by
      * default (single-file mode has nothing to scan); the server sets this
@@ -39,14 +44,15 @@ export class DocumentManager {
     parse(document: TextDocument): ParseResult {
         const uri = document.uri;
         const version = document.version;
+        const language = languageOf(uri, document.languageId);
+        const text = document.getText();
         const cached = this.cache.get(uri);
 
-        if (cached && cached.version === version && !cached.needsParse) {
+        if (cached && isCurrent(cached, version, language, text) && !cached.needsParse) {
             return cached.result;
         }
 
-        const text = document.getText();
-        const result = parseDocument(text);
+        const result = parseDocument(text, language);
 
         this.cache.set(uri, {
             version,
@@ -66,12 +72,13 @@ export class DocumentManager {
      * matters.
      */
     parseBatch(uri: string, version: number, text: string): ParseResult {
+        const language = languageOf(uri);
         const cached = this.cache.get(uri);
-        if (cached && cached.version === version && !cached.needsParse) {
+        if (cached && isCurrent(cached, version, language, text) && !cached.needsParse) {
             return cached.result;
         }
 
-        const result = parseDocumentBatch(text);
+        const result = parseDocumentBatch(text, language);
 
         this.cache.set(uri, {
             version,
@@ -91,10 +98,11 @@ export class DocumentManager {
      * This avoids the double-parse penalty when a parse worker has
      * already produced diagnostics for this version.
      */
-    cacheTextOnly(uri: string, version: number, text: string): void {
+    cacheTextOnly(uri: string, version: number, text: string, languageId?: string): void {
+        const language = languageOf(uri, languageId);
         const cached = this.cache.get(uri);
-        // Don't overwrite a fully parsed entry for the same version
-        if (cached && cached.version === version && !cached.needsParse) {
+        // Don't overwrite a fully parsed entry for the same version and text
+        if (cached && isCurrent(cached, version, language, text) && !cached.needsParse) {
             return;
         }
         this.cache.set(uri, {
@@ -107,6 +115,7 @@ export class DocumentManager {
                 tokenStream: null as any,
                 parser: null as any,
                 lexer: null as any,
+                language,
                 errors: [],
                 timing: { lexMs: 0, parseMs: 0 },
             },
@@ -121,7 +130,7 @@ export class DocumentManager {
     private ensureParsed(uri: string): void {
         const cached = this.cache.get(uri);
         if (!cached || !cached.needsParse) return;
-        const result = parseDocument(cached.text);
+        const result = parseDocument(cached.text, cached.result.language);
         cached.result = result;
         cached.needsParse = false;
         cached.symbolTable = undefined; // invalidate stale symbol table
@@ -134,6 +143,14 @@ export class DocumentManager {
     get(uri: string): ParseResult | undefined {
         this.ensureParsed(uri);
         return this.cache.get(uri)?.result;
+    }
+
+    /**
+     * The language a document is parsed with: the one its cached parse used
+     * (from the client's `languageId`), else the one its URI gives.
+     */
+    getLanguage(uri: string): LanguageDefinition {
+        return this.cache.get(uri)?.result.language ?? languageOf(uri);
     }
 
     /**
@@ -213,8 +230,8 @@ export class DocumentManager {
     /**
      * Get a workspace-wide symbol table covering all cached documents.
      *
-     * Incrementally maintained — only re-builds URIs whose document
-     * version has changed since the last call.  All 6+ providers that
+     * Incrementally maintained — only re-builds URIs whose text has
+     * changed since the last call.  All 6+ providers that
      * previously built their own private tables should use this instead.
      */
     getWorkspaceSymbolTable(): SymbolTable {
@@ -224,10 +241,9 @@ export class DocumentManager {
             if (cached.needsParse) {
                 this.ensureParsed(uri);
             }
-            const builtVersion = this.wsBuiltVersions.get(uri);
-            if (builtVersion === cached.version) continue;
+            if (this.wsBuiltRevisions.get(uri) === cached.revision) continue;
             changed.push([uri, cached.result]);
-            this.wsBuiltVersions.set(uri, cached.version);
+            this.wsBuiltRevisions.set(uri, cached.revision);
         }
         // Built together, so a usage named after a feature in another of them is named after it.
         if (changed.length > 0) this.wsSymbolTable.buildAll(changed);
@@ -242,7 +258,7 @@ export class DocumentManager {
         for (const uri of uris) {
             const cached = this.cache.get(uri);
             if (cached) cached.symbolTable = undefined;
-            this.wsBuiltVersions.delete(uri);
+            this.wsBuiltRevisions.delete(uri);
         }
     }
 
@@ -275,7 +291,7 @@ export class DocumentManager {
         this.cache.delete(uri);
         // Also evict from the workspace symbol table
         this.wsSymbolTable.removeUri(uri);
-        this.wsBuiltVersions.delete(uri);
+        this.wsBuiltRevisions.delete(uri);
     }
 
     /**
@@ -291,7 +307,8 @@ export class DocumentManager {
         if (!Number.isSafeInteger(this.temporaryVersion + documents.length)) {
             throw new RangeError('Temporary document version space exhausted.');
         }
-        const parsed = documents.map(({ uri, text }) => ({ uri, text, result: parseDocument(text) }));
+        // A stand-in is parsed with the language of the open document it stands in for (its `languageId`).
+        const parsed = documents.map(({ uri, text }) => ({ uri, text, result: parseDocument(text, this.getLanguage(uri)) }));
         const previous = new Map(parsed.map(({ uri }) => [uri, this.cache.get(uri)]));
         for (const { uri, text, result } of parsed) {
             this.cache.set(uri, { version: ++this.temporaryVersion, revision: ++this.lastRevision, text, result, needsParse: false });
@@ -304,7 +321,7 @@ export class DocumentManager {
                 else this.cache.delete(uri);
                 // Drop the stand-in's symbols; the real document's are rebuilt on next use.
                 this.wsSymbolTable.removeUri(uri);
-                this.wsBuiltVersions.delete(uri);
+                this.wsBuiltRevisions.delete(uri);
             }
         }
     }
@@ -344,4 +361,12 @@ interface CachedDocument {
     needsParse?: boolean;
     /** Lazily computed comment-stripped text — invalidated on version change. */
     strippedText?: string;
+}
+
+/**
+ * Whether `cached` holds `text` at `version` in `language`. The text counts
+ * too: a file read from disk always has version 0, also after it changed there.
+ */
+function isCurrent(cached: CachedDocument, version: number, language: LanguageDefinition, text: string): boolean {
+    return cached.version === version && cached.result.language === language && cached.text === text;
 }

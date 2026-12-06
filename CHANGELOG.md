@@ -2,8 +2,24 @@
 
 ## [Unreleased]
 
+### Added
+
+- KerML as a language of its own: a document with `languageId` `kerml`, else a `.kerml` file, is parsed with the KerML grammar from `sysml-v2-grammar` (release v2026.09.2, pinned in the `Makefile`), with KerML's keywords for diagnostics, highlighting and completion (`part` is a name there).
+- `sysml/model` element kinds for KerML's declarations (KerML 8.3), and a `language` field (`kerml`, `sysml`) on every element and relationship, so KerML's `flow` and SysML's flow usage differ. An anonymous KerML element is labelled by its specialization part (`:> C`).
+- A specialization, typing, subsetting or redefinition declared on its own (`subclassifier B :> A;`, KerML 8.2.4) is a relationship with `sourceId` and `targetId`. Its namespace owns it, so the specific inherits nothing through it (KerML 7.3.2.3), but a redefinition removes the redefined feature from the inherited members (8.3.3.1.10). The specific is resolved as a general is; one naming more than one type, or that can't be resolved consistently, is reported as ambiguous.
+- SysML's checks for KerML types, classifiers and features (SysML 8.3.6): specialization cycles, duplicate names and redefinition multiplicities, the latter through resolved and inherited redefinitions (KerML 8.3.3.1). `unused-definition` counts relationships declared on their own.
+- MCP tools, backward compatible: `.kerml` code is parsed as KerML; `getSymbols` takes an optional `language` filter and reports `language`; `getModelSummary` adds `elementsByLanguage`; `getElementKinds` lists KerML's kinds under `other`.
+- `sysml/elementLookup` reads a query's `name` and `scope` as SysML, then as KerML, so a qualified name reported for an element of a KerML document (`P::part`) finds it again. A query takes an optional `documentLanguage` (`kerml`, `sysml`): only elements declared in documents read in that language match, and `name` and `scope` are read in its notation. It is the language of the element's document, not `language`, that of the element's kind. Any other value fails the request with `InvalidParams`.
+- A DFA snapshot for the KerML parser, so the first `.kerml` document skips the ANTLR4 cold start (~2 s).
+
+### Changed
+
+- The MCP tool `preview` and its aliases (`visualise`, `visualiseFile`, `visualiseThisFile`, … ) draw SysML only: a KerML document, given by a `.kerml` `uri` or the session's latest document, is rejected with an `error`, instead of being read as SysML.
+- A textual representation (`rep … language "…" /* … */`, SysML 8.2.2.4) is an element of kind `rep`, in `sysml/model`, document symbols and the MCP tools. Its range ends with its body, its body is never read as notation, and an anonymous one is named by its declaration without the body.
+
 ### Fixed
 
+- A file changed on disk while closed, after it was read from disk once (closed in the client, or found by the workspace scan), gets its new text's symbols. Before, its parse and its symbols in the workspace were kept, as a file read from disk always has version 0.
 - Apply the dependency updates from #192 and #193 on top of the `cross-spawn` security fix from #195, which resolves both PRs' failed CI security audits.
 - Update `minimatch` to 11.0.10 and raise its override minimum to fix GHSA-3924-r96c-gp9w.
 

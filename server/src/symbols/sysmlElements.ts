@@ -1,76 +1,149 @@
 import { Range } from 'vscode-languageserver/node';
 
-/**
- * Kinds of SysML elements tracked in the symbol table.
- */
-export enum SysMLElementKind {
-    Package = 'package',
-    PartDef = 'part def',
-    PartUsage = 'part',
-    AttributeDef = 'attribute def',
-    AttributeUsage = 'attribute',
-    PortDef = 'port def',
-    PortUsage = 'port',
-    ConnectionDef = 'connection def',
-    ConnectionUsage = 'connection',
-    InterfaceDef = 'interface def',
-    InterfaceUsage = 'interface',
-    FlowDef = 'flow def',
-    FlowUsage = 'flow',
-    SuccessionFlowUsage = 'succession flow',
-    ActionDef = 'action def',
-    ActionUsage = 'action',
-    PerformActionUsage = 'perform action',
-    ForkNode = 'fork',
-    JoinNode = 'join',
-    MergeNode = 'merge',
-    DecisionNode = 'decide',
-    StateDef = 'state def',
-    StateUsage = 'state',
-    ExhibitStateUsage = 'exhibit state',
-    TransitionUsage = 'transition',
-    RequirementDef = 'requirement def',
-    RequirementUsage = 'requirement',
-    ConcernDef = 'concern def',
-    ConcernUsage = 'concern',
-    ConstraintDef = 'constraint def',
-    ConstraintUsage = 'constraint',
-    ItemDef = 'item def',
-    ItemUsage = 'item',
-    AllocationDef = 'allocation def',
-    AllocationUsage = 'allocation',
-    UseCaseDef = 'use case def',
-    UseCaseUsage = 'use case',
-    IncludeUseCaseUsage = 'include use case',
-    ActorUsage = 'actor',
-    SubjectUsage = 'subject',
-    StakeholderUsage = 'stakeholder',
-    EnumDef = 'enum def',
-    EnumUsage = 'enum',
-    CalcDef = 'calc def',
-    CalcUsage = 'calc',
-    ViewDef = 'view def',
-    ViewUsage = 'view',
-    ViewpointDef = 'viewpoint def',
-    ViewpointUsage = 'viewpoint',
-    OccurrenceDef = 'occurrence def',
-    OccurrenceUsage = 'occurrence',
-    RefUsage = 'ref',
-    MetadataDef = 'metadata def',
-    RenderingDef = 'rendering def',
-    AnalysisCaseDef = 'analysis case def',
-    AnalysisCaseUsage = 'analysis case',
-    VerificationCaseDef = 'verification case def',
-    VerificationCaseUsage = 'verification case',
-    Comment = 'comment',
-    Doc = 'doc',
-    Alias = 'alias',
-    Import = 'import',
-    Unknown = 'unknown',
+/** What an element kind is: its keyword, its metaclass and its role. */
+export interface ElementKindInfo {
+    /** The kind as the textual notation writes it, and as `sysml/model` reports it. */
+    readonly keyword: string;
+    /** The kind's metaclass in its language's abstract syntax. */
+    readonly metaclass: string;
+    /**
+     * Its role: a SysML definition or usage (SysML 8.3.6), a KerML classifier,
+     * feature or relationship (KerML 8.3.3, 8.3.4), or another element.
+     */
+    readonly role: 'definition' | 'usage' | 'classifier' | 'feature' | 'relationship' | 'other';
+}
+
+/** A kind object, written as its keyword when made a string. */
+function kindOf<K extends string, M extends string, R extends ElementKindInfo['role']>(
+    keyword: K, metaclass: M, role: R,
+): { readonly keyword: K; readonly metaclass: M; readonly role: R } {
+    return Object.freeze({ keyword, metaclass, role, toString: () => keyword });
 }
 
 /**
- * A symbol entry in the symbol table.
+ * The kinds of KerML's elements (KerML 8.3), which SysML takes over. A kind is
+ * an object, compared by identity, so a KerML kind is never a SysML kind with
+ * the same keyword (`flow`); its language is the table that declares it.
+ */
+export const KerMLElementKind = {
+    Package: kindOf('package', 'Package', 'other'),
+    Namespace: kindOf('namespace', 'Namespace', 'other'),
+    Comment: kindOf('comment', 'Comment', 'other'),
+    Doc: kindOf('doc', 'Documentation', 'other'),
+    TextualRepresentation: kindOf('rep', 'TextualRepresentation', 'other'),
+    Alias: kindOf('alias', 'Alias', 'other'),
+    Import: kindOf('import', 'Import', 'other'),
+    Dependency: kindOf('dependency', 'Dependency', 'relationship'),
+    Type: kindOf('type', 'Type', 'other'),
+    Classifier: kindOf('classifier', 'Classifier', 'classifier'),
+    Class: kindOf('class', 'Class', 'classifier'),
+    DataType: kindOf('datatype', 'DataType', 'classifier'),
+    Structure: kindOf('struct', 'Structure', 'classifier'),
+    Association: kindOf('assoc', 'Association', 'classifier'),
+    AssociationStructure: kindOf('assoc struct', 'AssociationStructure', 'classifier'),
+    Behavior: kindOf('behavior', 'Behavior', 'classifier'),
+    Function: kindOf('function', 'Function', 'classifier'),
+    Predicate: kindOf('predicate', 'Predicate', 'classifier'),
+    Interaction: kindOf('interaction', 'Interaction', 'classifier'),
+    Metaclass: kindOf('metaclass', 'Metaclass', 'classifier'),
+    Feature: kindOf('feature', 'Feature', 'feature'),
+    Step: kindOf('step', 'Step', 'feature'),
+    Expression: kindOf('expr', 'Expression', 'feature'),
+    BooleanExpression: kindOf('bool', 'BooleanExpression', 'feature'),
+    Invariant: kindOf('inv', 'Invariant', 'feature'),
+    Connector: kindOf('connector', 'Connector', 'feature'),
+    BindingConnector: kindOf('binding', 'BindingConnector', 'feature'),
+    Succession: kindOf('succession', 'Succession', 'feature'),
+    Flow: kindOf('flow', 'Flow', 'feature'),
+    SuccessionFlow: kindOf('succession flow', 'SuccessionFlow', 'feature'),
+    Multiplicity: kindOf('multiplicity', 'Multiplicity', 'feature'),
+    MetadataFeature: kindOf('metadata', 'MetadataFeature', 'feature'),
+    Specialization: kindOf('specialization', 'Specialization', 'relationship'),
+    Conjugation: kindOf('conjugation', 'Conjugation', 'relationship'),
+    Disjoining: kindOf('disjoining', 'Disjoining', 'relationship'),
+    Subclassification: kindOf('subclassifier', 'Subclassification', 'relationship'),
+    FeatureTyping: kindOf('typing', 'FeatureTyping', 'relationship'),
+    Subsetting: kindOf('subset', 'Subsetting', 'relationship'),
+    Redefinition: kindOf('redefinition', 'Redefinition', 'relationship'),
+    FeatureInverting: kindOf('inverting', 'FeatureInverting', 'relationship'),
+    TypeFeaturing: kindOf('featuring', 'TypeFeaturing', 'relationship'),
+    /** An element of no kind the server tracks: KerML's `Element`. */
+    Unknown: kindOf('unknown', 'Element', 'other'),
+} as const satisfies Record<string, ElementKindInfo>;
+
+/** A KerML element kind. */
+export type KerMLElementKind = (typeof KerMLElementKind)[keyof typeof KerMLElementKind];
+
+/**
+ * The kinds of the elements SysML adds to KerML: its definitions and usages
+ * (SysML 8.3). KerML's own kinds are `KerMLElementKind`'s.
+ */
+export const SysMLElementKind = {
+    PartDef: kindOf('part def', 'PartDefinition', 'definition'),
+    PartUsage: kindOf('part', 'PartUsage', 'usage'),
+    AttributeDef: kindOf('attribute def', 'AttributeDefinition', 'definition'),
+    AttributeUsage: kindOf('attribute', 'AttributeUsage', 'usage'),
+    PortDef: kindOf('port def', 'PortDefinition', 'definition'),
+    PortUsage: kindOf('port', 'PortUsage', 'usage'),
+    ConnectionDef: kindOf('connection def', 'ConnectionDefinition', 'definition'),
+    ConnectionUsage: kindOf('connection', 'ConnectionUsage', 'usage'),
+    InterfaceDef: kindOf('interface def', 'InterfaceDefinition', 'definition'),
+    InterfaceUsage: kindOf('interface', 'InterfaceUsage', 'usage'),
+    FlowDef: kindOf('flow def', 'FlowDefinition', 'definition'),
+    FlowUsage: kindOf('flow', 'FlowUsage', 'usage'),
+    SuccessionFlowUsage: kindOf('succession flow', 'SuccessionFlowUsage', 'usage'),
+    ActionDef: kindOf('action def', 'ActionDefinition', 'definition'),
+    ActionUsage: kindOf('action', 'ActionUsage', 'usage'),
+    PerformActionUsage: kindOf('perform action', 'PerformActionUsage', 'usage'),
+    ForkNode: kindOf('fork', 'ForkNode', 'usage'),
+    JoinNode: kindOf('join', 'JoinNode', 'usage'),
+    MergeNode: kindOf('merge', 'MergeNode', 'usage'),
+    DecisionNode: kindOf('decide', 'DecisionNode', 'usage'),
+    StateDef: kindOf('state def', 'StateDefinition', 'definition'),
+    StateUsage: kindOf('state', 'StateUsage', 'usage'),
+    ExhibitStateUsage: kindOf('exhibit state', 'ExhibitStateUsage', 'usage'),
+    TransitionUsage: kindOf('transition', 'TransitionUsage', 'usage'),
+    RequirementDef: kindOf('requirement def', 'RequirementDefinition', 'definition'),
+    RequirementUsage: kindOf('requirement', 'RequirementUsage', 'usage'),
+    ConcernDef: kindOf('concern def', 'ConcernDefinition', 'definition'),
+    ConcernUsage: kindOf('concern', 'ConcernUsage', 'usage'),
+    ConstraintDef: kindOf('constraint def', 'ConstraintDefinition', 'definition'),
+    ConstraintUsage: kindOf('constraint', 'ConstraintUsage', 'usage'),
+    ItemDef: kindOf('item def', 'ItemDefinition', 'definition'),
+    ItemUsage: kindOf('item', 'ItemUsage', 'usage'),
+    AllocationDef: kindOf('allocation def', 'AllocationDefinition', 'definition'),
+    AllocationUsage: kindOf('allocation', 'AllocationUsage', 'usage'),
+    UseCaseDef: kindOf('use case def', 'UseCaseDefinition', 'definition'),
+    UseCaseUsage: kindOf('use case', 'UseCaseUsage', 'usage'),
+    IncludeUseCaseUsage: kindOf('include use case', 'IncludeUseCaseUsage', 'usage'),
+    ActorUsage: kindOf('actor', 'ActorUsage', 'usage'),
+    SubjectUsage: kindOf('subject', 'SubjectUsage', 'usage'),
+    StakeholderUsage: kindOf('stakeholder', 'StakeholderUsage', 'usage'),
+    EnumDef: kindOf('enum def', 'EnumerationDefinition', 'definition'),
+    EnumUsage: kindOf('enum', 'EnumerationUsage', 'usage'),
+    CalcDef: kindOf('calc def', 'CalculationDefinition', 'definition'),
+    CalcUsage: kindOf('calc', 'CalculationUsage', 'usage'),
+    ViewDef: kindOf('view def', 'ViewDefinition', 'definition'),
+    ViewUsage: kindOf('view', 'ViewUsage', 'usage'),
+    ViewpointDef: kindOf('viewpoint def', 'ViewpointDefinition', 'definition'),
+    ViewpointUsage: kindOf('viewpoint', 'ViewpointUsage', 'usage'),
+    OccurrenceDef: kindOf('occurrence def', 'OccurrenceDefinition', 'definition'),
+    OccurrenceUsage: kindOf('occurrence', 'OccurrenceUsage', 'usage'),
+    RefUsage: kindOf('ref', 'ReferenceUsage', 'usage'),
+    MetadataDef: kindOf('metadata def', 'MetadataDefinition', 'definition'),
+    RenderingDef: kindOf('rendering def', 'RenderingDefinition', 'definition'),
+    AnalysisCaseDef: kindOf('analysis case def', 'AnalysisCaseDefinition', 'definition'),
+    AnalysisCaseUsage: kindOf('analysis case', 'Element', 'usage'),
+    VerificationCaseDef: kindOf('verification case def', 'VerificationCaseDefinition', 'definition'),
+    VerificationCaseUsage: kindOf('verification case', 'Element', 'usage'),
+} as const satisfies Record<string, ElementKindInfo>;
+
+/** A SysML element kind. */
+export type SysMLElementKind = (typeof SysMLElementKind)[keyof typeof SysMLElementKind];
+
+/**
+ * A symbol entry in the symbol table: an element of a KerML or a SysML
+ * document, its `language` telling which language defines its kind.
  */
 export interface SysMLSymbol {
     /** The symbol's name; empty for an anonymous element (see `isAnonymous`). */
@@ -104,8 +177,13 @@ export interface SysMLSymbol {
     symbolId: string;
     /** Declared `<shortName>` alias (`identification: LT name GT name | LT name GT`), if any. */
     shortName?: string;
-    /** The kind of SysML element */
-    kind: SysMLElementKind;
+    /** The kind of the element */
+    kind: KerMLElementKind | SysMLElementKind;
+    /**
+     * The language whose abstract syntax defines the element's kind (KerML 8.3,
+     * SysML 8.3), not its document's: a package in a SysML document is `kerml`.
+     */
+    language: 'kerml' | 'sysml';
     /**
      * For a package: whether it is a library package (`library package`,
      * `standard library package`), a `LibraryPackage` of its own (KerML
@@ -263,6 +341,22 @@ export interface OwnedSpecialization {
     chain?: ReferenceChain;
     /** Whether the target is a conjugated port typing's `~P` (SysML 8.3.12.3). */
     conjugated?: boolean;
+    /**
+     * For a relationship declared on its own (KerML 8.2.4.1.2 `Specialization`,
+     * 8.2.4.2.2 `Subclassification`, 8.2.4.3 `FeatureTyping`, `Subsetting`,
+     * `Redefinition`): its specific type or feature as written, whose general
+     * `target` is. Absent for a specialization of the declaring element itself.
+     */
+    specific?: { target: string; chain: ReferenceChain };
+}
+
+/**
+ * The language defining a specialization: SysML for a conjugated port typing
+ * (SysML 8.3.12.3), else KerML's typing, subclassification, subsetting or
+ * redefinition (KerML 8.3.3).
+ */
+export function specializationLanguage(specialization: OwnedSpecialization): 'kerml' | 'sysml' {
+    return specialization.conjugated ? 'sysml' : 'kerml';
 }
 
 /** A reference as parsed: a feature chain of qualified names, each with its names and whether it is global (`$::`). */
@@ -366,100 +460,55 @@ export function displayName(symbol: SysMLSymbol): string {
     const flow = symbol.flowDetails;
     if (flow?.source && flow.target) return `${flow.source}→${flow.target}`;
     if (symbol.ends) return symbol.ends.join(symbol.ends.length === 2 ? '→' : '-');
-    return symbol.declaration || symbol.kind;
+    return symbol.declaration || symbol.kind.keyword;
+}
+
+/** A SysML definition (SysML 8.3.6). */
+export function isDefinition(kind: SysMLElementKind | KerMLElementKind): boolean {
+    return kind.role === 'definition';
+}
+
+/** A SysML usage (SysML 8.3.6). */
+export function isUsage(kind: SysMLElementKind | KerMLElementKind): boolean {
+    return kind.role === 'usage';
+}
+
+/** A KerML classifier (KerML 8.3.3.2): a classifier, class, data type, structure, association, behavior, function, … */
+export function isKerMLClassifier(kind: SysMLElementKind | KerMLElementKind): boolean {
+    return kind.role === 'classifier';
+}
+
+/** A KerML feature (KerML 8.3.3.3): a feature, step, expression, connector, succession, flow, … */
+export function isKerMLFeature(kind: SysMLElementKind | KerMLElementKind): boolean {
+    return kind.role === 'feature';
 }
 
 /**
- * Whether an element kind is a definition (type) or usage (instance).
+ * A type (KerML 8.3.3.1), which inherits the memberships of its generals: a
+ * SysML definition or usage, or a KerML type, classifier or feature.
  */
-export function isDefinition(kind: SysMLElementKind): boolean {
-    return kind.endsWith(' def');
-}
-
-/**
- * Whether an element kind is a usage (instance).
- */
-export function isUsage(kind: SysMLElementKind): boolean {
-    return !isDefinition(kind) && kind !== SysMLElementKind.Package
-        && kind !== SysMLElementKind.Import && kind !== SysMLElementKind.Comment
-        && kind !== SysMLElementKind.Doc && kind !== SysMLElementKind.Alias
-        && kind !== SysMLElementKind.Unknown;
+export function isType(kind: SysMLElementKind | KerMLElementKind): boolean {
+    return isDefinition(kind) || isUsage(kind) || isKerMLClassifier(kind) || isKerMLFeature(kind) || kind === KerMLElementKind.Type;
 }
 
 /** Whether an element is a regular or succession flow usage. */
-export function isFlowUsage(kind: SysMLElementKind): boolean {
+export function isFlowUsage(kind: SysMLElementKind | KerMLElementKind): boolean {
     return kind === SysMLElementKind.FlowUsage || kind === SysMLElementKind.SuccessionFlowUsage;
 }
 
-/**
- * Map a SysMLElementKind to its official SysML v2 metaclass name.
- *
- * These names match the OMG SysML v2 metamodel (e.g. "PartDefinition",
- * "PartUsage", "StateUsage") rather than the abbreviated keyword form
- * ("part def", "part", "state").
- */
-export function toMetaclassName(kind: SysMLElementKind): string {
-    switch (kind) {
-        case SysMLElementKind.Package: return 'Package';
-        case SysMLElementKind.PartDef: return 'PartDefinition';
-        case SysMLElementKind.PartUsage: return 'PartUsage';
-        case SysMLElementKind.AttributeDef: return 'AttributeDefinition';
-        case SysMLElementKind.AttributeUsage: return 'AttributeUsage';
-        case SysMLElementKind.PortDef: return 'PortDefinition';
-        case SysMLElementKind.PortUsage: return 'PortUsage';
-        case SysMLElementKind.ConnectionDef: return 'ConnectionDefinition';
-        case SysMLElementKind.ConnectionUsage: return 'ConnectionUsage';
-        case SysMLElementKind.InterfaceDef: return 'InterfaceDefinition';
-        case SysMLElementKind.InterfaceUsage: return 'InterfaceUsage';
-        case SysMLElementKind.FlowDef: return 'FlowDefinition';
-        case SysMLElementKind.FlowUsage: return 'FlowUsage';
-        case SysMLElementKind.SuccessionFlowUsage: return 'SuccessionFlowUsage';
-        case SysMLElementKind.ActionDef: return 'ActionDefinition';
-        case SysMLElementKind.ActionUsage: return 'ActionUsage';
-        case SysMLElementKind.PerformActionUsage: return 'PerformActionUsage';
-        case SysMLElementKind.ForkNode: return 'ForkNode';
-        case SysMLElementKind.JoinNode: return 'JoinNode';
-        case SysMLElementKind.MergeNode: return 'MergeNode';
-        case SysMLElementKind.DecisionNode: return 'DecisionNode';
-        case SysMLElementKind.StateDef: return 'StateDefinition';
-        case SysMLElementKind.StateUsage: return 'StateUsage';
-        case SysMLElementKind.ExhibitStateUsage: return 'ExhibitStateUsage';
-        case SysMLElementKind.TransitionUsage: return 'TransitionUsage';
-        case SysMLElementKind.RequirementDef: return 'RequirementDefinition';
-        case SysMLElementKind.RequirementUsage: return 'RequirementUsage';
-        case SysMLElementKind.ConcernDef: return 'ConcernDefinition';
-        case SysMLElementKind.ConcernUsage: return 'ConcernUsage';
-        case SysMLElementKind.ConstraintDef: return 'ConstraintDefinition';
-        case SysMLElementKind.ConstraintUsage: return 'ConstraintUsage';
-        case SysMLElementKind.ItemDef: return 'ItemDefinition';
-        case SysMLElementKind.ItemUsage: return 'ItemUsage';
-        case SysMLElementKind.AllocationDef: return 'AllocationDefinition';
-        case SysMLElementKind.AllocationUsage: return 'AllocationUsage';
-        case SysMLElementKind.UseCaseDef: return 'UseCaseDefinition';
-        case SysMLElementKind.UseCaseUsage: return 'UseCaseUsage';
-        case SysMLElementKind.IncludeUseCaseUsage: return 'IncludeUseCaseUsage';
-        case SysMLElementKind.ActorUsage: return 'ActorUsage';  // SysML v2 doesn't have a dedicated ActorUsage metaclass, but this is conventional
-        case SysMLElementKind.SubjectUsage: return 'SubjectUsage';
-        case SysMLElementKind.StakeholderUsage: return 'StakeholderUsage';
-        case SysMLElementKind.EnumDef: return 'EnumerationDefinition';
-        case SysMLElementKind.EnumUsage: return 'EnumerationUsage';
-        case SysMLElementKind.CalcDef: return 'CalculationDefinition';
-        case SysMLElementKind.CalcUsage: return 'CalculationUsage';
-        case SysMLElementKind.ViewDef: return 'ViewDefinition';
-        case SysMLElementKind.ViewUsage: return 'ViewUsage';
-        case SysMLElementKind.ViewpointDef: return 'ViewpointDefinition';
-        case SysMLElementKind.ViewpointUsage: return 'ViewpointUsage';
-        case SysMLElementKind.OccurrenceDef: return 'OccurrenceDefinition';
-        case SysMLElementKind.OccurrenceUsage: return 'OccurrenceUsage';
-        case SysMLElementKind.RefUsage: return 'ReferenceUsage';
-        case SysMLElementKind.MetadataDef: return 'MetadataDefinition';
-        case SysMLElementKind.RenderingDef: return 'RenderingDefinition';
-        case SysMLElementKind.AnalysisCaseDef: return 'AnalysisCaseDefinition';
-        case SysMLElementKind.VerificationCaseDef: return 'VerificationCaseDefinition';
-        case SysMLElementKind.Comment: return 'Comment';
-        case SysMLElementKind.Doc: return 'Documentation';
-        case SysMLElementKind.Alias: return 'Alias';
-        case SysMLElementKind.Import: return 'Import';
-        default: return 'Element';
-    }
+const KERML_KINDS: ReadonlySet<SysMLElementKind | KerMLElementKind> = new Set(Object.values(KerMLElementKind));
+
+/** The language whose abstract syntax defines an element kind: the table that declares it. */
+export function kindLanguage(kind: SysMLElementKind | KerMLElementKind): 'kerml' | 'sysml' {
+    return KERML_KINDS.has(kind) ? 'kerml' : 'sysml';
+}
+
+/** An element kind as the textual notation writes it, as `sysml/model` reports it. */
+export function getKind(kind: SysMLElementKind | KerMLElementKind): string {
+    return kind.keyword;
+}
+
+/** An element kind's metaclass name in its language's abstract syntax (KerML 8.3, SysML 8.3). */
+export function toMetaclassName(kind: SysMLElementKind | KerMLElementKind): string {
+    return kind.metaclass;
 }

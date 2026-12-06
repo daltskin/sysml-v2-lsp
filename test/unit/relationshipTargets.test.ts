@@ -299,7 +299,7 @@ describe('relationship targets on the corpus', () => {
         const { readdirSync, readFileSync } = await import('fs');
         const { join, resolve } = await import('path');
         const { pathToFileURL } = await import('url');
-        const { SysMLElementKind } = await import('../../server/src/symbols/sysmlElements.js');
+        const { KerMLElementKind } = await import('../../server/src/symbols/sysmlElements.js');
         const root = resolve(__dirname, '..', '..');
         const files = ['sysml.library', 'examples', join('test', 'fixtures', 'valid')].flatMap(dir =>
             readdirSync(join(root, dir), { withFileTypes: true, recursive: true })
@@ -318,7 +318,7 @@ describe('relationship targets on the corpus', () => {
             const target = registry.getElement(targetId);
             expect(target, relationship.target).toBeDefined();
             if (relationship.kind === 'typing' || relationship.kind === 'specializes') {
-                expect(target!.kind, `${relationship.kind} ${relationship.target}`).not.toBe(SysMLElementKind.Package);
+                expect(target!.kind, `${relationship.kind} ${relationship.target}`).not.toBe(KerMLElementKind.Package);
             }
         }
         expect(resolved).toBeGreaterThan(registry.getRelationships().length / 2);

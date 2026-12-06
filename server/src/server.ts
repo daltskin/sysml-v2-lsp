@@ -1,3 +1,4 @@
+import { languageOf } from './language/languages.js';
 import {
     CodeActionKind,
     CodeActionParams,
@@ -39,7 +40,7 @@ import { ElementLookupProvider } from './model/elementLookupProvider.js';
 import type { SysMLElementLookupParams } from './model/elementLookupTypes.js';
 import { SysMLModelProvider } from './model/sysmlModelProvider.js';
 import type { SysMLModelParams } from './model/sysmlModelTypes.js';
-import { loadDFASnapshot } from './parser/dfaLoader.js';
+import { loadDFASnapshots } from './parser/dfaLoader.js';
 import { createServerConnection } from './platform/connection.js';
 import { CodeActionProvider } from './providers/codeActionProvider.js';
 import { CompletionProvider } from './providers/completionProvider.js';
@@ -311,6 +312,7 @@ function requestWorkerParse(document: TextDocument): boolean {
         text: document.getText(),
         uri: document.uri,
         version: document.version,
+        language: languageOf(document.uri, document.languageId).id,
     });
     return true;
 }
@@ -440,13 +442,14 @@ connection.onInitialized(async () => {
     const libCount = initLibraryIndex(__dirname);
     connection.console.log(`SysML v2 Language Server initialized (${libCount} library packages indexed)`);
 
-    // Pre-populate the ANTLR4 DFA from a build-time snapshot.
+    // Pre-populate the SysML and KerML parsers' ANTLR4 DFAs from their
+    // build-time snapshots.
     // Loads serialized DFA states (~20 ms) so most grammar paths are
     // instant.  Uncovered paths self-heal via the LL fallback — the
     // DFA is never cleared.  See parseDocument.ts for details.
     const dfaT0 = Date.now();
     try {
-        const dfaStates = loadDFASnapshot();
+        const dfaStates = loadDFASnapshots();
         connection.console.log(
             `DFA snapshot loaded: ${dfaStates} states in ${Date.now() - dfaT0} ms`
         );
@@ -671,8 +674,9 @@ function dropOtherSpellings(uri: string): void {
 }
 
 /**
- * Pre-parse a .sysml file from disk into the document manager
- * so its symbols are available for cross-file resolution.
+ * Pre-parse a .sysml or .kerml file from disk into the document manager
+ * so its symbols are available for cross-file resolution, in the language of
+ * its extension: a file read from disk has no client language (`languageOf`).
  * Skips files already managed by the TextDocuments sync (i.e. open in the editor).
  * `uri` defaults to the path's own `file://` URI; pass the client's URI when known.
  */
@@ -688,7 +692,7 @@ function parseWorkspaceFile(filePath: string, uri: string = pathToFileURL(filePa
     }
 
     dropOtherSpellings(uri);
-    const doc = TextDocument.create(uri, 'sysml', 0, content);
+    const doc = TextDocument.create(uri, languageOf(uri).id, 0, content);
     documentManager.parse(doc);
     return true;
 }
@@ -830,7 +834,7 @@ const DEBOUNCE_MS = 200;
 
 documents.onDidChangeContent((event) => {
     const uri = event.document.uri;
-    documentManager.cacheTextOnly(uri, event.document.version, event.document.getText());
+    documentManager.cacheTextOnly(uri, event.document.version, event.document.getText(), event.document.languageId);
     const existing = debounceTimers.get(uri);
     if (existing) clearTimeout(existing);
 
@@ -946,6 +950,7 @@ async function validateDocument(document: TextDocument): Promise<void> {
             document.uri,
             document.version,
             document.getText(),
+            document.languageId,
         );
         return;
     }

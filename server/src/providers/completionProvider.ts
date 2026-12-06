@@ -6,7 +6,8 @@ import {
     TextDocumentPositionParams,
 } from 'vscode-languageserver/node';
 import { DocumentManager } from '../documentManager.js';
-import { isDefinition, memberNamesOf, SysMLElementKind, SysMLSymbol } from '../symbols/sysmlElements.js';
+import { languageOf } from '../language/languages.js';
+import { isDefinition, memberNamesOf, SysMLSymbol, SysMLElementKind, getKind, KerMLElementKind } from '../symbols/sysmlElements.js';
 import { quoteName, scanQualifiedNames } from '../utils/identUtils.js';
 
 /**
@@ -87,7 +88,13 @@ export class CompletionProvider {
         const uri = params.textDocument.uri;
         const context = this.detectContext(uri, params.position.line, params.position.character);
 
-        for (const kw of SYSML_KEYWORDS) {
+        // SysML's keywords, with their documentation, in a SysML document; in a
+        // KerML document, KerML's keywords from its grammar's lexer.
+        const language = this.documentManager.get(uri)?.language ?? languageOf(uri);
+        const keywords = language.id === 'kerml'
+            ? language.keywords.map(keyword => ({ label: keyword, kind: CompletionItemKind.Keyword, detail: 'KerML keyword', documentation: '', insertText: undefined, insertTextFormat: undefined }))
+            : SYSML_KEYWORDS;
+        for (const kw of keywords) {
             const item: CompletionItem = {
                 label: kw.label,
                 kind: kw.kind,
@@ -125,7 +132,7 @@ export class CompletionProvider {
                     label: name,
                     insertText: quoteName(name),
                     kind: this.mapSymbolKindToCompletionKind(sym.kind),
-                    detail: `${sym.kind}${sym.qualifiedName !== undefined && sym.qualifiedName !== name ? ` (${sym.qualifiedName})` : ''}`,
+                    detail: `${getKind(sym.kind)}${sym.qualifiedName !== undefined && sym.qualifiedName !== name ? ` (${sym.qualifiedName})` : ''}`,
                     documentation: sym.documentation,
                     data: sym.qualifiedName,
                     sortText: `1_${name}`,
@@ -149,7 +156,7 @@ export class CompletionProvider {
                     label: name,
                     insertText: quoteName(name),
                     kind: CompletionItemKind.Interface,
-                    detail: `${sym.kind}${sym.typeNames[0] ? ` : ${sym.typeNames[0]}` : ''}`,
+                    detail: `${getKind(sym.kind)}${sym.typeNames[0] ? ` : ${sym.typeNames[0]}` : ''}`,
                     data: sym.qualifiedName,
                     sortText: `0_${name}`,
                 });
@@ -178,7 +185,7 @@ export class CompletionProvider {
         return item;
     }
 
-    private mapSymbolKindToCompletionKind(kind: SysMLElementKind): CompletionItemKind {
+    private mapSymbolKindToCompletionKind(kind: SysMLElementKind | KerMLElementKind): CompletionItemKind {
         if (kind === SysMLElementKind.PartDef || kind === SysMLElementKind.ItemDef) {
             return CompletionItemKind.Class;
         }

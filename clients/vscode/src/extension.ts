@@ -36,11 +36,13 @@ export function activate(context: ExtensionContext): void {
         },
     };
 
-    // Client options: register for SysML documents
+    // Client options: register for SysML and KerML documents
     const clientOptions: LanguageClientOptions = {
         documentSelector: [
             { scheme: 'file', language: 'sysml' },
             { scheme: 'untitled', language: 'sysml' },
+            { scheme: 'file', language: 'kerml' },
+            { scheme: 'untitled', language: 'kerml' },
         ],
         synchronize: {
             // Notify the server about file changes to .sysml and .kerml files

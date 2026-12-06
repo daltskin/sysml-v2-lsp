@@ -2,9 +2,11 @@ import { readdirSync, readFileSync } from 'fs';
 import { join, resolve } from 'path';
 import { pathToFileURL } from 'url';
 import { describe, expect, it } from 'vitest';
+import { SYSML_RESERVED_KEYWORDS } from '../../server/src/utils/sysmlKeywords.js';
 import { parseDocument } from '../../server/src/parser/parseDocument.js';
 import type { ElementRegistry, RegistryElement } from '../../server/src/symbols/elementRegistry.js';
-import { SysMLElementKind, escapedName, type SysMLSymbol } from '../../server/src/symbols/sysmlElements.js';
+import { KerMLElementKind, isAnonymous, nameText, type SysMLSymbol, SysMLElementKind } from '../../server/src/symbols/sysmlElements.js';
+import { escapedName } from '../../server/src/utils/identUtils.js';
 import { SymbolTable } from '../../server/src/symbols/symbolTable.js';
 
 const ROOT = resolve(__dirname, '..', '..');
@@ -62,7 +64,7 @@ function expectWellFormed(registry: ElementRegistry): void {
             expect(registry.getRelationship(id)?.ownerId).toBe(element.symbolId);
         }
         expect(element.declarations.length).toBeGreaterThan(0);
-        if (element.kind !== SysMLElementKind.Package) expect(element.declarations).toHaveLength(1);
+        if (element.kind !== KerMLElementKind.Package) expect(element.declarations).toHaveLength(1);
     }
     // Every element is a top-level element or owned by exactly one element.
     expect([...listed.values()].every(n => n === 1)).toBe(true);
@@ -117,7 +119,7 @@ package Q { package B; library package B; part def B; }
 ` }]).getElementRegistry();
         expect(named(registry, 'A').map(e => e.isLibraryPackage ?? false)).toEqual([false, true]);
         expect(named(registry, 'B').map(e => [e.kind, e.isLibraryPackage ?? false])).toEqual([
-            [SysMLElementKind.Package, false], [SysMLElementKind.Package, true], [SysMLElementKind.PartDef, false],
+            [KerMLElementKind.Package, false], [KerMLElementKind.Package, true], [SysMLElementKind.PartDef, false],
         ]);
         expectWellFormed(registry);
     });
@@ -182,7 +184,7 @@ describe('ElementRegistry: same-named elements', () => {
     it('keeps the package\'s ID for a package next to a same-named element of another kind declared before it', () => {
         const withDefinition = build([{ uri: 'file:///w/a.sysml', text: 'package Q { part def B; package B { part def c; } }\n' }]);
         const alone = build([{ uri: 'file:///w/a.sysml', text: 'package Q { package B { part def c; } }\n' }]);
-        const packageB = (st: SymbolTable) => named(st.getElementRegistry(), 'B').find(e => e.kind === SysMLElementKind.Package)!;
+        const packageB = (st: SymbolTable) => named(st.getElementRegistry(), 'B').find(e => e.kind === KerMLElementKind.Package)!;
         expect(packageB(withDefinition).symbolId).toBe(packageB(alone).symbolId);
         expect(one(withDefinition.getElementRegistry(), 'c').symbolId).toBe(one(alone.getElementRegistry(), 'c').symbolId);
     });
@@ -290,11 +292,11 @@ function isChangedByIdRules(st: SymbolTable, registry: ElementRegistry, symbol: 
     const segments = new Map<RegistryElement, string>();
     for (const s of st.getAllSymbolsIncludingDuplicates()) {
         const element = registry.elementOf(s);
-        if (element && !segments.has(element)) segments.set(element, escapedName(s) ?? s.declaration ?? s.kind);
+        if (element && !segments.has(element)) segments.set(element, (isAnonymous(s) ? undefined : escapedName(nameText(s), SYSML_RESERVED_KEYWORDS)) ?? s.declaration ?? s.kind.keyword);
     }
     for (let current: SysMLSymbol | undefined = symbol; current; current = st.getOwner(current)) {
         const owner = st.getOwner(current);
-        if (!owner && current.kind !== SysMLElementKind.Package) return true;
+        if (!owner && current.kind !== KerMLElementKind.Package) return true;
         const element = (registry.elementOf(current) ?? registry.getElement(current.symbolId))!;
         const siblings = owner ? ownerElement(st, registry, current)!.ownedElementIds : registry.getRootIds();
         const segment = segments.get(element);

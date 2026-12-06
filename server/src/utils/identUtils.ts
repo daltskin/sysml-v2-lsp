@@ -1,7 +1,10 @@
-import { BailErrorStrategy, BaseErrorListener, CharStream, CommonTokenStream, Token } from 'antlr4ng';
-import { SysMLv2Lexer } from '../generated/SysMLv2Lexer.js';
-import { SysMLv2Parser } from '../generated/SysMLv2Parser.js';
-import { SYSML_KEYWORDS, SYSML_RESERVED_KEYWORDS } from './sysmlKeywords.js';
+import {
+    BailErrorStrategy, BaseErrorListener, CharStream, CommonTokenStream, DFA, ParserATNSimulator, PredictionContextCache, Token,
+} from 'antlr4ng';
+import { KerMLLexer } from '../generated/KerMLLexer.js';
+import { KerMLParser } from '../generated/KerMLParser.js';
+import type { GrammarBinding } from '../language/grammarBinding.js';
+import { SYSML_KEYWORDS } from './sysmlKeywords.js';
 
 /**
  * Shared character-classification and identifier-scanning utilities.
@@ -71,20 +74,20 @@ export function quoteName(name: string): string {
 
 /**
  * A name as KerML `escapedName()` writes it (KerML 8.3.2.1.2): as is if it has the form of a basic
- * name, ASCII and not a reserved keyword (SysML v2 7.2.2), otherwise as an unrestricted name. The
- * reserved keywords are the grammar's, see `SYSML_RESERVED_KEYWORDS` for how they depart from
- * SysML 8.2.2.1.2.
+ * name, ASCII and not one of `reservedKeywords` (SysML v2 7.2.2), otherwise as an unrestricted
+ * name. The reserved keywords are those of the language the name is written in, as its grammar
+ * defines them (`LanguageDefinition.reservedKeywords`): `part` is a name in KerML.
  */
-export function escapedName(name: string): string {
-    return BASIC_NAME.test(name) && !SYSML_RESERVED_KEYWORDS.has(name) ? name : toUnrestrictedName(name);
+export function escapedName(name: string, reservedKeywords: ReadonlySet<string>): string {
+    return BASIC_NAME.test(name) && !reservedKeywords.has(name) ? name : toUnrestrictedName(name);
 }
 
 /**
  * A qualified name kept internally (`joinQualifiedName`) as KerML `qualifiedName` represents it
  * (KerML 8.3.2.1.2): its segment names joined by `::`, each as `escapedName` writes it.
  */
-export function escapedQualifiedName(qualifiedName: string): string {
-    return splitQualifiedName(qualifiedName).map(escapedName).join('::');
+export function escapedQualifiedName(qualifiedName: string, reservedKeywords: ReadonlySet<string>): string {
+    return splitQualifiedName(qualifiedName).map(name => escapedName(name, reservedKeywords)).join('::');
 }
 
 /** A qualified name read from the textual notation: whether it starts with `$::`, and its names. */
@@ -103,24 +106,56 @@ class FailureListener extends BaseErrorListener {
 }
 
 /**
- * `text` read as a qualified name in the textual notation (KerML 8.2.3.5.1), by the grammar's own
+ * `text` read as a qualified name in the textual notation (KerML 8.2.3.5.1), by a grammar's own
  * lexer and `qualifiedName` rule: an optional global `$::` (KerML 7.2.5.1), then names separated
- * by `::`, each decoded as `unquoteName` does. Undefined unless the whole text is one qualified name.
+ * by `::`, each decoded as `unquoteName` does. Read by the first of `grammars` that reads the whole
+ * text as one qualified name, undefined if none does. The grammars differ only in the keywords
+ * they reserve, so any grammar reading the text gives the same names.
  */
-export function parseQualifiedName(text: string): ParsedQualifiedName | undefined {
+export function parseQualifiedName(text: string, grammars: readonly GrammarBinding[]): ParsedQualifiedName | undefined {
+    for (const grammar of grammars) {
+        const parsed = parseQualifiedNameWith(text, grammar);
+        if (parsed) return parsed;
+    }
+    return undefined;
+}
+
+/**
+ * The DFA of each grammar's parser for reading qualified names: one per decision, never pre-seeded
+ * from a snapshot. The parser's shared DFA can hold states pre-seeded from its snapshot, which can
+ * lack a transition a name needs and so fail the read of a valid name; documents parsed elsewhere
+ * (a worker) never clear them. Reading names with a DFA of their own leaves the shared one as it is.
+ */
+const NAME_DFAS = new Map<GrammarBinding, DFA[]>();
+
+function nameDfaOf(grammar: GrammarBinding): DFA[] {
+    let dfas = NAME_DFAS.get(grammar);
+    if (!dfas) {
+        dfas = grammar.atn.decisionToState.map((state, decision) => new DFA(state, decision));
+        NAME_DFAS.set(grammar, dfas);
+    }
+    return dfas;
+}
+
+/** `text` read as one qualified name by `grammar`, undefined unless the whole text is one. */
+function parseQualifiedNameWith(text: string, grammar: GrammarBinding): ParsedQualifiedName | undefined {
     const listener = new FailureListener();
-    const lexer = new SysMLv2Lexer(CharStream.fromString(text));
+    const lexer = grammar.createLexer(CharStream.fromString(text));
     lexer.removeErrorListeners();
     lexer.addErrorListener(listener);
     const tokens = new CommonTokenStream(lexer);
-    const parser = new SysMLv2Parser(tokens);
+    const parser = grammar.createParser(tokens);
+    parser.interpreter = new ParserATNSimulator(parser, grammar.atn, nameDfaOf(grammar), new PredictionContextCache());
     parser.removeErrorListeners();
     parser.addErrorListener(listener);
     parser.errorHandler = new BailErrorStrategy();
     try {
         const ctx = parser.qualifiedName();
         if (listener.failed || tokens.LA(1) !== Token.EOF) return undefined;
-        return { global: ctx.DOLLAR() !== null, names: ctx.name().map(name => unquoteName(name.getText())) };
+        return {
+            global: grammar.token(ctx, grammar.kermlToken(KerMLLexer.DOLLAR)) !== null,
+            names: grammar.children(ctx, grammar.kermlRule(KerMLParser.RULE_name)).map(name => unquoteName(name.getText())),
+        };
     } catch {
         return undefined;
     }
@@ -156,11 +191,16 @@ export function joinQualifiedName(parts: readonly string[]): string {
 /**
  * A reference in the textual notation: a feature chain (KerML 7.3.4.6) of qualified names, each
  * optionally global (`$::`, KerML 7.2.5.1, 8.2.3.5.1), optionally conjugated (SysML 8.3.12.3), each name as KerML
- * `escapedName()` writes it (8.3.2.1.2), the global qualifier, `.` and `~` outside the quotes.
+ * `escapedName()` writes it (8.3.2.1.2) against the document language's `reservedKeywords`,
+ * the global qualifier, `.` and `~` outside the quotes.
  */
-export function joinReference(chain: readonly { global: boolean; names: readonly string[] }[], conjugated = false): string {
+export function joinReference(
+    chain: readonly { global: boolean; names: readonly string[] }[],
+    conjugated = false,
+    reservedKeywords: ReadonlySet<string>,
+): string {
     return (conjugated ? '~' : '') + chain.map(({ global, names }) => (global ? '$::' : '')
-        + names.map(escapedName).join('::')).join('.');
+        + names.map(name => escapedName(name, reservedKeywords)).join('::')).join('.');
 }
 
 /** Read one basic or unrestricted source name at an exact UTF-16 offset. */
