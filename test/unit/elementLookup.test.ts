@@ -4,7 +4,7 @@
  * Uses dynamic imports so vscode-languageserver and
  * vscode-languageserver-textdocument resolve from server/node_modules.
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { SysMLElementLookupResult } from '../../server/src/model/elementLookupTypes.js';
 
 describe('ElementLookupProvider', () => {
@@ -1024,7 +1024,23 @@ package Shared { part def FromSysML; }`;
             }
         });
 
-        it('finds every element of both documents by the qualified name it reports, also made global, without a document language and with its own', async () => {
+        // The server loads the parsers' DFA snapshots at startup (see dfaLoader); its documents are parsed
+        // in a worker, so a lookup can meet the snapshot's states before any parse settles them.
+        it.each(['without', 'with'])('finds every element of both documents by the qualified name it reports, also made global, without a document language and with its own, %s the DFA snapshots loaded', async (snapshots) => {
+            if (snapshots === 'with') {
+                vi.resetModules();
+                const { loadDFASnapshots } = await import('../../server/src/parser/dfaLoader.js');
+                expect(loadDFASnapshots()).toBeGreaterThan(0);
+            }
+            try {
+                await expectEveryReportedNameFound();
+            } finally {
+                // Later tests get parsers without the snapshots.
+                if (snapshots === 'with') vi.resetModules();
+            }
+        });
+
+        async function expectEveryReportedNameFound() {
             const { ElementLookupProvider } = await import('../../server/src/model/elementLookupProvider.js');
             const dm = await workspace();
             const symbols = dm.getWorkspaceSymbolTable().getAllSymbolsIncludingDuplicates().filter(sym => sym.qualifiedName !== undefined);
@@ -1042,7 +1058,7 @@ package Shared { part def FromSysML; }`;
                     expect(results[`$::${match.qualifiedName}`].map(m => m.symbolId), `$::${match.qualifiedName} ${documentLanguage}`).toEqual([sym.symbolId]);
                 }
             }
-        });
+        }
     });
 
 });

@@ -1,4 +1,6 @@
-import { BailErrorStrategy, BaseErrorListener, CharStream, CommonTokenStream, Token } from 'antlr4ng';
+import {
+    BailErrorStrategy, BaseErrorListener, CharStream, CommonTokenStream, DFA, ParserATNSimulator, PredictionContextCache, Token,
+} from 'antlr4ng';
 import { KerMLLexer } from '../generated/KerMLLexer.js';
 import { KerMLParser } from '../generated/KerMLParser.js';
 import type { GrammarBinding } from '../language/grammarBinding.js';
@@ -118,6 +120,23 @@ export function parseQualifiedName(text: string, grammars: readonly GrammarBindi
     return undefined;
 }
 
+/**
+ * The DFA of each grammar's parser for reading qualified names: one per decision, never pre-seeded
+ * from a snapshot. The parser's shared DFA can hold states pre-seeded from its snapshot, which can
+ * lack a transition a name needs and so fail the read of a valid name; documents parsed elsewhere
+ * (a worker) never clear them. Reading names with a DFA of their own leaves the shared one as it is.
+ */
+const NAME_DFAS = new Map<GrammarBinding, DFA[]>();
+
+function nameDfaOf(grammar: GrammarBinding): DFA[] {
+    let dfas = NAME_DFAS.get(grammar);
+    if (!dfas) {
+        dfas = grammar.atn.decisionToState.map((state, decision) => new DFA(state, decision));
+        NAME_DFAS.set(grammar, dfas);
+    }
+    return dfas;
+}
+
 /** `text` read as one qualified name by `grammar`, undefined unless the whole text is one. */
 function parseQualifiedNameWith(text: string, grammar: GrammarBinding): ParsedQualifiedName | undefined {
     const listener = new FailureListener();
@@ -126,6 +145,7 @@ function parseQualifiedNameWith(text: string, grammar: GrammarBinding): ParsedQu
     lexer.addErrorListener(listener);
     const tokens = new CommonTokenStream(lexer);
     const parser = grammar.createParser(tokens);
+    parser.interpreter = new ParserATNSimulator(parser, grammar.atn, nameDfaOf(grammar), new PredictionContextCache());
     parser.removeErrorListeners();
     parser.addErrorListener(listener);
     parser.errorHandler = new BailErrorStrategy();

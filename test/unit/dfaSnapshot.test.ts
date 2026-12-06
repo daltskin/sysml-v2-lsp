@@ -149,6 +149,35 @@ describe('DFA snapshot: one per parser, SysML and KerML', () => {
         }
     }, 120_000);
 
+    it('reads a qualified name with the snapshots loaded as a parser without a snapshot does (KerML 8.2.3.5.1)', async () => {
+        // Names of both languages, keywords of one language only (`part` is a KerML name, KerML 8.2.2.6),
+        // global and unrestricted names, and texts that are no qualified name.
+        const texts = [
+            'P::part', 'part', 'Q::classifier', 'P::part::x', '$::P::part', "P::'part'", "$ :: 'Root Def'", 'A::B::C',
+            'P::', '::P', 'P part', '', 'P::classifier',
+        ];
+        const cold = await freshModules();
+        const { parseQualifiedName: coldParse } = await import('../../server/src/utils/identUtils.js');
+        const grammarSets = (m: typeof cold) => [[m.SYSML_GRAMMAR, m.KERML_GRAMMAR], [m.KERML_GRAMMAR], [m.SYSML_GRAMMAR]];
+        const expected = grammarSets(cold).map(grammars => texts.map(text => coldParse(text, grammars)));
+        expect(expected[0][0]).toEqual({ global: false, names: ['P', 'part'] });
+
+        for (const [g, grammars] of grammarSets(cold).entries()) {
+            const seeded = await freshModules();
+            const { parseQualifiedName } = await import('../../server/src/utils/identUtils.js');
+            seeded.loader.loadDFASnapshots();
+            const seededGrammars = grammars.map(grammar => grammar.id === 'kerml' ? seeded.KERML_GRAMMAR : seeded.SYSML_GRAMMAR);
+            const states = seededGrammars.map(grammar => dfaStates(grammar));
+            texts.forEach((text, i) => expect(parseQualifiedName(text, seededGrammars), `${g}: ${text}`).toEqual(expected[g][i]));
+            // Reading names, also text a grammar does not read, leaves each parser's snapshot states as they were.
+            for (const [i, grammar] of seededGrammars.entries()) {
+                expect(seeded.loader.isDfaPreSeeded(grammar), `${g}: ${grammar.id}`).toBe(true);
+                expect(seeded.loader.hasStaleDfaStates(grammar), `${g}: ${grammar.id}`).toBe(true);
+                expect(dfaStates(grammar), `${g}: ${grammar.id}`).toBe(states[i]);
+            }
+        }
+    });
+
     it('builds the KerML snapshot from a warm-up text that is valid KerML', async () => {
         const { KERML_WARMUP_TEXT } = await import('../../server/src/parser/warmupTextKerml.js');
         const { parseDocument, KERML_LANGUAGE } = await freshModules();
