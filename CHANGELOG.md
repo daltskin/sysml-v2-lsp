@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Apply the dependency updates from #192 and #193 on top of the `cross-spawn` security fix from #195, which resolves both PRs' failed CI security audits.
+- Update `minimatch` to 11.0.10 and raise its override minimum to fix GHSA-3924-r96c-gp9w.
+
 ## [0.48.0]
 
 ### Fixed
