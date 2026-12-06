@@ -55,6 +55,7 @@ export enum SysMLElementKind {
     ViewpointUsage = 'viewpoint',
     OccurrenceDef = 'occurrence def',
     OccurrenceUsage = 'occurrence',
+    EventOccurrenceUsage = 'event occurrence',
     RefUsage = 'ref',
     MetadataDef = 'metadata def',
     RenderingDef = 'rendering def',
@@ -451,6 +452,7 @@ export function toMetaclassName(kind: SysMLElementKind): string {
         case SysMLElementKind.ViewpointUsage: return 'ViewpointUsage';
         case SysMLElementKind.OccurrenceDef: return 'OccurrenceDefinition';
         case SysMLElementKind.OccurrenceUsage: return 'OccurrenceUsage';
+        case SysMLElementKind.EventOccurrenceUsage: return 'EventOccurrenceUsage';
         case SysMLElementKind.RefUsage: return 'ReferenceUsage';
         case SysMLElementKind.MetadataDef: return 'MetadataDefinition';
         case SysMLElementKind.RenderingDef: return 'RenderingDefinition';

@@ -1868,3 +1868,26 @@ describe('usages named after the feature they reference', () => {
         expect(location?.range.start).toEqual({ line: 2, character: 14 });
     });
 });
+
+describe('event occurrence usages as message ends (SysML 7.16.1, 8.2.2.16)', () => {
+    const uri = 'test://test.sysml';
+    const text = `package Demo {
+    item def Fuel;
+    part def Vehicle {
+        part tank { event occurrence fuelSent; }
+        part engine { event occurrence fuelReceived; }
+        message m of Fuel from tank.fuelSent to engine.fuelReceived;
+    }
+}
+`;
+
+    it.each([
+        ['the source event', { line: 5, character: 36 }, { line: 3, character: 37 }],
+        ['the target event', { line: 5, character: 56 }, { line: 4, character: 39 }],
+    ])('goes from a message to %s', async (_, position, start) => {
+        const { DefinitionProvider } = await import('../../server/src/providers/definitionProvider.js');
+        const { dm } = await setup(text, uri);
+        const location = new DefinitionProvider(dm).provideDefinition({ textDocument: { uri }, position });
+        expect(location?.range.start).toEqual(start);
+    });
+});

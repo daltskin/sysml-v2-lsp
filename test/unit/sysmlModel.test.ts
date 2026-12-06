@@ -435,6 +435,9 @@ package Test {
             const vehicle = model.elements!.find(e => e.name === 'Test')!.children.find(e => e.name === 'Vehicle');
             const message = vehicle?.children.find(e => e.name === 'm1');
             expect(message?.type).toBe('flow');
+            // Its events are elements too (8.3.9.2 EventOccurrenceUsage).
+            const tank = vehicle?.children.find(e => e.name === 'tank');
+            expect(tank?.children.map(e => [e.name, e.type])).toEqual([['fuelSent', 'event occurrence']]);
             expect(model.relationships!.filter(r => r.type === 'flow')).toEqual([
                 expect.objectContaining({ source: 'tank.fuelSent', target: 'engine.fuelReceived', name: 'Fuel', symbolId: message!.symbolId }),
             ]);

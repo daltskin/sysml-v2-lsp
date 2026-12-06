@@ -2659,3 +2659,51 @@ package Demo {
         expect(st.getAllSymbols().find(s => s.name === 'margin')?.parentId).toBe(referenced?.symbolId);
     });
 });
+
+describe('event occurrence usages (SysML 7.9.5, 8.2.2.9.2, 8.3.9.2)', () => {
+    const text = `
+package Demo {
+    occurrence def Ev;
+    part def Sub { occurrence source; }
+    part sub : Sub;
+    part pub { occurrence target; }
+    part def Client {
+        occurrence plain;
+        event occurrence sent;
+        event occurrence received : Ev;
+        event occurrence <r1> request[1] references sub.source;
+        event occurrence withBody { event occurrence inner; }
+        event pub.target[*];
+        event occurrence references sub.source;
+    }
+}
+`;
+
+    it('gives each a symbol with its name, short name, typing, multiplicity and reference, owning its members', async () => {
+        const { st, result } = await buildST(text);
+        expect(result.errors).toHaveLength(0);
+        const named = st.getAllSymbols().filter(s => s.kind === 'event occurrence' && !isAnonymous(s))
+            .sort((a, b) => a.range.start.line - b.range.start.line);
+        expect(named.map(s => [s.qualifiedName, s.shortName, s.typeNames, s.multiplicity, s.ownedSpecializations?.map(o => [o.kind, o.target])])).toEqual([
+            ['Demo::Client::sent', undefined, [], undefined, undefined],
+            ['Demo::Client::received', undefined, ['Ev'], undefined, [['typing', 'Ev']]],
+            ['Demo::Client::request', 'r1', [], '1', [['referenceSubsetting', 'sub.source']]],
+            ['Demo::Client::withBody', undefined, [], undefined, undefined],
+            ['Demo::Client::withBody::inner', undefined, [], undefined, undefined],
+        ]);
+        // An occurrence usage keeps its own kind.
+        expect(st.findByName('plain').map(s => s.kind)).toEqual(['occurrence']);
+    });
+
+    it('leaves one declared by the event it references unnamed, identified by that reference (8.3.9.2)', async () => {
+        const { st } = await buildST(text);
+        const anonymous = st.getAllSymbols().filter(s => s.kind === 'event occurrence' && isAnonymous(s))
+            .sort((a, b) => a.range.start.line - b.range.start.line);
+        expect(anonymous.map(s => [s.name, displayName(s), s.multiplicity, st.getOwner(s)?.qualifiedName])).toEqual([
+            ['', 'pub.target[*]', '*', 'Demo::Client'],
+            ['', 'references sub.source', undefined, 'Demo::Client'],
+        ]);
+        // Not named after the event it references, unlike `perform a;` (8.3.17.14).
+        expect(st.findByName('target').map(s => s.qualifiedName)).toEqual(['Demo::pub::target']);
+    });
+});

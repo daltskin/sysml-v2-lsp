@@ -82,6 +82,10 @@ const RULE_INDEX_TO_KIND = new Map<number, SysMLElementKind>([
     [SysMLv2Parser.RULE_transitionUsage, SysMLElementKind.TransitionUsage],       // 360
     [SysMLv2Parser.RULE_occurrenceDefinition, SysMLElementKind.OccurrenceDef],    // 231
     [SysMLv2Parser.RULE_occurrenceUsage, SysMLElementKind.OccurrenceUsage],       // 235
+    // `event occurrence e;`, `event a.b;` (7.9.5, 8.2.2.9.2 EventOccurrenceUsage). The
+    // short form is not named after the event it references: unlike a perform action
+    // usage (8.3.17.14), an EventOccurrenceUsage keeps the default naming feature (8.3.9.2).
+    [SysMLv2Parser.RULE_eventOccurrenceUsage, SysMLElementKind.EventOccurrenceUsage],
     [SysMLv2Parser.RULE_renderingDefinition, SysMLElementKind.RenderingDef],      // 434
     [SysMLv2Parser.RULE_viewUsage, SysMLElementKind.ViewUsage],                   // 426
     [SysMLv2Parser.RULE_viewpointUsage, SysMLElementKind.ViewpointUsage],         // 433
@@ -1217,7 +1221,7 @@ export class SymbolTable {
         return {
             name,
             declaration,
-            specialization: specializationPart && this.declarationText(specializationPart),
+            specialization: declaration === undefined ? undefined : this.anonymousSpecialization(ctx, specializationPart),
             ends: this.extractConnectorEnds(ctx, kind),
             // A placeholder: the document's symbol IDs are assigned at the end of `build` (`ElementRegistry`).
             symbolId: '',
@@ -1601,6 +1605,21 @@ export class SymbolTable {
         if (transition && !(transition.source && transition.target) && this.extractTransitionTypeNames(ctx).length === 0) return undefined;
         const declaration = this.declarationText(ctx);
         return kind === SysMLElementKind.RefUsage ? declaration ?? '' : declaration;
+    }
+
+    /**
+     * An anonymous element's specialization part as written (`SysMLSymbol.specialization`).
+     * For an event occurrence usage declared by the event it references (`event a.b[*];`,
+     * 8.2.2.9.2 EventOccurrenceUsage), that reference too (`a.b[*]`), since it has no name
+     * (8.3.9.2) and the reference is what identifies it.
+     */
+    private anonymousSpecialization(ctx: ParserRuleContext, specializationPart: ParserRuleContext | undefined): string | undefined {
+        const reference = ctx.ruleIndex === SysMLv2Parser.RULE_eventOccurrenceUsage
+            ? this.childRule(ctx, SysMLv2Parser.RULE_ownedReferenceSubsetting)
+            : undefined;
+        if (!reference) return specializationPart && this.declarationText(specializationPart);
+        const start = reference.start?.tokenIndex ?? 0;
+        return this.tokensText(this.declarationTokens(ctx).filter(token => token.tokenIndex >= start));
     }
 
     /**

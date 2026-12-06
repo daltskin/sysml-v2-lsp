@@ -439,6 +439,31 @@ package Demo {
             expect(diags.some(d => d.code === 'ambiguous-namespace-name' && d.message.includes("'m'"))).toBe(true);
         });
 
+        it('should report two event occurrence usages with the same name as ambiguous', async () => {
+            const text = `
+package Demo {
+    part def P {
+        event occurrence e;
+        event occurrence e;
+    }
+}
+`;
+            const diags = await getSemanticDiagnostics(text);
+            expect(diags.filter(d => d.code === 'ambiguous-namespace-name' && d.message.includes("'e'"))).toHaveLength(2);
+        });
+
+        it('should flag an unknown type on an event occurrence usage', async () => {
+            const text = `
+package Demo {
+    part def P {
+        event occurrence e : Missing;
+    }
+}
+`;
+            const diags = await getSemanticDiagnostics(text);
+            expect(diags.filter(d => d.code === 'unresolved-type').map(d => d.message)).toEqual([expect.stringContaining("'Missing'")]);
+        });
+
         it('should report two flow definitions with the same name as ambiguous', async () => {
             const text = `
 package Demo {
