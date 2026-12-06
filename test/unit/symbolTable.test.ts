@@ -2695,7 +2695,7 @@ package Demo {
         expect(st.findByName('plain').map(s => s.kind)).toEqual(['occurrence']);
     });
 
-    it('leaves one declared by the event it references unnamed, identified by that reference (8.3.9.2)', async () => {
+    it('leaves one declared by the event it references unnamed, identified by that reference (7.9.5)', async () => {
         const { st } = await buildST(text);
         const anonymous = st.getAllSymbols().filter(s => s.kind === 'event occurrence' && isAnonymous(s))
             .sort((a, b) => a.range.start.line - b.range.start.line);
@@ -2753,13 +2753,16 @@ package Demo {
         const text = `
 package Demo {
     occurrence def Ev;
-    part pub { occurrence target; }
-    part def Base { event occurrence sent; event occurrence recv; event occurrence other; }
+    part pub { occurrence target; occurrence tail; }
+    part def Base { event occurrence sent; event occurrence recv; event occurrence other; event occurrence 'my ev'; }
     part def Client :> Base {
         event pub.target :>> sent;
         event occurrence : Ev :>> recv;
         event pub.target[1] :>> Base::other;
         event occurrence <s> :>> sent;
+        event pub.target :>> pub.tail;
+        event pub.target :>> sent, recv;
+        event pub.target :>> 'my ev';
         action act;
         perform act;
     }
@@ -2774,6 +2777,9 @@ package Demo {
             ['recv', 'recv'],
             ['other', 'other'],
             ['', 's'],
+            ['tail', 'tail'],
+            ['sent', 'sent'],
+            ['my ev', "'my ev'"],
         ]);
         // Unchanged: a perform action usage is named, and selected, by the action it performs (8.3.17.14).
         expect(st.getAllSymbols().filter(s => s.kind === 'perform action').map(selected)).toEqual(['act']);

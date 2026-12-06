@@ -8,7 +8,7 @@
 
 ### Fixed
 
-- An event occurrence usage (`event occurrence e;`, `event a.b;`, SysML 7.9.5, 8.2.2.9.2) has a symbol, in the outline and `sysml/model`, and owns its body members, so a message's `from`/`to` events resolve. The short form `event a.b[*];` has no name (7.9.5), is shown as `a.b[*]` and reports `a.b` as its reference subsetting.
+- An event occurrence usage (`event occurrence e;`, `event a.b;`, SysML 7.9.5, 8.2.2.9.2) has a symbol, in the outline and `sysml/model`, and owns its body members, so a message's `from`/`to` events resolve. The short form `event a.b[*];` has no name (7.9.5), is shown as `a.b[*]` and reports `a.b` as its reference subsetting. Diagnostics follow: an unknown type on one is `unresolved-type`, and a definition used as its type is no longer unused.
 
 ## [0.48.0]
 
