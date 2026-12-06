@@ -156,12 +156,14 @@ const SPECIALIZATION_DECLARATION_RULE_INDICES: ReadonlySet<number> = new Set([
 /**
  * The rules whose own `OwnedReferenceSubsetting` is the reference subsetting of
  * the usage they declare: the shorthands `perform a`, `exhibit s`, `include uc`,
- * `frame c`, `variant v` (SysML v2 8.2.2.6.3 `VariantReference`, 8.2.2.17.2
- * `PerformActionUsageDeclaration`, 8.2.2.18.2 `ExhibitStateUsage`, 8.2.2.21.1
- * `FramedConcernUsage`, 8.2.2.25 `IncludeUseCaseUsage`).
+ * `frame c`, `variant v`, `event a.b` (SysML v2 8.2.2.6.3 `VariantReference`,
+ * 8.2.2.9.2 `EventOccurrenceUsage`, 8.2.2.17.2 `PerformActionUsageDeclaration`,
+ * 8.2.2.18.2 `ExhibitStateUsage`, 8.2.2.21.1 `FramedConcernUsage`, 8.2.2.25
+ * `IncludeUseCaseUsage`).
  */
 const REFERENCE_SHORTHAND_RULE_INDICES: ReadonlySet<number> = new Set([
     SysMLv2Parser.RULE_variantReference,
+    SysMLv2Parser.RULE_eventOccurrenceUsage,
     SysMLv2Parser.RULE_performActionUsageDeclaration,
     SysMLv2Parser.RULE_exhibitStateUsage,
     SysMLv2Parser.RULE_framedConcernUsage,
@@ -1178,7 +1180,7 @@ export class SymbolTable {
         // stands for it, never a name in its declaration that refers to another element.
         const selectionRange = anonymous
             ? (ctx.start ? tokenToRange(ctx.start) : range)
-            : this.extractNameRange(ctx) ?? range;
+            : this.eventNamingRange(ctx, kind) ?? this.extractNameRange(ctx) ?? range;
         // Only a short name the declaration writes; an effective one (`effectiveNames`) has no range here.
         const shortNameContext = effectiveName ? undefined : this.ownShortNameContext(ctx, kind);
         const shortNameRange = shortNameContext && contextToRange(shortNameContext);
@@ -1446,6 +1448,28 @@ export class SymbolTable {
         return undefined;
     }
 
+    /** `ctx`'s last direct child of rule `ruleIndex`, if any. */
+    private lastChildRule(ctx: ParserRuleContext, ruleIndex: number): ParserRuleContext | undefined {
+        for (let i = ctx.getChildCount() - 1; i >= 0; i--) {
+            const child = ctx.getChild(i);
+            if (child instanceof ParserRuleContext && child.ruleIndex === ruleIndex) return child;
+        }
+        return undefined;
+    }
+
+    /**
+     * For an event occurrence usage without an identification, named after the feature it
+     * redefines (KerML 8.3.3.3.4): the range of that name, the last `name` of its first owned
+     * redefinition (`sent` in `event a.b :>> P::sent;`), never of the event it references (7.9.5).
+     */
+    private eventNamingRange(ctx: ParserRuleContext, kind: SysMLElementKind): Range | undefined {
+        if (kind !== SysMLElementKind.EventOccurrenceUsage) return undefined;
+        const naming = this.namingReference(ctx, kind);
+        const qualifiedName = naming && this.lastChildRule(naming.reference, SysMLv2Parser.RULE_qualifiedName);
+        const name = qualifiedName && this.lastChildRule(qualifiedName, SysMLv2Parser.RULE_name);
+        return name && contextToRange(name);
+    }
+
     /** Find and clean the text of the first descendant with a given rule. */
     private findRuleText(ctx: ParserRuleContext, ruleIndex: number): string | undefined {
         if (ctx.ruleIndex === ruleIndex) {
@@ -1610,16 +1634,15 @@ export class SymbolTable {
     /**
      * An anonymous element's specialization part as written (`SysMLSymbol.specialization`).
      * For an event occurrence usage declared by the event it references (`event a.b[*];`,
-     * 8.2.2.9.2 EventOccurrenceUsage), that reference too (`a.b[*]`), since it has no name
-     * (8.3.9.2) and the reference is what identifies it.
+     * 8.2.2.9.2 EventOccurrenceUsage), that reference before it (`a.b[*]`), since it has no
+     * name (7.9.5) and the reference is what identifies it; never its value.
      */
     private anonymousSpecialization(ctx: ParserRuleContext, specializationPart: ParserRuleContext | undefined): string | undefined {
         const reference = ctx.ruleIndex === SysMLv2Parser.RULE_eventOccurrenceUsage
             ? this.childRule(ctx, SysMLv2Parser.RULE_ownedReferenceSubsetting)
             : undefined;
-        if (!reference) return specializationPart && this.declarationText(specializationPart);
-        const start = reference.start?.tokenIndex ?? 0;
-        return this.tokensText(this.declarationTokens(ctx).filter(token => token.tokenIndex >= start));
+        const parts = [reference, specializationPart].filter((part): part is ParserRuleContext => part !== undefined);
+        return this.tokensText(parts.flatMap(part => this.declarationTokens(part)));
     }
 
     /**

@@ -1890,4 +1890,20 @@ describe('event occurrence usages as message ends (SysML 7.16.1, 8.2.2.16)', () 
         const location = new DefinitionProvider(dm).provideDefinition({ textDocument: { uri }, position });
         expect(location?.range.start).toEqual(start);
     });
+
+    it('goes from the event a short form references to that event, never to the short form itself', async () => {
+        const { DefinitionProvider } = await import('../../server/src/providers/definitionProvider.js');
+        const { dm } = await setup(`package Demo {
+    part def Base { event occurrence sent; event occurrence recv; }
+    part def Client :> Base {
+        action beh { action act; }
+        event beh.act :>> sent;
+        event unknown.act :>> recv;
+    }
+}
+`, uri);
+        const provider = new DefinitionProvider(dm);
+        expect(provider.provideDefinition({ textDocument: { uri }, position: { line: 4, character: 15 } })?.range.start).toEqual({ line: 3, character: 15 });
+        expect(provider.provideDefinition({ textDocument: { uri }, position: { line: 5, character: 15 } })).toBeNull();
+    });
 });

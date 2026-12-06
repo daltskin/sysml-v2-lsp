@@ -8,7 +8,7 @@
 
 ### Fixed
 
-- An event occurrence usage (`event occurrence e;`, `event a.b;`, SysML 7.9.5, 8.2.2.9.2) has a symbol: it is in the outline and `sysml/model`, owns its members, and can be referenced, so a message's `from`/`to` events resolve. One declared by the event it references (`event a.b[*];`) has no name of its own (8.3.9.2): it is anonymous, shown as that reference.
+- An event occurrence usage (`event occurrence e;`, `event a.b;`, SysML 7.9.5, 8.2.2.9.2) has a symbol, in the outline and `sysml/model`, and owns its body members, so a message's `from`/`to` events resolve. The short form `event a.b[*];` has no name (7.9.5), is shown as `a.b[*]` and reports `a.b` as its reference subsetting.
 
 ## [0.48.0]
 

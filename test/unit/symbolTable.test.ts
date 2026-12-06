@@ -2706,4 +2706,133 @@ package Demo {
         // Not named after the event it references, unlike `perform a;` (8.3.17.14).
         expect(st.findByName('target').map(s => s.qualifiedName)).toEqual(['Demo::pub::target']);
     });
+
+    /** Every event occurrence usage of `st`, in declaration order. */
+    const events = (st: { getAllSymbols(): SysMLSymbol[] }) => st.getAllSymbols().filter(s => s.kind === 'event occurrence')
+        .sort((a, b) => a.range.start.line - b.range.start.line || a.range.start.character - b.range.start.character);
+
+    it('reports the event a short form references as its reference subsetting, before its own specializations, in every context (8.2.2.9.2)', async () => {
+        const { st, result } = await buildST(`
+package Demo {
+    occurrence def Ev;
+    metadata def M;
+    part pub { occurrence target; occurrence other; }
+    part def Base { event occurrence sent; event occurrence sent2; }
+    part def Client :> Base {
+        event pub.target;
+        in event pub.target[*] :>> sent;
+        event pub.target references pub.other;
+        #M event pub.other : Ev;
+        event occurrence references pub.other;
+        event occurrence ::> pub.target :>> sent2;
+        action act;
+        perform act;
+    }
+    connection def Link { end event pub.target; }
+    action def Seq { action a1 { occurrence o; } first a1; then event a1.o; }
+}
+`);
+        expect(result.errors).toHaveLength(0);
+        expect(events(st).filter(s => s.parentId !== st.findByName('Base')[0].symbolId)
+            .map(s => [displayName(s), s.ownedSpecializations?.map(o => [o.kind, o.target])])).toEqual([
+            ['pub.target', [['referenceSubsetting', 'pub.target']]],
+            ['sent', [['referenceSubsetting', 'pub.target'], ['redefinition', 'sent']]],
+            ['pub.target references pub.other', [['referenceSubsetting', 'pub.target'], ['referenceSubsetting', 'pub.other']]],
+            ['pub.other : Ev', [['referenceSubsetting', 'pub.other'], ['typing', 'Ev']]],
+            ['references pub.other', [['referenceSubsetting', 'pub.other']]],
+            ['sent2', [['referenceSubsetting', 'pub.target'], ['redefinition', 'sent2']]],
+            ['pub.target', [['referenceSubsetting', 'pub.target']]],
+            ['a1.o', [['referenceSubsetting', 'a1.o']]],
+        ]);
+        // Unchanged: a perform action usage's own reference.
+        expect(st.getAllSymbols().filter(s => s.kind === 'perform action').map(s => s.ownedSpecializations?.map(o => [o.kind, o.target])))
+            .toEqual([[['referenceSubsetting', 'act']]]);
+    });
+
+    it('selects one named after the feature it redefines by that name, never by the event it references (KerML 8.3.3.3.4)', async () => {
+        const text = `
+package Demo {
+    occurrence def Ev;
+    part pub { occurrence target; }
+    part def Base { event occurrence sent; event occurrence recv; event occurrence other; }
+    part def Client :> Base {
+        event pub.target :>> sent;
+        event occurrence : Ev :>> recv;
+        event pub.target[1] :>> Base::other;
+        event occurrence <s> :>> sent;
+        action act;
+        perform act;
+    }
+}
+`;
+        const { st } = await buildST(text);
+        const lines = text.split('\n');
+        const selected = (s: SysMLSymbol) => lines[s.selectionRange.start.line].slice(s.selectionRange.start.character, s.selectionRange.end.character);
+        const client = st.findByName('Client')[0];
+        expect(events(st).filter(s => s.parentId === client.symbolId).map(s => [s.name, selected(s)])).toEqual([
+            ['sent', 'sent'],
+            ['recv', 'recv'],
+            ['other', 'other'],
+            ['', 's'],
+        ]);
+        // Unchanged: a perform action usage is named, and selected, by the action it performs (8.3.17.14).
+        expect(st.getAllSymbols().filter(s => s.kind === 'perform action').map(selected)).toEqual(['act']);
+    });
+
+    it('displays a short form by its reference and specializations, never its value', async () => {
+        const { st } = await buildST(`
+package Demo {
+    occurrence def Ev;
+    part pub { occurrence target; occurrence other; }
+    part def Client {
+        event pub.target = pub.other;
+        event pub.target[*] :> pub.other default pub.other { }
+        event occurrence : Ev = pub.other;
+    }
+}
+`);
+        expect(events(st).map(s => [displayName(s), s.featureValue?.expression])).toEqual([
+            ['pub.target', 'pub.other'],
+            ['pub.target[*] :> pub.other', 'pub.other'],
+            [': Ev', 'pub.other'],
+        ]);
+    });
+
+    it('takes names spelled like keywords, and attributes only from its own declaration, in every context', async () => {
+        const { st, result } = await buildST(`
+package Demo {
+    occurrence def Ev;
+    // event occurrence c1;
+    /* event occurrence c2; */
+    abstract part def Client {
+        doc /* event occurrence c3; */
+        event occurrence 'event';
+        event occurrence <'event'> e2;
+        event occurrence language;
+        private in event occurrence <s> e1[3] ordered : Ev {
+            doc /* own */
+            ref part q[4];
+            event occurrence nested[5];
+        }
+    }
+    variation part def V { variant event occurrence ve; }
+    calc def C { return event occurrence r; }
+}
+`);
+        expect(result.errors).toHaveLength(0);
+        expect(events(st).map(s => [s.name, s.shortName, s.multiplicity, s.visibility, s.documentation, s.typeNames, st.getOwner(s)?.qualifiedName])).toEqual([
+            ['event', undefined, undefined, undefined, undefined, [], 'Demo::Client'],
+            ['e2', 'event', undefined, undefined, undefined, [], 'Demo::Client'],
+            ['language', undefined, undefined, undefined, undefined, [], 'Demo::Client'],
+            ['e1', 's', '3', 'private', 'own', ['Ev'], 'Demo::Client'],
+            ['nested', undefined, '5', undefined, undefined, [], 'Demo::Client::e1'],
+            ['ve', undefined, undefined, undefined, undefined, [], 'Demo::V'],
+            ['r', undefined, undefined, undefined, undefined, [], 'Demo::C'],
+        ]);
+        expect(st.findByName('e1')[0].prefixKeywords).toEqual(['in', 'ordered']);
+        expect(st.findByName('r')[0].isReturn).toBe(true);
+        expect(st.findByName('q').map(s => [s.multiplicity, st.getOwner(s)?.qualifiedName])).toEqual([['4', 'Demo::Client::e1']]);
+        expect(st.findByName('Client')[0].documentation).toBe('event occurrence c3;');
+        expect(['c1', 'c2', 'c3'].flatMap(name => st.findByName(name))).toEqual([]);
+    });
 });

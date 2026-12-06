@@ -2890,6 +2890,28 @@ package Demo {
                 expect(framed.relationships.map((r: any) => [r.type, r.target])).toEqual([['referenceSubsetting', 'cn']]);
             });
 
+            it('reports the event an event occurrence usage references as its reference subsetting, in short and long form (8.2.2.9.2)', async () => {
+                const model = await getModelForText(`
+package Demo {
+    part pub { occurrence target; }
+    part def Base { event occurrence sent; }
+    part def Client :> Base {
+        event pub.target;
+        event pub.target :>> sent;
+        event occurrence references pub.target;
+    }
+}
+`, ['elements']);
+                const target = find(model, ['Demo', 'pub', 'target']);
+                const events = find(model, ['Demo', 'Client']).children
+                    .map((e: any) => [e.name, e.relationships.filter((r: any) => SPECIALIZATION_TYPES.includes(r.type)).map((r: any) => [r.type, r.target, r.targetId])]);
+                expect(events).toEqual([
+                    ['', [['referenceSubsetting', 'pub.target', target.symbolId]]],
+                    ['sent', [['referenceSubsetting', 'pub.target', target.symbolId], ['redefinition', 'sent', find(model, ['Demo', 'Base', 'sent']).symbolId]]],
+                    ['', [['referenceSubsetting', 'pub.target', target.symbolId]]],
+                ]);
+            });
+
             it('reports a shorthand\'s reference before its own specializations (independent review, F1)', async () => {
                 const model = await getModelForText(`
 package Demo {
