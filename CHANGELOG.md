@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.49.0]
+
 ### Added
 
 - KerML as a language of its own: a document with `languageId` `kerml`, else a `.kerml` file, is parsed with the KerML grammar from `sysml-v2-grammar` (release v2026.09.2, pinned in the `Makefile`), with KerML's keywords for diagnostics, highlighting and completion (`part` is a name there).
