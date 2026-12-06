@@ -20,6 +20,8 @@
 ### Fixed
 
 - A file changed on disk while closed, after it was read from disk once (closed in the client, or found by the workspace scan), gets its new text's symbols. Before, its parse and its symbols in the workspace were kept, as a file read from disk always has version 0.
+- Apply the dependency updates from #192 and #193 on top of the `cross-spawn` security fix from #195, which resolves both PRs' failed CI security audits.
+- Update `minimatch` to 11.0.10 and raise its override minimum to fix GHSA-3924-r96c-gp9w.
 
 ## [0.48.0]
 
