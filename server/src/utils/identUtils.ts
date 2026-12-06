@@ -1,6 +1,7 @@
 import { BailErrorStrategy, BaseErrorListener, CharStream, CommonTokenStream, Token } from 'antlr4ng';
-import { SysMLv2Lexer } from '../generated/SysMLv2Lexer.js';
-import { SysMLv2Parser } from '../generated/SysMLv2Parser.js';
+import { KerMLLexer } from '../generated/KerMLLexer.js';
+import { KerMLParser } from '../generated/KerMLParser.js';
+import type { GrammarBinding } from '../language/grammarBinding.js';
 import { SYSML_KEYWORDS } from './sysmlKeywords.js';
 
 /**
@@ -103,24 +104,38 @@ class FailureListener extends BaseErrorListener {
 }
 
 /**
- * `text` read as a qualified name in the textual notation (KerML 8.2.3.5.1), by the grammar's own
+ * `text` read as a qualified name in the textual notation (KerML 8.2.3.5.1), by a grammar's own
  * lexer and `qualifiedName` rule: an optional global `$::` (KerML 7.2.5.1), then names separated
- * by `::`, each decoded as `unquoteName` does. Undefined unless the whole text is one qualified name.
+ * by `::`, each decoded as `unquoteName` does. Read by the first of `grammars` that reads the whole
+ * text as one qualified name, undefined if none does. The grammars differ only in the keywords
+ * they reserve, so any grammar reading the text gives the same names.
  */
-export function parseQualifiedName(text: string): ParsedQualifiedName | undefined {
+export function parseQualifiedName(text: string, grammars: readonly GrammarBinding[]): ParsedQualifiedName | undefined {
+    for (const grammar of grammars) {
+        const parsed = parseQualifiedNameWith(text, grammar);
+        if (parsed) return parsed;
+    }
+    return undefined;
+}
+
+/** `text` read as one qualified name by `grammar`, undefined unless the whole text is one. */
+function parseQualifiedNameWith(text: string, grammar: GrammarBinding): ParsedQualifiedName | undefined {
     const listener = new FailureListener();
-    const lexer = new SysMLv2Lexer(CharStream.fromString(text));
+    const lexer = grammar.createLexer(CharStream.fromString(text));
     lexer.removeErrorListeners();
     lexer.addErrorListener(listener);
     const tokens = new CommonTokenStream(lexer);
-    const parser = new SysMLv2Parser(tokens);
+    const parser = grammar.createParser(tokens);
     parser.removeErrorListeners();
     parser.addErrorListener(listener);
     parser.errorHandler = new BailErrorStrategy();
     try {
         const ctx = parser.qualifiedName();
         if (listener.failed || tokens.LA(1) !== Token.EOF) return undefined;
-        return { global: ctx.DOLLAR() !== null, names: ctx.name().map(name => unquoteName(name.getText())) };
+        return {
+            global: grammar.token(ctx, grammar.kermlToken(KerMLLexer.DOLLAR)) !== null,
+            names: grammar.children(ctx, grammar.kermlRule(KerMLParser.RULE_name)).map(name => unquoteName(name.getText())),
+        };
     } catch {
         return undefined;
     }

@@ -25,6 +25,7 @@ import {
     handleGetSymbols,
     handleParse,
     handlePreview,
+    previewLanguageError,
     handlePromptExplainElement,
     handlePromptGenerateSysml,
     handlePromptReviewSysml,
@@ -287,7 +288,7 @@ const previewInputSchema = {
         'parent, and related types will be rendered — useful for large models.',
     ),
     uri: z.string().optional().describe(
-        'A URI/name for the document (defaults to "preview.sysml")',
+        'A URI/name for the document (defaults to "preview.sysml"). A KerML document (".kerml") is rejected: the preview supports SysML only.',
     ),
 };
 
@@ -318,6 +319,11 @@ function buildPreviewToolResponse(args: {
         return buildStructuredToolResponse({
             error: 'No SysML source is available to visualise. Provide `code`, or provide a `uri` that has been parsed in this MCP session.',
         });
+    }
+
+    const languageError = previewLanguageError(resolvedUri ?? 'preview.sysml');
+    if (languageError) {
+        return buildStructuredToolResponse({ error: languageError });
     }
 
     const result = handlePreview(ctx, {

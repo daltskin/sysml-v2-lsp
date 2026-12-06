@@ -193,7 +193,7 @@ export interface PreviewOptions {
     diagramType?: DiagramType;
     /** Focus on a specific element by name (renders only its neighbourhood) */
     focus?: string;
-    /** Document URI (defaults to 'preview.sysml') */
+    /** Document URI (defaults to 'preview.sysml'); a SysML document, as `previewLanguageError` checks */
     uri?: string;
 }
 
@@ -224,6 +224,8 @@ export function handlePreview(
     opts: PreviewOptions,
 ): PreviewResult {
     const docUri = opts.uri ?? 'preview.sysml';
+    const languageError = previewLanguageError(docUri);
+    if (languageError) throw new Error(languageError);
     const { errors } = parseAndBuild(ctx, opts.code, docUri);
 
     const allSymbols = ctx.symbolTable.getSymbolsForUri(docUri);
@@ -334,6 +336,16 @@ export function handlePreview(
     }
 
     return result;
+}
+
+/**
+ * Why a preview of document `uri` is refused, if it is: the preview draws SysML
+ * only, so a KerML document (`languageOf`, a `.kerml` file) is rejected.
+ */
+export function previewLanguageError(uri: string): string | undefined {
+    return languageOf(uri).id === 'sysml'
+        ? undefined
+        : `The preview supports SysML only; ${uri} is a KerML document.`;
 }
 
 export function handleValidate(

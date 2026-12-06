@@ -27,6 +27,7 @@ describe('MCP Server Core', () => {
     let handlePromptExplainElement: typeof import('../../server/src/mcpCore.js').handlePromptExplainElement;
     let handlePromptGenerateSysml: typeof import('../../server/src/mcpCore.js').handlePromptGenerateSysml;
     let handlePreview: typeof import('../../server/src/mcpCore.js').handlePreview;
+    let previewLanguageError: typeof import('../../server/src/mcpCore.js').previewLanguageError;
     let handleGetComplexity: typeof import('../../server/src/mcpCore.js').handleGetComplexity;
     let ensureParsed: typeof import('../../server/src/mcpCore.js').ensureParsed;
 
@@ -54,6 +55,7 @@ describe('MCP Server Core', () => {
         handlePromptExplainElement = mod.handlePromptExplainElement;
         handlePromptGenerateSysml = mod.handlePromptGenerateSysml;
         handlePreview = mod.handlePreview;
+        previewLanguageError = mod.previewLanguageError;
         handleGetComplexity = mod.handleGetComplexity;
         ensureParsed = mod.ensureParsed;
 
@@ -1122,6 +1124,38 @@ requirement def Safety { stakeholder : Owner; stakeholder regulator; }`;
             });
             expect(result.diff).toBeDefined();
             expect(result.diff!.removed.length).toBeGreaterThan(0);
+        });
+
+        describe('of SysML only', () => {
+            const kerml = 'package K { classifier part; classifier C { feature f : part; } }';
+            const sysml = 'package S { part def feature; part def C { part f : feature; } }';
+
+            it('rejects a KerML document, with or without an original, and loads nothing for it', () => {
+                for (const uri of ['same.kerml', 'file:///w/model.kerml', 'file:///w/model.kerml?v=2#x']) {
+                    expect(() => handlePreview(ctx, { code: kerml, uri }), uri).toThrow(/SysML only/);
+                    expect(() => handlePreview(ctx, { code: kerml, originalCode: kerml, uri }), uri).toThrow(/SysML only/);
+                    expect(ctx.loadedDocuments.has(uri), uri).toBe(false);
+                }
+            });
+
+            it('names the rejected document in the error, and accepts any other extension as SysML', () => {
+                expect(previewLanguageError('model.kerml')).toContain('model.kerml');
+                for (const uri of ['preview.sysml', 'model.txt', 'untitled', 'model.kerml.sysml']) expect(previewLanguageError(uri), uri).toBeUndefined();
+            });
+
+            it('compares identical SysML texts as unchanged, with and without a uri', () => {
+                for (const uri of [undefined, 'same.sysml']) {
+                    const result = handlePreview(new McpContext(), { code: sysml, originalCode: sysml, uri }) as unknown as { errors: unknown[]; diff: Record<string, unknown> };
+                    expect(result.errors, String(uri)).toEqual([]);
+                    expect(result.diff, String(uri)).toMatchObject({ added: [], changed: [], removed: [] });
+                }
+            });
+
+            it('reads KerML text without a KerML uri as SysML, reporting its syntax errors', () => {
+                const result = handlePreview(ctx, { code: kerml });
+                expect(result.errors.length).toBeGreaterThan(0);
+                expect(ctx.loadedDocuments.get('preview.sysml')).toBe(kerml);
+            });
         });
 
         it('should focus on a specific element', () => {

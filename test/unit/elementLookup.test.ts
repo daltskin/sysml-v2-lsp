@@ -769,14 +769,15 @@ package Q {
         });
 
         it('finds an element by any valid spelling of its qualified name, as a full name and as a suffix', async () => {
-            const queries = ["Q::'P-1'", "'P-1'", "Q::'part'", 'Q::Vehicle', "Q::'Vehicle'", 'Q::type', "Q::'it\\'s'", "Q::'P 2'::'a::b'", "'P 2'::'a::b'", "Q :: 'P-1'"];
+            // `Q::part` is read as KerML, where `part` is a name (SysML v2 8.2.2.1.2).
+            const queries = ["Q::'P-1'", "'P-1'", "Q::'part'", 'Q::part', 'Q::Vehicle', "Q::'Vehicle'", 'Q::type', "Q::'it\\'s'", "Q::'P 2'::'a::b'", "'P 2'::'a::b'", "Q :: 'P-1'"];
             const results = await lookup(queries.map(name => ({ name, kind: 'qualifiedName' as const })));
             for (const name of queries) expect(results[name], name).toHaveLength(1);
             expect(results["Q::'Vehicle'"][0].qualifiedName).toBe('Q::Vehicle');
         });
 
         it('finds nothing for text that is not a qualified name, including the unquoted spelling of a name that needs quotes', async () => {
-            const queries = ['Q::P-1', 'Q::part', 'Q::P 2::Inner', 'Q::it\\\'s', 'Q::'];
+            const queries = ['Q::P-1', 'Q::package', 'Q::P 2::Inner', 'Q::it\\\'s', 'Q::'];
             const results = await lookup(queries.map(name => ({ name, kind: 'qualifiedName' as const })));
             for (const name of queries) expect(results[name], name).toEqual([]);
         });
@@ -883,6 +884,164 @@ package 'Top Pkg' {
                 expect(results[reported[i]].map(m => m.symbolId), reported[i]).toContain(sym.symbolId);
                 expect(results[`$::${reported[i]}`].map(m => m.symbolId), `$::${reported[i]}`).toEqual([sym.symbolId]);
             });
+        });
+    });
+
+    describe('a query for the documents of a language, read in its notation (SysML v2 8.2.2.1.2)', () => {
+        // `part`, `action` and `state` are names in KerML, `feature`, `function` and `behavior` names in SysML.
+        // Package `Shared` is declared in both documents.
+        const kerml = `
+package K {
+    classifier part;
+    classifier action { feature 'feature'; }
+    package state { classifier Inner; }
+}
+package Shared { classifier FromKerML; }`;
+        const sysml = `
+package S {
+    part def feature;
+    part def function { attribute 'part'; }
+    package behavior { part def Inner; }
+}
+package Shared { part def FromSysML; }`;
+        type Query = { name: string; kind?: 'name' | 'shortName' | 'qualifiedName'; scope?: string; documentLanguage?: unknown };
+
+        async function workspace() {
+            const { TextDocument } = await import('vscode-languageserver-textdocument');
+            const { DocumentManager } = await import('../../server/src/documentManager.js');
+            const dm = new DocumentManager();
+            dm.parse(TextDocument.create('test://k.kerml', 'kerml', 1, kerml));
+            dm.parse(TextDocument.create('test://s.sysml', 'sysml', 1, sysml));
+            return dm;
+        }
+
+        async function lookupAll(queries: Query[]) {
+            const { ElementLookupProvider } = await import('../../server/src/model/elementLookupProvider.js');
+            return new ElementLookupProvider(await workspace()).elementLookup({ queries: queries as never }).results;
+        }
+        const qualifiedNames = (matches: { qualifiedName: string | null }[]) => matches.map(m => m.qualifiedName).sort();
+
+        it('reports qualified names escaped against the keywords of each element\'s own document', async () => {
+            const results = await lookupAll([{ name: 'part' }, { name: 'feature' }, { name: 'Inner' }]);
+            expect(qualifiedNames(results.part)).toEqual(['K::part', "S::function::'part'"]);
+            expect(qualifiedNames(results.feature)).toEqual(["K::action::'feature'", 'S::feature']);
+            expect(qualifiedNames(results.Inner)).toEqual(['K::state::Inner', 'S::behavior::Inner']);
+        });
+
+        it('without a document language, searches every document, reading a name and a scope as SysML, then as KerML', async () => {
+            const results = await lookupAll([
+                { name: 'K::part' }, { name: 'S::feature' }, { name: 'K::state::Inner', kind: 'qualifiedName' },
+                { name: 'S::behavior::Inner', kind: 'qualifiedName' }, { name: 'action::\'feature\'' }, { name: '$::K::action' },
+                { name: 'Inner', scope: 'K::state' }, { name: "'Inner'", kind: 'qualifiedName', scope: 'S::behavior' },
+                { name: "K::'part'" }, { name: "S::'feature'" }, { name: 'Shared' },
+            ]);
+            expect(qualifiedNames(results['K::part'])).toEqual(['K::part']);
+            expect(qualifiedNames(results['S::feature'])).toEqual(['S::feature']);
+            expect(qualifiedNames(results['K::state::Inner'])).toEqual(['K::state::Inner']);
+            expect(qualifiedNames(results['S::behavior::Inner'])).toEqual(['S::behavior::Inner']);
+            expect(qualifiedNames(results["action::'feature'"])).toEqual(["K::action::'feature'"]);
+            expect(qualifiedNames(results['$::K::action'])).toEqual(['K::action']);
+            expect(qualifiedNames(results.Inner)).toEqual(['K::state::Inner']);
+            expect(qualifiedNames(results["'Inner'"])).toEqual(['S::behavior::Inner']);
+            expect(qualifiedNames(results["K::'part'"])).toEqual(['K::part']);
+            expect(qualifiedNames(results["S::'feature'"])).toEqual(['S::feature']);
+            expect(qualifiedNames(results.Shared)).toEqual(['Shared']);
+        });
+
+        it('finds nothing for text neither reads: a keyword both reserve, or a name each reads only in the other', async () => {
+            const results = await lookupAll([
+                { name: 'K::package', kind: 'qualifiedName' }, { name: 'part::feature', kind: 'qualifiedName' },
+                { name: 'Inner', scope: 'state::behavior' },
+            ]);
+            expect(results['K::package']).toEqual([]);
+            expect(results['part::feature']).toEqual([]);
+            expect(results.Inner).toEqual([]);
+        });
+
+        it('with a document language, matches only elements of its documents, reading a name and a scope in its notation', async () => {
+            const read = async (documentLanguage: 'kerml' | 'sysml') => lookupAll([
+                { name: 'K::part', documentLanguage }, { name: 'S::feature', documentLanguage }, { name: "K::'part'", documentLanguage },
+                { name: 'part', documentLanguage }, { name: 'Inner', scope: 'K::state', documentLanguage },
+                { name: "'Inner'", kind: 'qualifiedName', scope: 'S::behavior', documentLanguage }, { name: 'Shared', documentLanguage },
+            ]);
+            const asKerML = await read('kerml');
+            expect(qualifiedNames(asKerML['K::part'])).toEqual(['K::part']);
+            expect(asKerML['S::feature']).toEqual([]);
+            expect(qualifiedNames(asKerML["K::'part'"])).toEqual(['K::part']);
+            expect(qualifiedNames(asKerML.part)).toEqual(['K::part']);
+            expect(qualifiedNames(asKerML.Inner)).toEqual(['K::state::Inner']);
+            expect(asKerML["'Inner'"]).toEqual([]);
+            expect(asKerML.Shared.map(m => m.uri)).toEqual(['test://k.kerml']);
+            const asSysML = await read('sysml');
+            // `K::part` is no qualified name in SysML; `K::'part'` is, but names an element of a KerML document.
+            expect(asSysML['K::part']).toEqual([]);
+            expect(qualifiedNames(asSysML['S::feature'])).toEqual(['S::feature']);
+            expect(asSysML["K::'part'"]).toEqual([]);
+            expect(qualifiedNames(asSysML.part)).toEqual(["S::function::'part'"]);
+            expect(asSysML.Inner).toEqual([]);
+            expect(qualifiedNames(asSysML["'Inner'"])).toEqual(['S::behavior::Inner']);
+            expect(asSysML.Shared.map(m => m.uri)).toEqual(['test://s.sysml']);
+        });
+
+        it('restricts by the document\'s language, not by the language of the element\'s kind', async () => {
+            // A package's kind is KerML's in either document (KerML 8.3.4.13.4).
+            const all = await lookupAll([{ name: 'Shared' }, { name: 'S' }]);
+            expect(all.S.map(m => m.language)).toEqual(['kerml']);
+            const results = await lookupAll([{ name: 'S', documentLanguage: 'sysml' }, { name: 'K', documentLanguage: 'sysml' }]);
+            expect(results.S.map(m => m.uri)).toEqual(['test://s.sysml']);
+            expect(results.K).toEqual([]);
+        });
+
+        it('follows the language the document was opened in, else its extension', async () => {
+            const { TextDocument } = await import('vscode-languageserver-textdocument');
+            const { DocumentManager } = await import('../../server/src/documentManager.js');
+            const { ElementLookupProvider } = await import('../../server/src/model/elementLookupProvider.js');
+            const dm = new DocumentManager();
+            // Opened as KerML under a `.sysml` name, and as SysML under a `.kerml` one.
+            dm.parse(TextDocument.create('test://opened-as-kerml.sysml', 'kerml', 1, 'package A { classifier part; }'));
+            dm.parse(TextDocument.create('test://opened-as-sysml.kerml', 'sysml', 1, 'package B { part def feature; }'));
+            const results = new ElementLookupProvider(dm).elementLookup({ queries: [
+                { name: 'A::part', documentLanguage: 'kerml' }, { name: 'B::feature', documentLanguage: 'sysml' },
+                { name: 'part', documentLanguage: 'sysml' }, { name: 'feature', documentLanguage: 'kerml' },
+            ] }).results;
+            expect(results['A::part'].map(m => m.uri)).toEqual(['test://opened-as-kerml.sysml']);
+            expect(results['B::feature'].map(m => m.uri)).toEqual(['test://opened-as-sysml.kerml']);
+            expect(results.part).toEqual([]);
+            expect(results.feature).toEqual([]);
+        });
+
+        it('fails the whole request with InvalidParams for a document language that is neither kerml nor sysml', async () => {
+            const { ErrorCodes } = await import('vscode-languageserver/node');
+            for (const documentLanguage of ['KerML', 'uml', '', null, 7, ['kerml']]) {
+                let error: unknown;
+                try {
+                    await lookupAll([{ name: 'K::part' }, { name: 'part', documentLanguage }]);
+                } catch (e) {
+                    error = e;
+                }
+                expect(error, JSON.stringify(documentLanguage)).toMatchObject({ code: ErrorCodes.InvalidParams });
+                expect((error as Error).message).toContain(JSON.stringify(documentLanguage));
+            }
+        });
+
+        it('finds every element of both documents by the qualified name it reports, also made global, without a document language and with its own', async () => {
+            const { ElementLookupProvider } = await import('../../server/src/model/elementLookupProvider.js');
+            const dm = await workspace();
+            const symbols = dm.getWorkspaceSymbolTable().getAllSymbolsIncludingDuplicates().filter(sym => sym.qualifiedName !== undefined);
+            expect(new Set(symbols.map(sym => dm.getLanguage(sym.uri).id))).toEqual(new Set(['kerml', 'sysml']));
+            const provider = new ElementLookupProvider(dm);
+            const reported = provider.elementLookup({ queries: symbols.map(sym => ({ name: sym.name ?? '' })) }).results;
+            for (const sym of symbols) {
+                // A package declared in both documents is reported once, by one of its declarations.
+                const match = reported[sym.name ?? ''].find(m => m.symbolId === sym.symbolId)!;
+                for (const documentLanguage of [undefined, dm.getLanguage(match.uri).id]) {
+                    const results = provider.elementLookup({ queries: [
+                        { name: match.qualifiedName!, kind: 'qualifiedName', documentLanguage }, { name: `$::${match.qualifiedName}`, documentLanguage },
+                    ] }).results;
+                    expect(results[match.qualifiedName!].map(m => m.symbolId), `${match.qualifiedName} ${documentLanguage}`).toContain(sym.symbolId);
+                    expect(results[`$::${match.qualifiedName}`].map(m => m.symbolId), `$::${match.qualifiedName} ${documentLanguage}`).toEqual([sym.symbolId]);
+                }
+            }
         });
     });
 

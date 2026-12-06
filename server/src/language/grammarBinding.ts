@@ -9,8 +9,8 @@ const NO_RULE = -1;
 /** A token type no token has (EOF is -1), for a token the lexer doesn't have. */
 const NO_TOKEN = -2;
 
-/** A generated parser, with the root rule both grammars have. */
-export type GrammarParser = Parser & { rootNamespace(): ParserRuleContext };
+/** A generated parser, with the rules both grammars have that are parsed on their own. */
+export type GrammarParser = Parser & { rootNamespace(): ParserRuleContext; qualifiedName(): ParserRuleContext };
 
 /** A generated lexer class, as the binding uses it. */
 interface LexerClass {
