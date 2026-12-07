@@ -14,7 +14,7 @@ import { getLibraryPackageNames } from '../library/libraryIndex.js';
 import type { Declaration } from '../symbols/elementRegistry.js';
 import { describeConflictingDeclarations, findConflicts, otherDeclarations } from '../symbols/namespaceResolver.js';
 import { describeNamingIssue, SymbolTable } from '../symbols/symbolTable.js';
-import { OwnedSpecialization, KerMLElementKind, SysMLSymbol, ambiguityLabel, clashRange, declaredNamesOf, isDefinition, memberNamesOf, displayName, isAnonymous, isFlowUsage, isUsage, nameText, toMetaclassName, SysMLElementKind, getKind, specializationLanguage } from '../symbols/sysmlElements.js';
+import { OwnedSpecialization, KerMLElementKind, SysMLSymbol, ambiguityLabel, clashRange, declaredNamesOf, isDefinition, memberNamesOf, displayName, isAnonymous, isFlow, isUsage, nameText, toMetaclassName, SysMLElementKind, getKind, specializationLanguage } from '../symbols/sysmlElements.js';
 import { resolveTypeName } from '../symbols/typeResolution.js';
 
 import type {
@@ -338,9 +338,12 @@ export class SysMLModelProvider {
         // Build attributes
         const attributes: Record<string, string | number | boolean> = {};
 
-        if (isFlowUsage(symbol.kind)) {
+        if (isFlow(symbol.kind)) {
             if (symbol.typeNames.length > 0) {
                 attributes['flowType'] = symbol.typeNames.join(', ');
+                // A KerML flow's typing was reported as `partType` before its flow
+                // attributes were: kept for the clients reading it there.
+                if (symbol.language === 'kerml') attributes['partType'] = attributes['flowType'];
             }
             if (symbol.flowDetails?.itemType) {
                 attributes['itemType'] = symbol.flowDetails.itemType;
@@ -501,10 +504,31 @@ export class SysMLModelProvider {
         };
     }
 
+    /**
+     * A KerML connector's, binding connector's or succession's relationship
+     * between its two ends, as written (KerML 8.2.5.5). None for one with
+     * another number of ends: a relationship has one source and one target.
+     */
+    private kermlConnectorRelationship(symbol: SysMLSymbol): RelationshipDTO | undefined {
+        const type = symbol.kind === KerMLElementKind.Connector ? 'connection'
+            : symbol.kind === KerMLElementKind.BindingConnector ? 'binding'
+                : symbol.kind === KerMLElementKind.Succession ? 'succession'
+                    : undefined;
+        if (!type || symbol.ends?.length !== 2) return undefined;
+        return {
+            type,
+            language: symbol.language,
+            source: symbol.ends[0],
+            target: symbol.ends[1],
+            ...(type === 'connection' && symbol.name ? { name: symbol.name } : {}),
+            symbolId: symbol.symbolId,
+        };
+    }
+
     private flowRelationship(symbol: SysMLSymbol): RelationshipDTO | undefined {
         const details = symbol.flowDetails;
-        if (!isFlowUsage(symbol.kind) || !details?.source || !details.target) return undefined;
-        if (symbol.kind === SysMLElementKind.SuccessionFlowUsage) {
+        if (!isFlow(symbol.kind) || !details?.source || !details.target) return undefined;
+        if (symbol.kind === SysMLElementKind.SuccessionFlowUsage || symbol.kind === KerMLElementKind.SuccessionFlow) {
             return {
                 type: 'succession',
                 language: symbol.language,
@@ -566,6 +590,9 @@ export class SysMLModelProvider {
                     });
                 }
             }
+
+            const connectorRelationship = this.kermlConnectorRelationship(symbol);
+            if (connectorRelationship) relationships.push(connectorRelationship);
 
             // Flows retain their parsed endpoints and payload type even when
             // the payload type has no declaration in the workspace.
