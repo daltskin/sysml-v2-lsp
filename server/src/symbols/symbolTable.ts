@@ -322,6 +322,14 @@ const PREFIX_PATH_RULES = new RuleSet({
         KerMLParser.RULE_featureDeclaration,           // 90
         KerMLParser.RULE_featureSpecializationPart,    // 96
         KerMLParser.RULE_multiplicityPart,             // 97
+        // A connector's, binding's and succession's own `FeatureDeclaration`
+        // (KerML 8.2.5.5.1 to 8.2.5.5.3) sits under its declaration rule; its
+        // `connectorEndMember`s are not entered.
+        KerMLParser.RULE_connectorDeclaration,         // 127
+        KerMLParser.RULE_binaryConnectorDeclaration,   // 128
+        KerMLParser.RULE_naryConnectorDeclaration,     // 129
+        KerMLParser.RULE_bindingConnectorDeclaration,  // 135
+        KerMLParser.RULE_successionDeclaration,        // 137
         KerMLParser.RULE_flowDeclaration,              // 156
     ],
     sysml: [
@@ -1802,8 +1810,9 @@ export class SymbolTable {
     /**
      * A connection, interface or allocation usage's, or a KerML connector's,
      * binding connector's or succession's end reference paths, in declaration
-     * order, read from its own end part. Undefined for any other element, or
-     * one without ends.
+     * order, read from its own end part. Undefined for any other element, one
+     * without ends, or one with an end member that has a syntax error or lacks
+     * its reference.
      */
     private extractConnectorEnds(ctx: ParserRuleContext, kind: SysMLElementKind | KerMLElementKind): string[] | undefined {
         const g = this.language.grammar;
@@ -1827,12 +1836,26 @@ export class SymbolTable {
         const members: ParserRuleContext[] = [];
         this.collectDescendantRules(endPart, g.kermlRule(KerMLParser.RULE_connectorEndMember), members);
         this.collectDescendantRules(endPart, g.sysmlRule(SysMLv2Parser.RULE_interfaceEndMember), members);
-        const ends = members.flatMap((member) => {
+        // An end member with a syntax error, or without its reference, leaves the
+        // element without ends, so no end takes the place of one written wrongly.
+        const ends: string[] = [];
+        for (const member of members) {
             const references: ParserRuleContext[] = [];
             this.collectDescendantRules(member, g.kermlRule(KerMLParser.RULE_ownedReferenceSubsetting), references);
-            return references.slice(0, 1).map((reference) => reference.getText());
-        });
+            if (references.length === 0 || this.hasErrorNode(member)) return undefined;
+            ends.push(references[0].getText());
+        }
         return ends.length > 0 ? ends : undefined;
+    }
+
+    /** Whether the parser's error recovery left an error node anywhere below `ctx`. */
+    private hasErrorNode(ctx: ParserRuleContext): boolean {
+        for (let i = 0; i < ctx.getChildCount(); i++) {
+            const child = ctx.getChild(i);
+            if (child instanceof ErrorNode) return true;
+            if (child instanceof ParserRuleContext && this.hasErrorNode(child)) return true;
+        }
+        return false;
     }
 
     /** Every outermost node of rule `ruleIndex` below `ctx`, in source order, into `out`. */

@@ -163,8 +163,9 @@ export interface SysMLSymbol {
     specialization?: string;
     /**
      * For a connection, interface or allocation usage, and a KerML connector,
-     * binding connector or succession: the reference paths of its ends, in declaration order (`['a.p', 'b.p']` for `connect a.p to b.p;`;
-     * an end with its own name, `e ::> d.p`, gives `d.p`).
+     * binding connector or succession: the reference paths of its ends, in
+     * declaration order (`['a.p', 'b.p']` for `connect a.p to b.p;`; an end
+     * with its own name, `e ::> d.p`, gives `d.p`).
      */
     ends?: string[];
     /**

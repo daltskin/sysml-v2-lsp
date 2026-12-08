@@ -2531,6 +2531,70 @@ package M {
                 expect(prefixOf(find(model.elements!, ['M', 'As', 'f']))).toEqual({ ...NO_PREFIX, modifier: 'end' });
             });
 
+            it('reads no prefix word from a name or reference spelled like one', async () => {
+                const model = await getModelForText(`
+package M {
+    class A;
+    abstract class 'abstract';
+    class S {
+        feature 'in' : A;
+        feature 'const' : A;
+        'var' : A;
+        feature r :> 'in', 'const';
+        feature t : 'abstract';
+    }
+}
+`, ['elements'], KERML_URI);
+                expect(prefixOf(find(model.elements!, ['M', 'abstract']))).toEqual({ ...NO_PREFIX, modifier: 'abstract' });
+                for (const name of ['in', 'const', 'var', 'r', 't']) {
+                    expect(prefixOf(find(model.elements!, ['M', 'S', name])), name).toEqual(NO_PREFIX);
+                }
+            });
+
+            it('reads no prefix word from a comment, note or documentation', async () => {
+                const model = await getModelForText(`
+package M {
+    class A;
+    class S {
+        in // const end
+        derived feature x : A;
+        // in derived
+        feature y : A;
+    }
+    class D {
+        doc /* in derived abstract const */
+        comment /* out var composite end */
+    }
+}
+`, ['elements'], KERML_URI);
+                expect(prefixOf(find(model.elements!, ['M', 'S', 'x']))).toEqual({ ...NO_PREFIX, direction: 'in', modifier: 'derived' });
+                expect(prefixOf(find(model.elements!, ['M', 'S', 'y']))).toEqual(NO_PREFIX);
+                expect(prefixOf(find(model.elements!, ['M', 'D']))).toEqual(NO_PREFIX);
+            });
+
+            it('does not credit an element with the prefix of a feature its declaration or body owns', async () => {
+                const model = await getModelForText(`
+package M {
+    class A { feature e1; feature e2; }
+    class S {
+        feature a : A; feature b : A;
+        feature w : A = { in derived abstract composite var feature q : A [*] ordered nonunique; q };
+        connector k from a to b { out derived portion const feature m : A [*] ordered nonunique; }
+        flow fl from a.e1 to b.e2 { inout abstract var feature n : A [*] ordered; }
+    }
+    function F { in derived var x : A [*] ordered nonunique; return out composite const r : A [*] ordered; }
+    behavior B { inv iv { in derived feature z : A [*] ordered; true } }
+}
+`, ['elements'], KERML_URI);
+                for (const path of [['M', 'S', 'w'], ['M', 'S', 'k'], ['M', 'S', 'fl'], ['M', 'F'], ['M', 'B', 'iv']]) {
+                    expect(prefixOf(find(model.elements!, path)), path.join('::')).toEqual(NO_PREFIX);
+                }
+                expect(prefixOf(find(model.elements!, ['M', 'S', 'k', 'm'])))
+                    .toEqual({ direction: 'out', modifier: 'derived, portion, const', ordered: true, nonunique: true });
+                expect(prefixOf(find(model.elements!, ['M', 'F', 'x'])))
+                    .toEqual({ direction: 'in', modifier: 'derived, var', ordered: true, nonunique: true });
+            });
+
             it('does not credit an owner with a member\'s prefix', async () => {
                 const model = await getModelForText(`
 package M {
@@ -3856,8 +3920,9 @@ package M {
             /** The relationships of `type` of the KerML members `body` declares. */
             const relationshipsOf = async (body: string, type: string) => {
                 const model = await getModelForText(head + body + tail, ['relationships'], KERML_URI);
+                // A missing `name` stays missing, so it differs from an empty one.
                 return model.relationships!.filter(r => r.type === type)
-                    .map(r => ({ source: r.source, target: r.target, name: r.name, language: r.language }));
+                    .map(r => ({ source: r.source, target: r.target, ...('name' in r ? { name: r.name } : {}), language: r.language }));
             };
             /** The elements of the KerML members `body` declares, by name, else display name. */
             const elementsOf = async (body: string) => {
@@ -3865,7 +3930,8 @@ package M {
                 const s = model.elements![0].children.find((e: any) => e.name === 'S')!;
                 return new Map<string, any>(s.children.map((e: any) => [e.name || e.displayName, e]));
             };
-            const end = (source: string, target: string, name?: string) => ({ source, target, name, language: 'kerml' });
+            const end = (source: string, target: string, name?: string) =>
+                ({ source, target, ...(name === undefined ? {} : { name }), language: 'kerml' });
 
             it('relates a binary connector\'s ends, in each declaration form', async () => {
                 expect(await relationshipsOf(`
@@ -3876,8 +3942,35 @@ package M {
         connector c3 from e ::> a to f references b;
         connector c4 from a.e1 to S::b;
 `, 'connection')).toEqual([
-                    end('a', 'b'), end('a', 'b', 'c1'), end('a', 'b'), end('a', 'b', 'c2'), end('a', 'b', 'c3'), end('a.e1', 'S::b', 'c4'),
+                    // An anonymous connector is named by its empty name, as a SysML connection is.
+                    end('a', 'b', ''), end('a', 'b', 'c1'), end('a', 'b', ''), end('a', 'b', 'c2'), end('a', 'b', 'c3'), end('a.e1', 'S::b', 'c4'),
                 ]);
+            });
+
+            it('reads ends spelled like keywords as names', async () => {
+                expect(await relationshipsOf('        connector \'var\' to \'const\';\n        connector k from \'in\'.e1 to \'end\';\n', 'connection'))
+                    .toEqual([end("'var'", "'const'", ''), end("'in'.e1", "'end'", 'k')]);
+            });
+
+            it('reports the multiplicity part of a connector, binding and succession with ends, never an end\'s', async () => {
+                const elements = await elementsOf(`
+        connector co [0..1] ordered from a to b;
+        connector cn [1] nonunique (a, b, c);
+        binding bo [1] nonunique of a = b;
+        succession so [1] ordered first a then b;
+        connector ce [1] from [0..*] a to [1..*] b;
+        connector cx from [0..*] a to b;
+`);
+                const attributesOf = (name: string) => {
+                    const { multiplicity, ordered, nonunique } = elements.get(name).attributes;
+                    return { multiplicity, ordered, nonunique };
+                };
+                expect(attributesOf('co')).toEqual({ multiplicity: '0..1', ordered: true, nonunique: undefined });
+                expect(attributesOf('cn')).toEqual({ multiplicity: '1', ordered: undefined, nonunique: true });
+                expect(attributesOf('bo')).toEqual({ multiplicity: '1', ordered: undefined, nonunique: true });
+                expect(attributesOf('so')).toEqual({ multiplicity: '1', ordered: true, nonunique: undefined });
+                expect(attributesOf('ce')).toEqual({ multiplicity: '1', ordered: undefined, nonunique: undefined });
+                expect(attributesOf('cx')).toEqual({ multiplicity: undefined, ordered: undefined, nonunique: undefined });
             });
 
             it('gives an n-ary connector a display name from its ends, but no relationship', async () => {
@@ -3901,6 +3994,57 @@ package M {
         succession first a then b;
         succession sc : A first a.e1 then b.e2;
 `, 'succession')).toEqual([end('a', 'b'), end('a', 'b'), end('a.e1', 'b.e2')]);
+            });
+
+            it('lists a connector\'s, binding\'s and succession\'s relationship with the element, too', async () => {
+                const elements = await elementsOf('        connector c from a to b;\n        binding bd of a = b;\n        succession sc first a then b;\n');
+                const own = (name: string) => elements.get(name).relationships
+                    .filter((r: any) => r.type !== 'typing')
+                    .map((r: any) => ({ type: r.type, source: r.source, target: r.target, symbolId: r.symbolId }));
+                expect(own('c')).toEqual([{ type: 'connection', source: 'a', target: 'b', symbolId: elements.get('c').symbolId }]);
+                expect(own('bd')).toEqual([{ type: 'binding', source: 'a', target: 'b', symbolId: elements.get('bd').symbolId }]);
+                expect(own('sc')).toEqual([{ type: 'succession', source: 'a', target: 'b', symbolId: elements.get('sc').symbolId }]);
+            });
+
+            it('follows a document\'s ends and prefixes as it is changed, closed and reopened, as a fresh server does', async () => {
+                const { DocumentManager } = await import('../../server/src/documentManager.js');
+                const { SysMLModelProvider } = await import('../../server/src/model/sysmlModelProvider.js');
+                const { TextDocument } = await import('vscode-languageserver-textdocument');
+                const uri = 'file:///w/lifetime.kerml';
+                /** The connections, and each member's prefix and display name, of a model. */
+                const summary = (model: any) => ({
+                    connections: model.relationships.filter((r: any) => r.type === 'connection' || r.type === 'binding')
+                        .map((r: any) => [r.type, r.source, r.target, r.name]),
+                    members: model.elements[0].children.find((e: any) => e.name === 'S').children
+                        .map((e: any) => [e.name || e.displayName, e.attributes['direction'], e.attributes['modifier'], e.attributes['ordered']]),
+                });
+                const steps: Array<{ version: number; body: string; close?: boolean }> = [
+                    { version: 1, body: '        in connector c from a to b;\n' },
+                    { version: 2, body: '        connector c [1] ordered (a, b, x);\n        derived binding of a = b;\n' },
+                    { version: 3, body: '        const connector from b to a;\n' },
+                    { version: 1, body: '        out derived connector k from x to a;\n        binding bd of b = x;\n', close: true },
+                ];
+                const reused = new DocumentManager();
+                const seen = [];
+                for (const { version, body, close } of steps) {
+                    if (close) reused.remove(uri);
+                    const text = head + body + tail;
+                    reused.parse(TextDocument.create(uri, 'kerml', version, text));
+                    const fresh = new DocumentManager();
+                    fresh.parse(TextDocument.create(uri, 'kerml', version, text));
+                    const got = summary(new SysMLModelProvider(reused).getModel(uri, version, ['elements', 'relationships'] as any));
+                    expect(got).toEqual(summary(new SysMLModelProvider(fresh).getModel(uri, version, ['elements', 'relationships'] as any)));
+                    seen.push(got);
+                }
+                // The steps differ, so a stale result would show.
+                expect(seen[0].connections).toEqual([['connection', 'a', 'b', 'c']]);
+                expect(seen[1].connections).toEqual([['binding', 'a', 'b', undefined]]);
+                expect(seen[2].connections).toEqual([['connection', 'b', 'a', '']]);
+                expect(seen[3].connections).toEqual([['connection', 'x', 'a', 'k'], ['binding', 'b', 'x', undefined]]);
+                expect(seen[1].members).toContainEqual(['c', undefined, undefined, true]);
+                expect(seen[1].members).toContainEqual(['a→b', undefined, 'derived', undefined]);
+                expect(seen[2].members).toContainEqual(['b→a', undefined, 'const', undefined]);
+                expect(seen[3].members).toContainEqual(['k', 'out', 'derived', undefined]);
             });
 
             it('relates nothing for a connector, binding or succession declared without ends', async () => {
@@ -3947,6 +4091,36 @@ package M {
                 expect(await relationshipsOf('        succession flow sf from a.e1 to b.e2;\n        succession flow a.e2 to b.e1;\n', 'succession'))
                     .toEqual([end('a.e1', 'b.e2'), end('a.e2', 'b.e1')]);
                 expect(await relationshipsOf('        succession flow sf from a.e1 to b.e2;\n', 'flow')).toEqual([]);
+            });
+
+            it('gives an end member without its reference no ends, so the other ends never take its place', async () => {
+                expect(await relationshipsOf('        connector n1 (a, [1] , c);\n        connector n2 from a to [1] ;\n', 'connection')).toEqual([]);
+            });
+
+            it('gives a KerML element the grammar accepts in a SysML expression body the same attributes as in a KerML document', async () => {
+                // The reference grammar rejects this input: its SysML `ExpressionBody` is a
+                // `CalculationBody`, holding SysML usages only. This grammar's `functionBodyPart`
+                // also accepts KerML type body elements.
+                const model = await getModelForText(`
+package P {
+    part def A;
+    part s {
+        part a : A; part b : A;
+        attribute v = { in derived connector q from a to b; binding of a = b; 1 };
+    }
+}
+`, ['elements', 'relationships']);
+                expect(model.relationships!.filter(r => r.type === 'connection' || r.type === 'binding')
+                    .map(r => ({ type: r.type, source: r.source, target: r.target, name: r.name, language: r.language })))
+                    .toEqual([
+                        { type: 'connection', source: 'a', target: 'b', name: 'q', language: 'kerml' },
+                        { type: 'binding', source: 'a', target: 'b', name: undefined, language: 'kerml' },
+                    ]);
+                const found: any[] = [];
+                const walk = (elements: any[]) => elements.forEach((e: any) => { if (e.name === 'q') found.push(e); walk(e.children ?? []); });
+                walk(model.elements!);
+                expect(found).toHaveLength(1);
+                expect(found[0].attributes).toMatchObject({ direction: 'in', modifier: 'derived' });
             });
 
             it('reports a SysML flow\'s typing as flowType only', async () => {

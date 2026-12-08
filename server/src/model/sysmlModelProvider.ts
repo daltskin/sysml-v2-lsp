@@ -436,6 +436,8 @@ export class SysMLModelProvider {
         const relationships: RelationshipDTO[] = [];
 
         relationships.push(...this.specializationRelationships(symbol, context));
+        const connectorRelationship = this.kermlConnectorRelationship(symbol);
+        if (connectorRelationship) relationships.push(connectorRelationship);
         const flowRelationship = this.flowRelationship(symbol);
         if (flowRelationship) relationships.push(flowRelationship);
 
@@ -520,7 +522,7 @@ export class SysMLModelProvider {
             language: symbol.language,
             source: symbol.ends[0],
             target: symbol.ends[1],
-            ...(type === 'connection' && symbol.name ? { name: symbol.name } : {}),
+            ...(type === 'connection' ? { name: symbol.name } : {}),
             symbolId: symbol.symbolId,
         };
     }
