@@ -174,8 +174,13 @@ export interface SysMLElementDTO {
      *   'metadata def', 'rendering def',
      *   'analysis case def', 'verification case def',
      *   'unknown'
+     * KerML elements have their KerML keyword ('classifier', 'feature', 'flow', …);
+     * `language` tells the kinds of the two languages apart.
      */
     type: string;
+
+    /** The language whose abstract syntax defines the element's kind (KerML 8.3, SysML 8.3): a KerML flow and a SysML flow usage are both `flow`. */
+    language: 'kerml' | 'sysml';
 
     /** Element name; empty for an anonymous element, flagged by `attributes.isAnonymous`. */
     name: string;
@@ -284,6 +289,13 @@ export interface RelationshipDTO {
      *   'features', 'flow', 'transition'
      */
     type: string;
+
+    /**
+     * The language whose abstract syntax defines the relationship (KerML 8.3,
+     * SysML 8.3): KerML's specializations, but SysML's conjugated port typing
+     * (`: ~P`, SysML 8.3.12.3) and the relationships its usages give.
+     */
+    language: 'kerml' | 'sysml';
 
     /** Source element name, else its short name (absent for shorthand satisfy/verify without `by`); see `sourceId`. */
     source?: string;

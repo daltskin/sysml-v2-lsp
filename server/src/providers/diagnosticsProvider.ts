@@ -2,6 +2,7 @@ import { CommonTokenStream, Token } from 'antlr4ng';
 import { Diagnostic, DiagnosticSeverity } from 'vscode-languageserver/node';
 import { DocumentManager } from '../documentManager.js';
 import { SyntaxError } from '../parser/errorListener.js';
+import { type GrammarBinding } from '../language/grammarBinding.js';
 import { keywordAsNameMessage } from '../parser/keywordAsName.js';
 
 /**
@@ -20,14 +21,15 @@ export class DiagnosticsProvider {
             return [];
         }
 
-        return result.errors.map(error => this.syntaxErrorToDiagnostic(error, result.tokenStream));
+        return result.errors.map(error => this.syntaxErrorToDiagnostic(error, result.tokenStream, result.language.grammar));
     }
 
-    private syntaxErrorToDiagnostic(error: SyntaxError, tokenStream: CommonTokenStream): Diagnostic {
+    private syntaxErrorToDiagnostic(error: SyntaxError, tokenStream: CommonTokenStream, grammar: GrammarBinding): Diagnostic {
         // A reserved keyword used as a name gets a clear message; any other
         // misplaced keyword keeps the parser's own message.
         const token = error.offendingSymbol;
         const message = (token && keywordAsNameMessage(
+            grammar,
             this.visibleNeighbour(tokenStream, token.tokenIndex, -1),
             token,
             this.visibleNeighbour(tokenStream, token.tokenIndex, 1),

@@ -14,22 +14,7 @@ import { getLibraryPackageNames } from '../library/libraryIndex.js';
 import type { Declaration } from '../symbols/elementRegistry.js';
 import { describeConflictingDeclarations, findConflicts, otherDeclarations } from '../symbols/namespaceResolver.js';
 import { describeNamingIssue, SymbolTable } from '../symbols/symbolTable.js';
-import {
-    OwnedSpecialization,
-    SysMLElementKind,
-    SysMLSymbol,
-    ambiguityLabel,
-    clashRange,
-    declaredNamesOf,
-    isDefinition,
-    memberNamesOf,
-    displayName,
-    isAnonymous,
-    isFlowUsage,
-    isUsage,
-    nameText,
-    toMetaclassName,
-} from '../symbols/sysmlElements.js';
+import { OwnedSpecialization, KerMLElementKind, SysMLSymbol, ambiguityLabel, clashRange, declaredNamesOf, isDefinition, memberNamesOf, displayName, isAnonymous, isFlowUsage, isUsage, nameText, toMetaclassName, SysMLElementKind, getKind, specializationLanguage } from '../symbols/sysmlElements.js';
 import { resolveTypeName } from '../symbols/typeResolution.js';
 
 import type {
@@ -58,7 +43,7 @@ import { escapedQualifiedName, isIdentPart as isWordChar, stripComments } from '
  * These kinds are emitted authoritatively by the symbol extractor, so the
  * activity builder no longer needs to guess control-node types from text.
  */
-const CONTROL_NODE_TYPE: ReadonlyMap<SysMLElementKind, string> = new Map([
+const CONTROL_NODE_TYPE: ReadonlyMap<SysMLElementKind | KerMLElementKind, string> = new Map<SysMLElementKind | KerMLElementKind, string>([
     [SysMLElementKind.ForkNode, 'fork'],
     [SysMLElementKind.JoinNode, 'join'],
     [SysMLElementKind.MergeNode, 'merge'],
@@ -181,6 +166,8 @@ function nameFields(symbol: SysMLSymbol): { name: string; shortName?: string } {
 interface ModelContext {
     /** The `symbolId` of the element a parsed specialization's target resolves to, if any. */
     targetIdOf(specialization: OwnedSpecialization): string | undefined;
+    /** For a relationship declared on its own, the `symbolId` of the element its specific resolves to, if any. */
+    specificIdOf(specialization: OwnedSpecialization): string | undefined;
     /** The declarations of the element `symbol` is a declaration of, when it has more than one. */
     declarationsOf(symbol: SysMLSymbol): readonly Declaration[] | undefined;
 }
@@ -276,19 +263,19 @@ export class SysMLModelProvider {
             lexTimeMs: timingBreakdown.lexMs,
             parseOnlyTimeMs: timingBreakdown.parseMs,
             modelBuildTimeMs,
-            complexity: this.withEscapedHotspotNames(analyseComplexity(allSymbols)),
+            complexity: this.withEscapedHotspotNames(analyseComplexity(allSymbols), this.documentManager.getLanguage(uri).reservedKeywords),
         };
 
         return result;
     }
 
-    /** `report` with each hotspot's qualified name as KerML `qualifiedName` represents it (8.3.2.1.2). */
-    private withEscapedHotspotNames(report: ComplexityReport): ComplexityReport {
+    /** `report` with each hotspot's qualified name as KerML `qualifiedName` represents it (8.3.2.1.2), in its document's language. */
+    private withEscapedHotspotNames(report: ComplexityReport, reservedKeywords: ReadonlySet<string>): ComplexityReport {
         return {
             ...report,
             hotspots: report.hotspots.map(hotspot => ({
                 ...hotspot,
-                qualifiedName: hotspot.qualifiedName === null ? null : escapedQualifiedName(hotspot.qualifiedName),
+                qualifiedName: hotspot.qualifiedName === null ? null : escapedQualifiedName(hotspot.qualifiedName, reservedKeywords),
             })),
         };
     }
@@ -450,7 +437,8 @@ export class SysMLModelProvider {
         if (flowRelationship) relationships.push(flowRelationship);
 
         return {
-            type: symbol.kind as string,
+            type: getKind(symbol.kind),
+            language: symbol.language,
             name: symbol.name,
             ...(symbol.shortName !== undefined && { shortName: symbol.shortName }),
             ...declaredNamesOf(symbol),
@@ -467,16 +455,20 @@ export class SysMLModelProvider {
     /**
      * The typings, subclassifications, subsettings and redefinitions of the
      * element's own declaration, one per target in written order (SysML v2
-     * 8.2.2.6.1, 8.2.2.6.2).
+     * 8.2.2.6.1, 8.2.2.6.2); for a relationship declared on its own, the one
+     * it declares, from its specific to its general.
      */
     private specializationRelationships(symbol: SysMLSymbol, context: ModelContext): RelationshipDTO[] {
         return (symbol.ownedSpecializations ?? []).map(specialization => {
-            const { kind, target, notation } = specialization;
+            const { kind, target, notation, specific } = specialization;
             const targetId = context.targetIdOf(specialization);
+            // A relationship declared on its own relates its specific, not itself (KerML 8.3.3.1.8).
+            const sourceId = specific ? context.specificIdOf(specialization) : symbol.symbolId;
             return {
                 type: kind,
-                source: nameText(symbol),
-                sourceId: symbol.symbolId,
+                language: specializationLanguage(specialization),
+                source: specific ? specific.target : nameText(symbol),
+                ...(sourceId !== undefined ? { sourceId } : {}),
                 target,
                 ...(targetId !== undefined ? { targetId } : {}),
                 ...(notation ? { notation } : {}),
@@ -498,6 +490,10 @@ export class SysMLModelProvider {
                 const relationship = registry.relationshipOf(specialization);
                 return relationship && resolver.resolveTarget(relationship, indexes).targetId;
             },
+            specificIdOf: specialization => {
+                const relationship = registry.relationshipOf(specialization);
+                return relationship && resolver.resolveSpecific(relationship, indexes).targetId;
+            },
             declarationsOf: symbol => {
                 const declarations = registry.elementOf(symbol)?.declarations;
                 return declarations && declarations.length > 1 ? declarations : undefined;
@@ -511,6 +507,7 @@ export class SysMLModelProvider {
         if (symbol.kind === SysMLElementKind.SuccessionFlowUsage) {
             return {
                 type: 'succession',
+                language: symbol.language,
                 source: details.source,
                 target: details.target,
                 symbolId: symbol.symbolId,
@@ -518,6 +515,7 @@ export class SysMLModelProvider {
         }
         return {
             type: 'flow',
+            language: symbol.language,
             source: details.source,
             target: details.target,
             name: details.itemType ?? symbol.name,
@@ -545,10 +543,10 @@ export class SysMLModelProvider {
         for (const symbol of symbols) {
             // Skip packages and imports for relationship extraction —
             // their text spans child elements and causes false matches
-            if (symbol.kind === SysMLElementKind.Package ||
-                symbol.kind === SysMLElementKind.Import ||
-                symbol.kind === SysMLElementKind.Comment ||
-                symbol.kind === SysMLElementKind.Doc) {
+            if (symbol.kind === KerMLElementKind.Package ||
+                symbol.kind === KerMLElementKind.Import ||
+                symbol.kind === KerMLElementKind.Comment ||
+                symbol.kind === KerMLElementKind.Doc) {
                 continue;
             }
 
@@ -560,6 +558,7 @@ export class SysMLModelProvider {
                 if (connectionTargets.length === 2) {
                     relationships.push({
                         type: 'connection',
+                        language: symbol.language,
                         source: connectionTargets[0],
                         target: connectionTargets[1],
                         name: symbol.name,
@@ -579,6 +578,7 @@ export class SysMLModelProvider {
                 symbol.source && symbol.target) {
                 relationships.push({
                     type: 'transition',
+                    language: symbol.language,
                     source: symbol.source,
                     target: symbol.target,
                     name: symbol.transitionTrigger,
@@ -592,6 +592,7 @@ export class SysMLModelProvider {
                 if (allocTargets.length === 2) {
                     relationships.push({
                         type: 'allocation',
+                        language: symbol.language,
                         source: allocTargets[0],
                         target: allocTargets[1],
                         name: symbol.name,
@@ -658,7 +659,7 @@ export class SysMLModelProvider {
                     child.kind === SysMLElementKind.ItemUsage) {
                     participants.push({
                         ...nameFields(child),
-                        type: child.typeNames.join(', ') || child.kind,
+                        type: child.typeNames.join(', ') || getKind(child.kind),
                         range: this.rangeToDTO(child.range),
                     });
                 }
@@ -837,7 +838,7 @@ export class SysMLModelProvider {
         // ── D5: flow/message statements inside part/item/interface containers ──
         // Both `Message` and `FlowUsage` declare flow usages (SysML 8.2.2.16).
         // Project each owned flow symbol once, with the container's parts/items as participants.
-        const containerKinds = new Set<SysMLElementKind>([
+        const containerKinds = new Set<SysMLElementKind | KerMLElementKind>([
             SysMLElementKind.PartDef,
             SysMLElementKind.PartUsage,
             SysMLElementKind.ItemDef,
@@ -902,7 +903,7 @@ export class SysMLModelProvider {
                     if (!participants.find(p => p.name === child.name && p.shortName === child.shortName)) {
                         participants.push({
                             ...nameFields(child),
-                            type: child.typeNames.join(', ') || child.kind,
+                            type: child.typeNames.join(', ') || getKind(child.kind),
                             range: this.rangeToDTO(child.range),
                         });
                     }
@@ -1171,12 +1172,14 @@ export class SysMLModelProvider {
             // qualified name (one without, an anonymous element or a member of one, can't be referenced).
             const qualifiedName = symbol.qualifiedName;
             if (qualifiedName === undefined) continue;
-            if (!isDefinition(symbol.kind) && !symbol.ownedSpecializations) {
+            // A relationship declared on its own specializes its specific, not itself.
+            const own = (symbol.ownedSpecializations ?? []).filter(specialization => !specialization.specific);
+            if (!isDefinition(symbol.kind) && own.length === 0) {
                 continue;
             }
 
             // Typings, subsettings and redefinitions are specializations too (KerML 8.3.3.1).
-            const specializes = [...new Set((symbol.ownedSpecializations ?? []).map(({ target }) => target))];
+            const specializes = [...new Set(own.map(({ target }) => target))];
 
             // Build specialization chain (currently single-level without library)
             const specializationChain = [...specializes];
@@ -1201,12 +1204,12 @@ export class SysMLModelProvider {
                     };
                 });
 
-            const reportedName = escapedQualifiedName(qualifiedName);
+            const reportedName = escapedQualifiedName(qualifiedName, this.documentManager.getLanguage(uri).reservedKeywords);
             result[reportedName] = {
                 qualifiedName: reportedName,
                 simpleName: symbol.name,
                 ...(symbol.shortName !== undefined && { shortName: symbol.shortName }),
-                kind: symbol.kind,
+                kind: getKind(symbol.kind),
                 isLibraryType: false,
                 specializationChain,
                 specializes,
@@ -1428,7 +1431,7 @@ export class SysMLModelProvider {
                     source = byTarget;
                 }
 
-                rels.push({ type: kw, source, target: reqName });
+                rels.push({ type: kw, language: 'sysml', source, target: reqName });
             }
         }
         return rels;
@@ -1459,7 +1462,7 @@ export class SysMLModelProvider {
                     const [byTarget] = readNameOrQuoted(elementText, skipWS(elementText, afterBy));
                     if (byTarget) satisfier = { source: byTarget };
                 }
-                rels.push({ type: 'satisfy', ...satisfier, target: reqName });
+                rels.push({ type: 'satisfy', language: 'sysml', ...satisfier, target: reqName });
             }
         }
 
@@ -1482,7 +1485,7 @@ export class SysMLModelProvider {
                     const [byTarget] = readNameOrQuoted(elementText, skipWS(elementText, afterBy));
                     if (byTarget) verifier = { source: byTarget };
                 }
-                rels.push({ type: 'verify', ...verifier, target: reqName });
+                rels.push({ type: 'verify', language: 'sysml', ...verifier, target: reqName });
             }
         }
 

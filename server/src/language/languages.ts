@@ -1,0 +1,254 @@
+import { KerMLParser } from '../generated/KerMLParser.js';
+import { SysMLv2Parser } from '../generated/SysMLv2Parser.js';
+import { KerMLElementKind, getKind, kindLanguage, SysMLElementKind } from '../symbols/sysmlElements.js';
+import { GrammarBinding, KERML_GRAMMAR, RuleEntries, RuleMap, SYSML_GRAMMAR } from './grammarBinding.js';
+
+/**
+ * The element kind each declaration rule gives, the rule written as its
+ * defining language's parser names it; `null` where a language overrides a
+ * base language's rule to give no element.
+ */
+type RuleKinds = RuleEntries<KerMLElementKind | SysMLElementKind | null>;
+
+/**
+ * A language's semantics of its productions, by rule name, read through its
+ * grammar's binding: the element kind each declaration production gives.
+ * A language built on another (SysML on KerML) extends that one's
+ * definition: it adds its own productions and overrides those it redefines.
+ */
+export class LanguageDefinition {
+    private readonly kinds: RuleMap<KerMLElementKind | SysMLElementKind | null>;
+    private keywordList: readonly string[] | undefined;
+    private keywordLookup: ReadonlySet<string> | undefined;
+    private reserved: ReadonlySet<string> | undefined;
+
+    private constructor(
+        readonly id: 'kerml' | 'sysml',
+        readonly grammar: GrammarBinding,
+        private readonly ruleKinds: RuleKinds,
+    ) {
+        this.kinds = new RuleMap(ruleKinds);
+    }
+
+    /** Rejects a kind of another language among a language's own kinds: each language gives only kinds its abstract syntax defines. */
+    private static checkOwnKinds(id: 'kerml' | 'sysml', ruleKinds: RuleKinds): void {
+        for (const [, kind] of [...ruleKinds.kerml ?? [], ...ruleKinds.sysml ?? []]) {
+            if (kind !== null && kindLanguage(kind) !== id) {
+                throw new Error(`The ${id} definition gives the ${kindLanguage(kind)} kind '${getKind(kind)}'`);
+            }
+        }
+    }
+
+    /** A base language, of the productions in `ruleKinds`. */
+    static base(id: 'kerml' | 'sysml', grammar: GrammarBinding, ruleKinds: RuleKinds): LanguageDefinition {
+        LanguageDefinition.checkOwnKinds(id, ruleKinds);
+        return new LanguageDefinition(id, grammar, ruleKinds);
+    }
+
+    /** A language built on this one: its productions' kinds added to, or overriding, this one's. */
+    extend(id: 'kerml' | 'sysml', grammar: GrammarBinding, ruleKinds: RuleKinds): LanguageDefinition {
+        LanguageDefinition.checkOwnKinds(id, ruleKinds);
+        const merge = (base: RuleKinds[keyof RuleKinds], own: RuleKinds[keyof RuleKinds]) => [...new Map([...base ?? [], ...own ?? []])];
+        return new LanguageDefinition(id, grammar, {
+            kerml: merge(this.ruleKinds.kerml, ruleKinds.kerml),
+            sysml: merge(this.ruleKinds.sysml, ruleKinds.sysml),
+        });
+    }
+
+    /** The element kind a rule of this language's grammar gives, if it declares an element. */
+    kindOf(ruleIndex: number): KerMLElementKind | SysMLElementKind | undefined {
+        return this.kinds.in(this.grammar).get(ruleIndex) ?? undefined;
+    }
+
+    /** Whether a rule of this language's grammar declares an element. */
+    declaresElement(ruleIndex: number): boolean {
+        return this.kindOf(ruleIndex) !== undefined;
+    }
+
+    /** The keywords of this language's lexer, alphabetically. */
+    get keywords(): readonly string[] {
+        this.keywordList ??= this.grammar.literalNames
+            .filter((name): name is string => name != null)
+            .map(name => name.replace(/^'|'$/g, ''))
+            .filter(name => /^[a-z]+$/.test(name))
+            .sort();
+        return this.keywordList;
+    }
+
+    /** The keywords of this language's lexer, for lookup. */
+    get keywordSet(): ReadonlySet<string> {
+        this.keywordLookup ??= new Set(this.keywords);
+        return this.keywordLookup;
+    }
+
+    /**
+     * The reserved keywords, which can't be basic names: as the grammar
+     * defines them, every lexer keyword its `name` rule doesn't accept as a
+     * name, its unreserved keywords being names.
+     */
+    get reservedKeywords(): ReadonlySet<string> {
+        if (!this.reserved) {
+            const atn = this.grammar.atn;
+            const nameTokens = atn.nextTokens(atn.ruleToStartState[this.grammar.kermlRule(KerMLParser.RULE_name)]!);
+            this.reserved = new Set(this.keywords.filter(
+                keyword => !nameTokens.contains(this.grammar.literalNames.indexOf(`'${keyword}'`)),
+            ));
+        }
+        return this.reserved;
+    }
+}
+
+/** The KerML productions that give elements (KerML 8.2), and their kinds (KerML 8.3). */
+const KERML_RULE_KINDS: RuleKinds = {
+    kerml: [
+        // Namespaces (8.2.3.4, 8.2.5.2)
+        [KerMLParser.RULE_package, KerMLElementKind.Package],                       // 184
+        [KerMLParser.RULE_libraryPackage, KerMLElementKind.Package],                // 185
+        [KerMLParser.RULE_namespace, KerMLElementKind.Namespace],                   // 32
+        [KerMLParser.RULE_aliasMember, KerMLElementKind.Alias],                     // 41
+        [KerMLParser.RULE_textualRepresentation, KerMLElementKind.TextualRepresentation], // 30
+        [KerMLParser.RULE_dependency, KerMLElementKind.Dependency],                 // 24
+        // Types and classifiers (8.2.4.1, 8.2.4.2, 8.2.5)
+        [KerMLParser.RULE_type, KerMLElementKind.Type],                             // 52
+        [KerMLParser.RULE_classifier, KerMLElementKind.Classifier],                 // 78
+        [KerMLParser.RULE_class, KerMLElementKind.Class],                           // 122
+        [KerMLParser.RULE_dataType, KerMLElementKind.DataType],                     // 121
+        [KerMLParser.RULE_structure, KerMLElementKind.Structure],                   // 123
+        [KerMLParser.RULE_association, KerMLElementKind.Association],               // 124
+        [KerMLParser.RULE_associationStructure, KerMLElementKind.AssociationStructure], // 125
+        [KerMLParser.RULE_behavior, KerMLElementKind.Behavior],                     // 138
+        [KerMLParser.RULE_function, KerMLElementKind.Function],                     // 140
+        [KerMLParser.RULE_predicate, KerMLElementKind.Predicate],                   // 146
+        [KerMLParser.RULE_interaction, KerMLElementKind.Interaction],               // 153
+        [KerMLParser.RULE_metaclass, KerMLElementKind.Metaclass],                   // 174
+        // Features (8.2.4.3, 8.2.5)
+        [KerMLParser.RULE_feature, KerMLElementKind.Feature],                       // 83
+        [KerMLParser.RULE_step, KerMLElementKind.Step],                             // 139
+        [KerMLParser.RULE_expression, KerMLElementKind.Expression],                 // 145
+        [KerMLParser.RULE_booleanExpression, KerMLElementKind.BooleanExpression],   // 147
+        [KerMLParser.RULE_invariant, KerMLElementKind.Invariant],                   // 148
+        [KerMLParser.RULE_connector, KerMLElementKind.Connector],                   // 126
+        [KerMLParser.RULE_bindingConnector, KerMLElementKind.BindingConnector],     // 134
+        [KerMLParser.RULE_succession, KerMLElementKind.Succession],                 // 136
+        [KerMLParser.RULE_flow, KerMLElementKind.Flow],                             // 154
+        [KerMLParser.RULE_successionFlow, KerMLElementKind.SuccessionFlow],         // 155
+        [KerMLParser.RULE_multiplicity, KerMLElementKind.Multiplicity],             // 167
+        [KerMLParser.RULE_metadataFeature, KerMLElementKind.MetadataFeature],       // 178
+        // Relationships declared on their own (8.2.4.2, 8.2.4.3)
+        [KerMLParser.RULE_specialization, KerMLElementKind.Specialization],         // 64
+        [KerMLParser.RULE_conjugation, KerMLElementKind.Conjugation],               // 68
+        [KerMLParser.RULE_disjoining, KerMLElementKind.Disjoining],                 // 70
+        [KerMLParser.RULE_subclassification, KerMLElementKind.Subclassification],   // 81
+        [KerMLParser.RULE_featureTyping, KerMLElementKind.FeatureTyping],           // 107
+        [KerMLParser.RULE_subsetting, KerMLElementKind.Subsetting],                 // 109
+        [KerMLParser.RULE_redefinition, KerMLElementKind.Redefinition],             // 113
+        [KerMLParser.RULE_featureInverting, KerMLElementKind.FeatureInverting],     // 117
+        [KerMLParser.RULE_typeFeaturing, KerMLElementKind.TypeFeaturing],           // 119
+    ],
+};
+
+/** The SysML productions that give elements (SysML 8.2), and their kinds. */
+const SYSML_RULE_KINDS: RuleKinds = {
+    kerml: [
+        // SysML's FeatureTyping production also covers the typings written in a
+        // declaration (8.2.2.6.5 `OwnedFeatureTyping`, `ConjugatedPortTyping`),
+        // which are part of their feature's declaration, not elements.
+        [KerMLParser.RULE_featureTyping, null],                                     // 107
+        // In SysML these productions declare a Dependency (8.2.2.3) and a
+        // MetadataUsage (8.2.2.27), not KerML's MetadataFeature; neither is
+        // reported as an element of a SysML document.
+        [KerMLParser.RULE_dependency, null],                                        // 24
+        [KerMLParser.RULE_metadataFeature, null],                                   // 178
+    ],
+    sysml: [
+        [SysMLv2Parser.RULE_partDefinition, SysMLElementKind.PartDef],              // 247
+        [SysMLv2Parser.RULE_attributeDefinition, SysMLElementKind.AttributeDef],    // 224
+        [SysMLv2Parser.RULE_portDefinition, SysMLElementKind.PortDef],              // 249
+        [SysMLv2Parser.RULE_connectionDefinition, SysMLElementKind.ConnectionDef],  // 254
+        [SysMLv2Parser.RULE_interfaceDefinition, SysMLElementKind.InterfaceDef],    // 261
+        [SysMLv2Parser.RULE_actionDefinition, SysMLElementKind.ActionDef],          // 288
+        [SysMLv2Parser.RULE_stateDefinition, SysMLElementKind.StateDef],            // 344
+        [SysMLv2Parser.RULE_requirementDefinition, SysMLElementKind.RequirementDef], // 385
+        [SysMLv2Parser.RULE_concernDefinition, SysMLElementKind.ConcernDef],        // 405
+        [SysMLv2Parser.RULE_concernUsage, SysMLElementKind.ConcernUsage],           // 406
+        [SysMLv2Parser.RULE_framedConcernUsage, SysMLElementKind.ConcernUsage],     // 394
+        [SysMLv2Parser.RULE_constraintDefinition, SysMLElementKind.ConstraintDef],  // 381
+        [SysMLv2Parser.RULE_itemDefinition, SysMLElementKind.ItemDef],              // 245
+        [SysMLv2Parser.RULE_allocationDefinition, SysMLElementKind.AllocationDef],  // 276
+        [SysMLv2Parser.RULE_useCaseDefinition, SysMLElementKind.UseCaseDef],        // 419
+        [SysMLv2Parser.RULE_enumerationDefinition, SysMLElementKind.EnumDef],       // 226
+        [SysMLv2Parser.RULE_enumeratedValue, SysMLElementKind.EnumUsage],           // 229
+        [SysMLv2Parser.RULE_enumerationUsage, SysMLElementKind.EnumUsage],          // 230
+        [SysMLv2Parser.RULE_calculationDefinition, SysMLElementKind.CalcDef],       // 375
+        [SysMLv2Parser.RULE_calculationUsage, SysMLElementKind.CalcUsage],          // 376
+        [SysMLv2Parser.RULE_viewDefinition, SysMLElementKind.ViewDef],              // 422
+        [SysMLv2Parser.RULE_viewpointDefinition, SysMLElementKind.ViewpointDef],    // 433
+        [SysMLv2Parser.RULE_metadataDefinition, SysMLElementKind.MetadataDef],      // 437
+        [SysMLv2Parser.RULE_partUsage, SysMLElementKind.PartUsage],                 // 248
+        [SysMLv2Parser.RULE_attributeUsage, SysMLElementKind.AttributeUsage],       // 225
+        [SysMLv2Parser.RULE_portUsage, SysMLElementKind.PortUsage],                 // 252
+        [SysMLv2Parser.RULE_connectionUsage, SysMLElementKind.ConnectionUsage],     // 255
+        [SysMLv2Parser.RULE_flowDefinition, SysMLElementKind.FlowDef],              // 279
+        [SysMLv2Parser.RULE_message, SysMLElementKind.FlowUsage],                   // 280
+        [SysMLv2Parser.RULE_flowUsage, SysMLElementKind.FlowUsage],                 // 284
+        [SysMLv2Parser.RULE_successionFlowUsage, SysMLElementKind.SuccessionFlowUsage], // 285
+        [SysMLv2Parser.RULE_actionUsage, SysMLElementKind.ActionUsage],             // 297
+        [SysMLv2Parser.RULE_mergeNode, SysMLElementKind.MergeNode],                 // 306
+        [SysMLv2Parser.RULE_decisionNode, SysMLElementKind.DecisionNode],           // 307
+        [SysMLv2Parser.RULE_joinNode, SysMLElementKind.JoinNode],                   // 308
+        [SysMLv2Parser.RULE_forkNode, SysMLElementKind.ForkNode],                   // 309
+        [SysMLv2Parser.RULE_stateUsage, SysMLElementKind.StateUsage],               // 358
+        [SysMLv2Parser.RULE_requirementUsage, SysMLElementKind.RequirementUsage],   // 399
+        [SysMLv2Parser.RULE_constraintUsage, SysMLElementKind.ConstraintUsage],     // 382
+        [SysMLv2Parser.RULE_itemUsage, SysMLElementKind.ItemUsage],                 // 246
+        [SysMLv2Parser.RULE_allocationUsage, SysMLElementKind.AllocationUsage],     // 277
+        [SysMLv2Parser.RULE_useCaseUsage, SysMLElementKind.UseCaseUsage],           // 420
+        [SysMLv2Parser.RULE_includeUseCaseUsage, SysMLElementKind.IncludeUseCaseUsage], // 421
+        [SysMLv2Parser.RULE_actorUsage, SysMLElementKind.ActorUsage],               // 396
+        [SysMLv2Parser.RULE_subjectUsage, SysMLElementKind.SubjectUsage],           // 389
+        [SysMLv2Parser.RULE_stakeholderUsage, SysMLElementKind.StakeholderUsage],   // 398
+        [SysMLv2Parser.RULE_referenceUsage, SysMLElementKind.RefUsage],             // 214
+        // A usage without a kind keyword (`x : A;`, `in p : A;`, `:>> x = 1;`) is a
+        // reference usage, `ref` being optional (7.6.4, 8.2.2.6.3 DefaultReferenceUsage).
+        [SysMLv2Parser.RULE_defaultReferenceUsage, SysMLElementKind.RefUsage],      // 213
+        // A variant naming a separately declared usage (`variant part1;`) is a
+        // reference usage too (7.6.7, 8.2.2.6.3 VariantReference).
+        [SysMLv2Parser.RULE_variantReference, SysMLElementKind.RefUsage],           // 216
+        [SysMLv2Parser.RULE_interfaceUsage, SysMLElementKind.InterfaceUsage],       // 269
+        [SysMLv2Parser.RULE_performActionUsage, SysMLElementKind.PerformActionUsage], // 299
+        // A state's `entry`/`do`/`exit` action (`exit action a : A;`, `exit a;`): the
+        // StatePerformActionUsage production, a PerformActionUsage without `perform`.
+        [SysMLv2Parser.RULE_statePerformActionUsage, SysMLElementKind.PerformActionUsage], // 352
+        [SysMLv2Parser.RULE_exhibitStateUsage, SysMLElementKind.ExhibitStateUsage], // 360
+        [SysMLv2Parser.RULE_transitionUsage, SysMLElementKind.TransitionUsage],     // 361
+        [SysMLv2Parser.RULE_occurrenceDefinition, SysMLElementKind.OccurrenceDef],  // 232
+        [SysMLv2Parser.RULE_occurrenceUsage, SysMLElementKind.OccurrenceUsage],     // 236
+        [SysMLv2Parser.RULE_renderingDefinition, SysMLElementKind.RenderingDef],    // 435
+        [SysMLv2Parser.RULE_viewUsage, SysMLElementKind.ViewUsage],                 // 427
+        [SysMLv2Parser.RULE_viewpointUsage, SysMLElementKind.ViewpointUsage],       // 434
+        [SysMLv2Parser.RULE_verificationCaseDefinition, SysMLElementKind.VerificationCaseDef], // 415
+        [SysMLv2Parser.RULE_verificationCaseUsage, SysMLElementKind.VerificationCaseUsage], // 416
+        [SysMLv2Parser.RULE_analysisCaseDefinition, SysMLElementKind.AnalysisCaseDef], // 413
+        [SysMLv2Parser.RULE_analysisCaseUsage, SysMLElementKind.AnalysisCaseUsage], // 414
+    ],
+};
+
+/** KerML (formal-26-03-01), parsed with the KerML grammar. */
+export const KERML_LANGUAGE = LanguageDefinition.base('kerml', KERML_GRAMMAR, KERML_RULE_KINDS);
+
+/** SysML (formal-26-03-02), built on KerML (SysML 8.2.2.1.2), parsed with the SysML grammar. */
+export const SYSML_LANGUAGE = KERML_LANGUAGE.extend('sysml', SYSML_GRAMMAR, SYSML_RULE_KINDS);
+
+/**
+ * The language of a document. The language its client gives, `languageId`,
+ * decides when it names one, `kerml` or `sysml`. Without one, or with any
+ * other value, the file extension decides: `.kerml` for KerML, any other for
+ * SysML. A document read from disk has no `languageId`, so its extension
+ * decides.
+ */
+export function languageOf(uri: string, languageId?: string): LanguageDefinition {
+    if (languageId === 'kerml') return KERML_LANGUAGE;
+    if (languageId === 'sysml') return SYSML_LANGUAGE;
+    const path = uri.split(/[?#]/, 1)[0];
+    return path.endsWith('.kerml') ? KERML_LANGUAGE : SYSML_LANGUAGE;
+}

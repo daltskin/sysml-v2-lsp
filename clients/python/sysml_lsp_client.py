@@ -208,7 +208,7 @@ def open_document(client: JsonRpcClient, path: Path) -> str:
     client.notify("textDocument/didOpen", {
         "textDocument": {
             "uri": uri,
-            "languageId": "sysml",
+            "languageId": "kerml" if path.suffix == ".kerml" else "sysml",
             "version": version,
             "text": text,
         },

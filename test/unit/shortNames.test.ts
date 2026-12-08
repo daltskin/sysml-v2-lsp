@@ -41,7 +41,7 @@ describe('elements with a short name and no name', () => {
 
     it('gives distinct elements with different short names distinct symbol IDs, and no duplicate warning', () => {
         const { dm, uri, symbols } = setup('package P {\n    part def <A>;\n    part def <B>;\n}\n');
-        const defs = symbols.filter(s => s.kind === 'part def');
+        const defs = symbols.filter(s => s.kind.keyword === 'part def');
         expect(new Set(defs.map(s => s.symbolId)).size).toBe(2);
         expect(new SemanticValidator(dm).validate(uri)
             .filter(d => d.code === 'duplicate-definition' || d.code === 'ambiguous-namespace-name')).toEqual([]);
@@ -76,14 +76,14 @@ describe('elements with a short name and no name', () => {
 
     it('keeps the MCP output name as before, and adds the short name', () => {
         const { symbols } = setup('package P {\n    part def <PD3>;\n    part def <PD2> PartDef2;\n}\n');
-        const defs = symbols.filter(s => s.kind === 'part def').map(s => formatSymbol(s));
+        const defs = symbols.filter(s => s.kind.keyword === 'part def').map(s => formatSymbol(s));
         expect(defs.map(f => [f.name, f.shortName])).toEqual([['PD3', 'PD3'], ['PartDef2', 'PD2']]);
     });
 
     it('labels a class with a short name by its display name, keeping its node ID', () => {
         const { dm, symbols } = setup('package P {\n    part def <PD2> PartDef2;\n    part def <PD3>;\n    part def Plain;\n}\n');
         const all = dm.getWorkspaceSymbolTable().getAllSymbols();
-        const { diagram } = generateMermaidDiagram(symbols.filter(s => s.kind === 'part def'), all, 'class');
+        const { diagram } = generateMermaidDiagram(symbols.filter(s => s.kind.keyword === 'part def'), all, 'class');
         const classLines = diagram.split('\n').map(l => l.trim()).filter(l => l.startsWith('class '));
         expect(classLines.map(l => l.replace(/ \{$/, ''))).toEqual([
             'class PartDef2["#lt;PD2#gt; PartDef2"]', 'class PD3["#lt;PD3#gt;"]', 'class Plain',
@@ -108,9 +108,9 @@ describe('elements with a short name and no name', () => {
         it('names a package with a short name and no name by its short name, not after a member', () => {
             const text = 'package <A> { part def X; }\npackage <B> { part def X; }\npart p : A::X;\n';
             const { dm, doc, uri, symbols } = setup(text);
-            const packages = symbols.filter(s => s.kind === 'package');
+            const packages = symbols.filter(s => s.kind.keyword === 'package');
             expect(packages.map(s => [s.name, s.shortName, s.qualifiedName])).toEqual([['', 'A', 'A'], ['', 'B', 'B']]);
-            expect(symbols.filter(s => s.kind === 'part def').map(s => s.qualifiedName)).toEqual(['A::X', 'B::X']);
+            expect(symbols.filter(s => s.kind.keyword === 'part def').map(s => s.qualifiedName)).toEqual(['A::X', 'B::X']);
             expect(new SemanticValidator(dm).validate(uri)
                 .filter(d => ['duplicate-definition', 'ambiguous-namespace-name', 'unresolved-type'].includes(String(d.code)))).toEqual([]);
             const location = new DefinitionProvider(dm).provideDefinition({
@@ -121,8 +121,8 @@ describe('elements with a short name and no name', () => {
 
         it('builds nested and library package qualified names from short names', () => {
             const { symbols } = setup('package <A> { package <B> { part def X; } }\nlibrary package <L> { part def Y; }\n');
-            expect(symbols.filter(s => s.kind === 'part def').map(s => s.qualifiedName)).toEqual(['A::B::X', 'L::Y']);
-            expect(symbols.filter(s => s.kind === 'package').map(s => [s.name, s.shortName])).toEqual([['', 'A'], ['', 'B'], ['', 'L']]);
+            expect(symbols.filter(s => s.kind.keyword === 'part def').map(s => s.qualifiedName)).toEqual(['A::B::X', 'L::Y']);
+            expect(symbols.filter(s => s.kind.keyword === 'package').map(s => [s.name, s.shortName])).toEqual([['', 'A'], ['', 'B'], ['', 'L']]);
         });
     });
 
@@ -146,7 +146,7 @@ describe('elements with a short name and no name', () => {
                 expect(symbols.find(s => s.name === name)?.shortName, name).toBeUndefined();
             }
             // `cau` is not a name of `Q`, so nothing is named after it.
-            expect(symbols.some(s => s.kind === 'package' && s.shortName === 'cau')).toBe(false);
+            expect(symbols.some(s => s.kind.keyword === 'package' && s.shortName === 'cau')).toBe(false);
         });
 
         it('keeps an inline payload or loop variable short name off its action, which stays anonymous', () => {
@@ -157,7 +157,7 @@ describe('elements with a short name and no name', () => {
 }
 `;
             const { symbols } = setup(text);
-            const actions = symbols.filter(s => s.kind === 'action');
+            const actions = symbols.filter(s => s.kind.keyword === 'action');
             const anonymous = actions.find(s => s.parentId === symbols.find(o => o.name === 'W')!.symbolId)!;
             expect([anonymous.name, anonymous.shortName, anonymous.qualifiedName]).toEqual(['', undefined, undefined]);
             expect(actions.find(s => s.name === 'outer')?.shortName).toBeUndefined();
@@ -168,7 +168,7 @@ describe('elements with a short name and no name', () => {
         it('splits the short name between < and > from the name, never its target', () => {
             const text = 'package Q {\n    part def X;\n    alias <AL> AliasName for X;\n    alias <AL3> for X;\n    alias N for X;\n    part a : AL;\n    part b : AliasName;\n}\n';
             const { dm, uri, symbols } = setup(text);
-            expect(symbols.filter(s => s.kind === 'alias').map(s => [s.name, s.shortName])).toEqual([
+            expect(symbols.filter(s => s.kind.keyword === 'alias').map(s => [s.name, s.shortName])).toEqual([
                 ['AliasName', 'AL'], ['', 'AL3'], ['N', undefined],
             ]);
             expect(diagnosticsOf(dm, uri, 'unresolved-type')).toEqual([]);
@@ -611,8 +611,8 @@ describe('elements with a short name and no name', () => {
         it('resolves the reference to a sibling sharing its qualified name, never to the usage itself (KerML 8.2.3.5.2)', () => {
             const text = 'package Lp {\n    action def D { action <s1> start1; }\n    part loopA { perform loopB; action <lb> loopB : D; perform lb.s1; }\n}\n';
             const { dm, doc, uri, symbols } = setup(text);
-            const action = symbols.find(s => s.kind === 'action' && s.qualifiedName === 'Lp::loopA::loopB')!;
-            const performs = symbols.filter(s => s.kind === 'perform action');
+            const action = symbols.find(s => s.kind.keyword === 'action' && s.qualifiedName === 'Lp::loopA::loopB')!;
+            const performs = symbols.filter(s => s.kind.keyword === 'perform action');
             expect(performs.map(s => [s.name, s.shortName])).toEqual([['loopB', 'lb'], ['start1', 's1']]);
             const location = new DefinitionProvider(dm).provideDefinition({
                 textDocument: { uri }, position: doc.positionAt(text.indexOf('perform loopB') + 9),
@@ -629,7 +629,7 @@ describe('elements with a short name and no name', () => {
 }
 `);
             const circular = diagnosticsOf(dm, uri, 'circular-naming');
-            const performs = symbols.filter(s => s.kind === 'perform action');
+            const performs = symbols.filter(s => s.kind.keyword === 'perform action');
             expect(circular.map(d => d.data)).toEqual(performs.map(s => ({ symbolId: s.symbolId })));
         });
     });
@@ -681,7 +681,7 @@ describe('elements with a short name and no name', () => {
             const definition = (at: string) => new DefinitionProvider(dm).provideDefinition({
                 textDocument: { uri }, position: doc.positionAt(text.indexOf(at) + at.length - 1),
             }) as any;
-            const aliases = symbols.filter(s => s.kind === 'alias');
+            const aliases = symbols.filter(s => s.kind.keyword === 'alias');
             expect(aliases.map(s => doc.getText(s.selectionRange))).toEqual(['AliasN', 'aOnly', 'N']);
             expect(definition(': AL;').range).toEqual(aliases[0].selectionRange);
             expect(definition(': AliasN;').range).toEqual(aliases[0].selectionRange);

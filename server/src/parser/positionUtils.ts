@@ -39,12 +39,23 @@ export function tokenToPosition(token: Token): Position {
  * Convert an ANTLR token to an LSP Range (single token span).
  */
 export function tokenToRange(token: Token): Range {
+    return { start: tokenToPosition(token), end: tokenEndPosition(token) };
+}
+
+/**
+ * The LSP position right after `token`'s last character. A token can span lines
+ * (a block comment, such as a textual representation's body): its end is then on
+ * its last line, counted by line feeds as the lexer counts lines.
+ */
+export function tokenEndPosition(token: Token): Position {
     const start = tokenToPosition(token);
-    const length = token.text?.length ?? 1;
-    return {
-        start,
-        end: { line: start.line, character: start.character + length },
-    };
+    const text = token.text;
+    if (text === undefined) return { line: start.line, character: start.character + 1 };
+    const lastBreak = text.lastIndexOf('\n');
+    if (lastBreak < 0) return { line: start.line, character: start.character + text.length };
+    let breaks = 0;
+    for (const character of text) if (character === '\n') breaks++;
+    return { line: start.line + breaks, character: text.length - lastBreak - 1 };
 }
 
 /**
@@ -64,10 +75,7 @@ export function contextToRange(ctx: ParserRuleContext): Range {
     };
 
     const end: Position = stopToken
-        ? {
-            line: (stopToken.line ?? 1) - 1,
-            character: (stopToken.column ?? 0) + (stopToken.text?.length ?? 1),
-        }
+        ? tokenEndPosition(stopToken)
         : { line: start.line, character: start.character + 1 };
 
     return { start, end };

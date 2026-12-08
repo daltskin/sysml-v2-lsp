@@ -181,9 +181,9 @@ make lint             # ESLint
 make package          # Build .vsix
 make package-server   # Build server tarball for npm
 make web              # Launch web client (http://localhost:3000)
-make update-grammar   # Pull latest grammar, rebuild parser + DFA snapshot
+make update-grammar   # Pull latest grammar, rebuild parsers + DFA snapshots
 make update-library   # Pull latest SysML v2 standard library
-make dfa              # Regenerate DFA snapshot (after any grammar change)
+make dfa              # Regenerate the SysML and KerML DFA snapshots (after any grammar change)
 make ci               # Full CI pipeline (lint + build + test)
 make bench            # Run all benchmark suites (SUITE="parse" to select)
 make bench-baseline   # Save a baseline from the stable suites
@@ -265,9 +265,9 @@ The grammar files in `grammar/` are sourced from [daltskin/sysml-v2-grammar](htt
 make update-grammar
 ```
 
-This fetches the pinned `.g4` files, runs `npm run build`, regenerates the DFA snapshot that eliminates the ANTLR4 cold-start penalty, and recompiles it. `npm run update-grammar` delegates to this same workflow and also requires Make. Run `npm run build` afterwards to include the new snapshot in the server bundles.
+This fetches the pinned `.g4` files, runs `npm run build`, regenerates the DFA snapshots that eliminate the ANTLR4 cold-start penalty, one per parser (SysML and KerML), and recompiles them. `npm run update-grammar` delegates to this same workflow and also requires Make. Run `npm run build` afterwards to include the new snapshot in the server bundles.
 
-To adopt a newer release, update `GRAMMAR_BRANCH` first. Do not edit downloaded grammar files, generated parser outputs or the DFA snapshot by hand: grammar corrections belong in the upstream generator. `make dfa` rebuilds the parser and regenerates just the snapshot from the current grammar.
+To adopt a newer release, update `GRAMMAR_BRANCH` first. Do not edit downloaded grammar files, generated parser outputs or the DFA snapshots by hand: grammar corrections belong in the upstream generator. `make dfa` rebuilds the parser and regenerates just the snapshots from the current grammars; `npx tsx scripts/generate-dfa-snapshot.ts kerml` regenerates one language's.
 
 ## Technology Stack
 

@@ -10,7 +10,12 @@ import {
     Position,
 } from 'vscode-languageserver/node';
 import { DocumentManager } from '../documentManager.js';
-import { displayName, SysMLElementKind, SysMLSymbol } from '../symbols/sysmlElements.js';
+import { displayName, getKind, SysMLSymbol, SysMLElementKind, KerMLElementKind } from '../symbols/sysmlElements.js';
+
+/** The kinds whose keyword names an action, a state or a calculation (SysML 8.3.16, 8.3.18, 8.3.23). */
+const ACTION_KINDS: ReadonlySet<SysMLElementKind | KerMLElementKind> = new Set([SysMLElementKind.ActionDef, SysMLElementKind.ActionUsage, SysMLElementKind.PerformActionUsage]);
+const STATE_KINDS: ReadonlySet<SysMLElementKind | KerMLElementKind> = new Set([SysMLElementKind.StateDef, SysMLElementKind.StateUsage, SysMLElementKind.ExhibitStateUsage]);
+const CALC_KINDS: ReadonlySet<SysMLElementKind | KerMLElementKind> = new Set([SysMLElementKind.CalcDef, SysMLElementKind.CalcUsage]);
 import { scanQualifiedNames, splitQualifiedName } from '../utils/identUtils.js';
 import { NameReferences } from '../symbols/nameReferences.js';
 
@@ -125,7 +130,7 @@ export class CallHierarchyProvider {
         if (!symbol) return null;
 
         // Call hierarchy makes sense for actions, states, and similar behavioral elements
-        const behavioral = new Set([
+        const behavioral = new Set<SysMLElementKind | KerMLElementKind>([
             SysMLElementKind.ActionDef, SysMLElementKind.ActionUsage,
             SysMLElementKind.StateDef, SysMLElementKind.StateUsage,
             SysMLElementKind.CalcDef, SysMLElementKind.CalcUsage,
@@ -262,14 +267,14 @@ export class CallHierarchyProvider {
     private toCallHierarchyItem(sym: SysMLSymbol): CallHierarchyItem {
         return {
             name: displayName(sym),
-            kind: sym.kind.includes('action') ? SymbolKind.Method
-                : sym.kind.includes('state') ? SymbolKind.Enum
-                    : sym.kind.includes('calc') ? SymbolKind.Function
+            kind: ACTION_KINDS.has(sym.kind) ? SymbolKind.Method
+                : STATE_KINDS.has(sym.kind) ? SymbolKind.Enum
+                    : CALC_KINDS.has(sym.kind) ? SymbolKind.Function
                         : SymbolKind.Event,
             uri: sym.uri,
             range: sym.range,
             selectionRange: sym.selectionRange,
-            detail: sym.kind,
+            detail: getKind(sym.kind),
         };
     }
 }

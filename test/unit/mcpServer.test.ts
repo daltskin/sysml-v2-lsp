@@ -4,7 +4,8 @@ describe('MCP Server Core', () => {
     // Load the DFA snapshot before tests to avoid cold-DFA timeouts.
     beforeAll(async () => {
         const { loadDFASnapshot } = await import('../../server/src/parser/dfaLoader.js');
-        loadDFASnapshot();
+        const { SYSML_GRAMMAR } = await import('../../server/src/language/grammarBinding.js');
+        loadDFASnapshot(SYSML_GRAMMAR);
     });
     let McpContext: typeof import('../../server/src/mcpCore.js').McpContext;
     let handleParse: typeof import('../../server/src/mcpCore.js').handleParse;
@@ -26,6 +27,7 @@ describe('MCP Server Core', () => {
     let handlePromptExplainElement: typeof import('../../server/src/mcpCore.js').handlePromptExplainElement;
     let handlePromptGenerateSysml: typeof import('../../server/src/mcpCore.js').handlePromptGenerateSysml;
     let handlePreview: typeof import('../../server/src/mcpCore.js').handlePreview;
+    let previewLanguageError: typeof import('../../server/src/mcpCore.js').previewLanguageError;
     let handleGetComplexity: typeof import('../../server/src/mcpCore.js').handleGetComplexity;
     let ensureParsed: typeof import('../../server/src/mcpCore.js').ensureParsed;
 
@@ -53,6 +55,7 @@ describe('MCP Server Core', () => {
         handlePromptExplainElement = mod.handlePromptExplainElement;
         handlePromptGenerateSysml = mod.handlePromptGenerateSysml;
         handlePreview = mod.handlePreview;
+        previewLanguageError = mod.previewLanguageError;
         handleGetComplexity = mod.handleGetComplexity;
         ensureParsed = mod.ensureParsed;
 
@@ -195,6 +198,17 @@ describe('MCP Server Core', () => {
             const result = handleGetSymbols(ctx, {});
             expect(result.count).toBeGreaterThan(0);
             expect(result.symbols.length).toBe(result.count);
+        });
+
+        it('reports each symbol\'s language, and filters by it where a keyword names a kind of both', () => {
+            const code = 'package L { part a { port x; } part b { port y; } flow f from a.x to b.y; }\n';
+            const all = handleGetSymbols(ctx, { code, uri: 'language.sysml' }).symbols;
+            expect(all.find(s => s.name === 'L')).toMatchObject({ kind: 'package', language: 'kerml' });
+            expect(all.find(s => s.name === 'f')).toMatchObject({ kind: 'flow', language: 'sysml' });
+            const flows = handleGetSymbols(ctx, { kind: 'flow', uri: 'language.sysml' }).symbols;
+            expect(flows.map(s => s.name)).toEqual(['f']);
+            expect(handleGetSymbols(ctx, { kind: 'flow', language: 'kerml', uri: 'language.sysml' }).count).toBe(0);
+            expect(handleGetSymbols(ctx, { kind: 'flow', language: 'sysml', uri: 'language.sysml' }).count).toBe(1);
         });
 
         it('should filter by uri', () => {
@@ -377,7 +391,16 @@ describe('MCP Server Core', () => {
             const result = handleGetModelSummary(ctx);
             expect(result.totalSymbols).toBeGreaterThan(0);
             expect(result.loadedDocuments).toContain('cam.sysml');
-            expect(result.elementsByKind).toBeDefined();
+            // Per keyword, as for a SysML model before KerML had kinds of its own.
+            const byKind = result.elementsByKind as Record<string, number>;
+            expect(byKind.package).toBeGreaterThan(0);
+            expect(byKind['part def']).toBeGreaterThan(0);
+            expect(byKind.kerml).toBeUndefined();
+            // Per language: a package is KerML's, a part definition SysML's.
+            const byLanguage = result.elementsByLanguage as Record<'kerml' | 'sysml', Record<string, number>>;
+            expect(byLanguage.kerml.package).toBe(byKind.package);
+            expect(byLanguage.sysml['part def']).toBe(byKind['part def']);
+            expect(byLanguage.sysml.package).toBeUndefined();
             expect((result.definitions as number)).toBeGreaterThan(0);
             expect((result.usages as number)).toBeGreaterThan(0);
         });
@@ -462,7 +485,7 @@ describe('MCP Server Core', () => {
             handleParse(ctx, VALID_MODEL, 'test.sysml');
             const sym = ctx.symbolTable
                 .getAllSymbols()
-                .find((s) => s.name === 'CameraSystem' && s.kind === 'part def')!;
+                .find((s) => s.name === 'CameraSystem' && s.kind.keyword === 'part def')!;
             const formatted = formatSymbol(sym);
             expect(formatted.name).toBe('CameraSystem');
             expect(formatted.kind).toBe('part def');
@@ -760,7 +783,7 @@ describe('MCP Server Core', () => {
 }`;
             const result = handlePreview(ctx, { code, diagramType: 'general', uri: 'anonymous-general.sysml' });
             // Each is its symbol ID, with the dashes Mermaid can't take as underscores.
-            const ids = ctx.symbolTable.getSymbolsForUri('anonymous-general.sysml').filter(s => s.kind === 'connection').map(s => s.symbolId);
+            const ids = ctx.symbolTable.getSymbolsForUri('anonymous-general.sysml').filter(s => s.kind.keyword === 'connection').map(s => s.symbolId);
             const nodes = [...result.diagram.matchAll(/class ([0-9a-f]{8}_\w+)/g)].map(m => m[1]);
             expect(nodes.sort()).toEqual(ids.map(id => id.replace(/-/g, '_')).sort());
             expect(new Set(nodes).size).toBe(2);
@@ -1101,6 +1124,38 @@ requirement def Safety { stakeholder : Owner; stakeholder regulator; }`;
             });
             expect(result.diff).toBeDefined();
             expect(result.diff!.removed.length).toBeGreaterThan(0);
+        });
+
+        describe('of SysML only', () => {
+            const kerml = 'package K { classifier part; classifier C { feature f : part; } }';
+            const sysml = 'package S { part def feature; part def C { part f : feature; } }';
+
+            it('rejects a KerML document, with or without an original, and loads nothing for it', () => {
+                for (const uri of ['same.kerml', 'file:///w/model.kerml', 'file:///w/model.kerml?v=2#x']) {
+                    expect(() => handlePreview(ctx, { code: kerml, uri }), uri).toThrow(/SysML only/);
+                    expect(() => handlePreview(ctx, { code: kerml, originalCode: kerml, uri }), uri).toThrow(/SysML only/);
+                    expect(ctx.loadedDocuments.has(uri), uri).toBe(false);
+                }
+            });
+
+            it('names the rejected document in the error, and accepts any other extension as SysML', () => {
+                expect(previewLanguageError('model.kerml')).toContain('model.kerml');
+                for (const uri of ['preview.sysml', 'model.txt', 'untitled', 'model.kerml.sysml']) expect(previewLanguageError(uri), uri).toBeUndefined();
+            });
+
+            it('compares identical SysML texts as unchanged, with and without a uri', () => {
+                for (const uri of [undefined, 'same.sysml']) {
+                    const result = handlePreview(new McpContext(), { code: sysml, originalCode: sysml, uri }) as unknown as { errors: unknown[]; diff: Record<string, unknown> };
+                    expect(result.errors, String(uri)).toEqual([]);
+                    expect(result.diff, String(uri)).toMatchObject({ added: [], changed: [], removed: [] });
+                }
+            });
+
+            it('reads KerML text without a KerML uri as SysML, reporting its syntax errors', () => {
+                const result = handlePreview(ctx, { code: kerml });
+                expect(result.errors.length).toBeGreaterThan(0);
+                expect(ctx.loadedDocuments.get('preview.sysml')).toBe(kerml);
+            });
         });
 
         it('should focus on a specific element', () => {

@@ -41,7 +41,7 @@ package test{
 
         const symbols = st.getSymbolsForUri('test://test.sysml');
 
-        const metadataSymbols = symbols.filter(s => s.kind === 'metadata def');
+        const metadataSymbols = symbols.filter(s => s.kind.keyword === 'metadata def');
         expect(metadataSymbols.length).toBe(2);
         // `metadata def <product>` declares a short name and no name (KerML 8.3.2.1.2).
         expect(metadataSymbols.map(s => [s.name, s.shortName])).toEqual([['', 'product'], ['', 'component']]);
@@ -49,12 +49,12 @@ package test{
         // Verify annotated elements have correct names (not annotation names)
         const myProductType = symbols.find(s => s.name === 'myProductType');
         expect(myProductType).toBeDefined();
-        expect(myProductType!.kind).toBe('part def');
+        expect(myProductType!.kind.keyword).toBe('part def');
         expect(myProductType!.metadataAnnotations).toEqual(['product']);
 
         const myComponent = symbols.find(s => s.name === 'myComponent');
         expect(myComponent).toBeDefined();
-        expect(myComponent!.kind).toBe('part');
+        expect(myComponent!.kind.keyword).toBe('part');
         expect(myComponent!.metadataAnnotations).toEqual(['component']);
 
         // Verify non-annotated elements have no annotations

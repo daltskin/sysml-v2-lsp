@@ -1,5 +1,13 @@
 import { resolve } from 'path';
 import { beforeAll, describe, expect, it } from 'vitest';
+import { TextDocument } from 'vscode-languageserver-textdocument';
+import { DocumentManager } from '../../server/src/documentManager.js';
+import { SysMLModelProvider } from '../../server/src/model/sysmlModelProvider.js';
+import { SemanticValidator } from '../../server/src/providers/semanticValidator.js';
+import { rejectedTokenIndexes } from '../../server/src/parser/keywordAsName.js';
+import { flagUnknownIdentifiers, validateKeywordsFromTokens } from '../../server/src/parser/parseWorker.js';
+import { DiagnosticsProvider } from '../../server/src/providers/diagnosticsProvider.js';
+import { validateKeywords } from '../../server/src/providers/keywordValidator.js';
 
 describe('Diagnostics', () => {
     it('should produce diagnostics for syntax errors', async () => {
@@ -4180,5 +4188,305 @@ library package NIUnits {
         expect(await unresolved("attribute r :> 'NoSuchUnit';")).toEqual([
             "Type 'NoSuchUnit' is not defined in the current document or standard library",
         ]);
+    });
+});
+
+/** The diagnostics of `text`, opened in a document of `language`, by the check that reports them. */
+function checksOf(language: 'kerml' | 'sysml', text: string) {
+    const dm = new DocumentManager();
+    const uri = `file:///c/doc.${language}`;
+    const result = dm.parse(TextDocument.create(uri, language, 1, `${text}\n`));
+    const grammar = result.language.grammar;
+    return {
+        syntax: new DiagnosticsProvider(dm).getDiagnostics(uri).map(d => d.message),
+        // The main thread's and the parse worker's keyword checks give the same messages.
+        keywords: validateKeywords(result).map(d => d.message),
+        workerKeywords: validateKeywordsFromTokens(grammar, result.tokenStream, undefined, rejectedTokenIndexes(grammar, result.tree, result.errors.map(e => e.offendingSymbol), result.tokenStream.getTokens())).map(d => d.message),
+        unknown: flagUnknownIdentifiers(grammar, result.tokenStream).map(d => d.message),
+        semantic: (code: string) => new SemanticValidator(dm).validate(uri).filter(d => d.code === code).map(d => d.message),
+    };
+}
+
+describe('specialization cycles, redefinition multiplicities and duplicates of definitions and classifiers (SysML 8.3.6)', () => {
+    it('reports a specialization cycle of classifiers, as of definitions (SysML 8.3.6)', () => {
+        const kerml = checksOf('kerml', 'package P { classifier A :> B; classifier B :> C; classifier C :> A; classifier D :> A; classifier S :> S; }');
+        // Through the generals the specializations resolve to: only the classifiers on a cycle.
+        expect(kerml.semantic('circular-specialization')).toEqual([
+            'Circular specialization: A :> B :> C :> A',
+            'Circular specialization: B :> C :> A :> B',
+            'Circular specialization: C :> A :> B :> C',
+            'Circular specialization: S :> S',
+        ]);
+        // In another declaration order, and through qualified names.
+        expect(checksOf('kerml', 'package P { classifier C :> Q::A; package Q { classifier A :> B; classifier B :> P::C; } }').semantic('circular-specialization')).toEqual([
+            'Circular specialization: C :> A :> B :> C',
+            'Circular specialization: A :> B :> C :> A',
+            'Circular specialization: B :> C :> A :> B',
+        ]);
+        // Same-named classifiers of different packages are different classifiers.
+        expect(checksOf('kerml', "package P { package Q { function '+'; } package R { function '+' specializes Q::'+'; function 'c+' specializes '+'; } }").semantic('circular-specialization')).toEqual([]);
+        // A diamond is no cycle.
+        expect(checksOf('kerml', 'package P { classifier A; classifier B :> A; classifier C :> A; classifier D :> B, C; }').semantic('circular-specialization')).toEqual([]);
+        expect(checksOf('sysml', 'package P { part def A :> B; part def B :> C; part def C :> A; }').semantic('circular-specialization')).toHaveLength(3);
+    });
+
+    it('reports a specialization cycle of KerML types (KerML 8.2.4.1.1), in every declaration order', () => {
+        const declarations = ['type A :> B;', 'type B specializes C;', 'type C :> A;'];
+        for (const order of [[0, 1, 2], [2, 1, 0], [1, 0, 2]]) {
+            const cycle = checksOf('kerml', `package P { ${order.map(i => declarations[i]).join(' ')} }`).semantic('circular-specialization');
+            expect(cycle, order.join()).toHaveLength(3);
+            expect(cycle, order.join()).toContain('Circular specialization: A :> B :> C :> A');
+        }
+        // A type specializing a classifier and back.
+        expect(checksOf('kerml', 'package P { type T :> K; classifier K :> T; }').semantic('circular-specialization')).toEqual([
+            'Circular specialization: T :> K :> T',
+            'Circular specialization: K :> T :> K',
+        ]);
+        expect(checksOf('kerml', 'package P { type A :> B; type B; type D :> A, B; }').semantic('circular-specialization')).toEqual([]);
+    });
+
+    it('reports a cycle made of specializations declared on their own (KerML 8.2.4.1.2, 8.2.4.2.2), declared before or after their types', () => {
+        const types = 'classifier X1; classifier X2; classifier X3;';
+        const relationships = 'subclassifier X1 :> X2; specialization S subtype X2 specializes X3; subclassifier X3 :> X1;';
+        for (const text of [`${types} ${relationships}`, `${relationships} ${types}`]) {
+            expect(checksOf('kerml', `package P { ${text} }`).semantic('circular-specialization'), text).toEqual([
+                'Circular specialization: X1 :> X2 :> X3 :> X1',
+                'Circular specialization: X2 :> X3 :> X1 :> X2',
+                'Circular specialization: X3 :> X1 :> X2 :> X3',
+            ]);
+        }
+        // Mixed with a specialization in a declaration.
+        expect(checksOf('kerml', 'package P { classifier A :> B; classifier B; subclassifier B :> A; }').semantic('circular-specialization')).toHaveLength(2);
+        expect(checksOf('kerml', 'package P { classifier A; classifier B; subclassifier B :> A; }').semantic('circular-specialization')).toEqual([]);
+    });
+
+    it('writes a KerML cycle\'s names as KerML does: a word only SysML reserves is a name (KerML 8.3.2.1.2 `escapedName`)', () => {
+        expect(checksOf('kerml', 'package Q { class part :> action; class action :> part; }').semantic('circular-specialization')).toEqual([
+            'Circular specialization: part :> action :> part',
+            'Circular specialization: action :> part :> action',
+        ]);
+        // A KerML keyword is still quoted.
+        expect(checksOf('kerml', "package Q { class 'class' :> 'class'; }").semantic('circular-specialization')).toEqual([
+            "Circular specialization: 'class' :> 'class'",
+        ]);
+    });
+
+    it('reports a redefinition whose multiplicity isn\'t within the redefined feature\'s (KerML 8.3.3.3.8)', () => {
+        const { semantic } = checksOf('kerml', `package P {
+    classifier A { feature x [2..4]; feature y [*]; }
+    classifier B :> A { feature redefines x [5]; feature z [1] redefines x; feature :>> y [3]; }
+    classifier C :> B { feature redefines x [5]; }
+}`);
+        expect(semantic('invalid-redefinition-multiplicity')).toEqual([
+            "Redefinition multiplicity [5] is incompatible with base 'x' multiplicity [2..4]",
+            "Redefinition multiplicity [1] is incompatible with base 'x' multiplicity [2..4]",
+        ]);
+        // `C`'s `x` redefines `B`'s `x [5]`, the nearest one, not `A`'s `x [2..4]`; a feature that
+        // only subsets keeps its multiplicity unchecked, as in SysML.
+        expect(checksOf('kerml', 'package P { classifier A { feature x [2]; } classifier B :> A { feature w [5] subsets x; } }').semantic('invalid-redefinition-multiplicity')).toEqual([]);
+    });
+
+    it('reports duplicate classifiers in one namespace, but not same-named features or members of other namespaces', () => {
+        const { semantic } = checksOf('kerml', 'package P { classifier A; classifier A; package Q { classifier A; } feature f; feature f; }');
+        expect(semantic('duplicate-definition')).toEqual([
+            "Duplicate classifier: 'A' is defined 2 times in the same scope",
+            "Duplicate classifier: 'A' is defined 2 times in the same scope",
+        ]);
+        expect(checksOf('sysml', 'package P { part def A; part def A; }').semantic('duplicate-definition')).toEqual([
+            "Duplicate definition: 'A' is defined 2 times in the same scope",
+            "Duplicate definition: 'A' is defined 2 times in the same scope",
+        ]);
+    });
+});
+
+/** The diagnostics of `uri` with the check's `code`, all of `documents` opened (each by its extension's language). */
+function semanticOf(documents: Record<string, string>, uri: string, code: string): string[] {
+    const dm = new DocumentManager();
+    for (const [path, text] of Object.entries(documents)) {
+        dm.parse(TextDocument.create(`file:///c/${path}`, path.endsWith('.kerml') ? 'kerml' : 'sysml', 1, `${text}\n`));
+    }
+    return new SemanticValidator(dm).validate(`file:///c/${uri}`).filter(d => d.code === code).map(d => d.message);
+}
+
+/** The `targetId` of the one redefinition in the KerML document `text`, as `sysml/model` reports it. */
+function redefinitionTargetId(text: string): string | undefined {
+    const dm = new DocumentManager();
+    const uri = 'file:///c/doc.kerml';
+    dm.parse(TextDocument.create(uri, 'kerml', 1, `${text}\n`));
+    const relationships = new SysMLModelProvider(dm).getModel(uri, 1, ['relationships']).relationships as { type: string; targetId?: string }[];
+    const redefinitions = relationships.filter(r => r.type === 'redefinition');
+    expect(redefinitions).toHaveLength(1);
+    return redefinitions[0].targetId;
+}
+
+describe('redefinition multiplicity through resolved redefinitions (KerML 8.3.3.1, 8.3.3.3.8)', () => {
+    const multiplicity = (text: string) => checksOf('kerml', text).semantic('invalid-redefinition-multiplicity');
+    const conflict = "Redefinition multiplicity [4] is incompatible with base 'b1' multiplicity [1]";
+
+    it('follows redefined features without a multiplicity of their own to the one with it, over chains of 1 to 3', () => {
+        expect(multiplicity('package P { class B { feature b1[1]; } class T :> B { feature :>> b1[4]; } }')).toEqual([conflict]);
+        expect(multiplicity('package P { class B { feature b1[1]; } class E :> B { feature redefines b1; } class T :> E { feature :>> b1[4]; } }')).toEqual([conflict]);
+        expect(multiplicity('package P { class B { feature b1[1]; } class E :> B { feature redefines b1; } class E2 :> E { feature redefines b1; } class T :> E2 { feature :>> b1[4]; } }')).toEqual([conflict]);
+        // An intermediate typed, or named on its own and redefined by that name.
+        expect(multiplicity('package P { class B { feature b1[1]; } class E :> B { feature redefines b1 : B; } class T :> E { feature :>> b1[4]; } }')).toEqual([conflict]);
+        expect(multiplicity('package P { class B { feature b1[1]; } class E :> B { feature b1x redefines b1; } class T :> E { feature :>> b1x[4]; } }')).toEqual([conflict]);
+    });
+
+    it('takes the nearest multiplicity on each path, and stops at a subsetting, which keeps its multiplicity unchecked', () => {
+        // `T`'s `b1 [6]` is within `B`'s `[0..9]`, but not within `E`'s `[0..4]`, the nearest.
+        expect(multiplicity('package P { class B { feature b1[0..9]; } class E :> B { feature redefines b1[0..4]; } class T :> E { feature :>> b1[6]; } }'))
+            .toEqual(["Redefinition multiplicity [6] is incompatible with base 'b1' multiplicity [0..4]"]);
+        expect(multiplicity('package P { class B { feature b1[1]; } class E :> B { feature b2 :> b1; } class T :> E { feature :>> b2[4]; } }')).toEqual([]);
+    });
+
+    it('checks a redefinition declared on its own, by the feature its specific resolves to (KerML 8.2.4.3)', () => {
+        expect(multiplicity('package P { class B { feature b1[1]; } class E :> B { feature b1x[4]; } redefinition E::b1x :>> B::b1; }'))
+            .toEqual(["Redefinition multiplicity [4] is incompatible with base 'b1' multiplicity [1]"]);
+        // At the intermediate level of a chain.
+        expect(multiplicity('package P { class B { feature b1[1]; } class E :> B { feature b1x; } redefinition E::b1x :>> B::b1; class T :> E { feature :>> b1x[4]; } }'))
+            .toEqual(["Redefinition multiplicity [4] is incompatible with base 'b1' multiplicity [1]"]);
+        // The feature the relationship names, not a same-named one that `E` inherits: `O::b1 [0..9]` allows `[4]`.
+        expect(multiplicity('package P { class B { feature b1[1]; } class O { feature b1[0..9]; } class E :> B { feature b1x[4]; } redefinition E::b1x :>> O::b1; }')).toEqual([]);
+    });
+
+    it('ends on a cycle of redefinitions without any multiplicity', () => {
+        expect(multiplicity('package P { class A { feature a; } class B :> A { feature b redefines a; } redefinition A::a :>> B::b; class T :> B { feature :>> b[4]; } }')).toEqual([]);
+    });
+
+    it('ends on a cycle of three, in every declaration order, and still reaches a redefined feature outside it', () => {
+        const cycle = ['redefinition B::y :>> A::x;', 'redefinition C::z :>> B::y;', 'redefinition A::x :>> C::z;'];
+        const orders = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
+        for (const order of orders) {
+            const relationships = order.map(i => cycle[i]).join(' ');
+            // `A::x` also redefines `G::g [1]`, outside the cycle; `D::w [0..5]` reaches it through `x`.
+            expect(multiplicity(`package P { class G { feature g[1]; } class A :> G { feature x :>> g; } class B { feature y; } class C { feature z; } ${relationships} class D :> A { feature w[0..5] :>> x; } }`))
+                .toEqual(["Redefinition multiplicity [0..5] is incompatible with base 'g' multiplicity [1]"]);
+            // Each member with a multiplicity of its own is checked against the one it redefines.
+            expect(multiplicity(`package P { class A { feature x[1]; } class B { feature y[2]; } class C { feature z[3]; } ${relationships} }`).sort()).toEqual([
+                "Redefinition multiplicity [1] is incompatible with base 'z' multiplicity [3]",
+                "Redefinition multiplicity [2] is incompatible with base 'x' multiplicity [1]",
+                "Redefinition multiplicity [3] is incompatible with base 'y' multiplicity [2]",
+            ]);
+        }
+    });
+
+    it('reports a base reached over both sides of a diamond once', () => {
+        expect(multiplicity('package P { class B { feature b[1]; } class L :> B { feature l :>> b; } class R :> B { feature r :>> b; } class T :> L, R { feature t[4] :>> l, r; } }'))
+            .toEqual(["Redefinition multiplicity [4] is incompatible with base 'b' multiplicity [1]"]);
+    });
+
+    it('checks a feature redefining several features against each, once per base it leaves', () => {
+        expect(multiplicity('package P { class B1 { feature p[1]; } class B2 { feature q[0..9]; } class B3 { feature s[2]; } class T :> B1, B2, B3 { feature t[4] :>> p, q, s; } }')).toEqual([
+            "Redefinition multiplicity [4] is incompatible with base 'p' multiplicity [1]",
+            "Redefinition multiplicity [4] is incompatible with base 's' multiplicity [2]",
+        ]);
+    });
+
+    it('resolves an owned redefinition among the generals of its owner only, a standalone one from its namespace (KerML 8.2.3.5.1)', () => {
+        const declarations = 'class A { feature x[1]; }';
+        // `D` has no general to resolve `A::x` from: the redefinition is unresolved, and nothing is checked.
+        expect(multiplicity(`package P { ${declarations} class D { feature d[0..9] :>> A::x; } }`)).toEqual([]);
+        expect(redefinitionTargetId(`package P { ${declarations} class D { feature d[0..9] :>> A::x; } }`)).toBeUndefined();
+        const error = "Redefinition multiplicity [0..9] is incompatible with base 'x' multiplicity [1]";
+        expect(multiplicity(`package P { ${declarations} class D :> A { feature d[0..9] :>> A::x; } }`)).toEqual([error]);
+        expect(redefinitionTargetId(`package P { ${declarations} class D :> A { feature d[0..9] :>> A::x; } }`)).toBeDefined();
+        expect(multiplicity(`package P { ${declarations} class D { feature d[0..9]; } redefinition D::d :>> A::x; }`)).toEqual([error]);
+    });
+
+    it('checks an owned redefinition only through its owner\'s own specializations (KerML 8.2.3.5.1)', () => {
+        const error = "Redefinition multiplicity [3] is incompatible with base 'f' multiplicity [1]";
+        for (const text of ['class A { feature f[1]; } class E { feature redefines f[3]; } subclassifier E :> A;', 'subclassifier E :> A; class E { feature redefines f[3]; } class A { feature f[1]; }']) {
+            expect(multiplicity(`package P { ${text} }`), text).toEqual([]);
+        }
+        expect(multiplicity('package P { class A { feature f[1]; } class E :> A { feature redefines f[3]; } }')).toEqual([error]);
+    });
+
+    it('checks no redefinition of a feature that a redefinition declared on its own removed, and still walks through that one (KerML 8.3.3.1.10)', () => {
+        const declarations = 'class A { feature f[1]; } class B :> A { feature g; } redefinition B::g redefines A::f;';
+        // `B` has no `f` left for `D` to redefine (its target is unresolved, see the inherited membership tests).
+        expect(multiplicity(`package P { ${declarations} class D :> B { feature redefines f[3]; } }`)).toEqual([]);
+        // `g` has no multiplicity: `D`'s redefinition of `g` is checked against `A::f`, which `g` redefines.
+        expect(multiplicity(`package P { ${declarations} class D :> B { feature redefines g[3]; } }`)).toEqual(["Redefinition multiplicity [3] is incompatible with base 'f' multiplicity [1]"]);
+    });
+
+    it('follows a chain across documents and languages', () => {
+        const sysml = 'package M1 { part def B { attribute b1[1]; } part def E :> B { attribute :>> b1; } }';
+        expect(semanticOf({ 'm.sysml': sysml, 't.kerml': 'package K { private import M1::*; class T4 :> E { feature :>> b1[5]; } }' }, 't.kerml', 'invalid-redefinition-multiplicity'))
+            .toEqual(["Redefinition multiplicity [5] is incompatible with base 'b1' multiplicity [1]"]);
+        // A SysML usage redefined by a relationship declared on its own in a KerML document.
+        expect(semanticOf({ 'm.sysml': 'package M2 { part def B { attribute b1[1]; } part def E :> B { attribute b2[4]; } }', 'r.kerml': 'package R { redefinition M2::E::b2 :>> M2::B::b1; }' }, 'm.sysml', 'invalid-redefinition-multiplicity'))
+            .toEqual(["Redefinition multiplicity [4] is incompatible with base 'b1' multiplicity [1]"]);
+    });
+});
+
+describe('unused definitions and relationships declared on their own (KerML 8.2.4)', () => {
+    const unused = (kerml: string) => semanticOf({ 'd.sysml': 'package S { part def A; part def B; }', 'r.kerml': kerml }, 'd.sysml', 'unused-definition');
+
+    it('counts the general and the specific of a relationship declared on its own as used, as resolved', () => {
+        expect(unused('package R { subclassifier S::B :> S::A; }')).toEqual([]);
+        expect(unused('package R { specialization Sp subtype S::B specializes S::A; }')).toEqual([]);
+        expect(unused('package R { private import S::*; subclassifier B :> A; }')).toEqual([]);
+        expect(unused('package R { feature f; typing f : S::A; }')).toEqual(["Definition 'B' is not referenced by any usage in the workspace"]);
+    });
+
+    it('counts the element the relationship resolves to, not a same-named one elsewhere', () => {
+        expect(unused('package R { class A; class B; subclassifier B :> A; }')).toEqual([
+            "Definition 'A' is not referenced by any usage in the workspace",
+            "Definition 'B' is not referenced by any usage in the workspace",
+        ]);
+    });
+});
+
+describe('specifics of relationships declared on their own that depend on each other (KerML 8.3.3.1)', () => {
+    /** `O::T::f`'s redefinition target and the `subclassifier`'s specific, with `extra` unrelated relationships added. */
+    const outcome = (extra: number, generals = 'A::N, A') => {
+        const unrelated = Array.from({ length: extra }, (_, i) => `class Z${i}; class W${i}; subclassifier Z${i} :> W${i};`).join(' ');
+        const text = `package O { class B { class N; feature f[1]; } class A { class N; } class X :> ${generals}; subclassifier X::N :> B; class T :> A::N { feature redefines f[3]; } ${unrelated} }`;
+        const dm = new DocumentManager();
+        const uri = 'file:///o/o.kerml';
+        dm.parse(TextDocument.create(uri, 'kerml', 1, `${text}\n`));
+        const model = new SysMLModelProvider(dm).getModel(uri, 1, ['elements', 'relationships']);
+        type Element = { symbolId: string; name: string; type: string; children: Element[] };
+        const flat = (elements: Element[], path = ''): [string, Element][] => elements.flatMap(e => [[`${path}${e.name}`, e] as [string, Element], ...flat(e.children, `${path}${e.name}::`)]);
+        const byId = new Map(flat(model.elements as Element[]).map(([path, e]) => [e.symbolId, path]));
+        const subclassifier = (model.relationships as { type: string; sourceId?: string; target: string }[]).find(r => r.target === 'B' && r.type !== 'typing');
+        return {
+            specific: subclassifier?.sourceId === undefined ? undefined : byId.get(subclassifier.sourceId),
+            errors: new SemanticValidator(dm).validate(uri).filter(d => d.code === 'invalid-redefinition-multiplicity').length,
+        };
+    };
+
+    it('resolves a specific through own specializations only, so the general it relates changes no specific, whatever the number of unrelated relationships', () => {
+        // `X::N` is `A::N`: `subclassifier X::N :> B` doesn't make `A::N` inherit `B::N` (KerML 7.3.2.3), so `X::N` stays
+        // unambiguous, and `T`, specializing `A::N`, inherits no `f` to redefine.
+        for (const extra of [0, 1, 2, 3]) expect(outcome(extra)).toEqual({ specific: 'O::A::N', errors: 0 });
+    });
+
+    it('gives the same result for the other order of generals', () => {
+        for (const extra of [0, 1, 2, 3]) expect(outcome(extra, 'A, A::N')).toEqual({ specific: 'O::A::N', errors: 0 });
+    });
+
+    it('resolves a specific reaching two types through different generals of its qualifier as ambiguous, as a general, in both orders', () => {
+        // `X::N` is `A::N` (from `A`) and `B::N` (inherited from `A::N`): no specific, as `feature f : X::N` gets no type.
+        for (const generals of ['A, A::N', 'A::N, A']) {
+            const dm = new DocumentManager();
+            const uri = 'file:///o/s.kerml';
+            dm.parse(TextDocument.create(uri, 'kerml', 1, `package O { class B { class N; } class A { class N :> B; } class X :> ${generals}; class Z; subclassifier X::N :> Z; }\n`));
+            const relationships = new SysMLModelProvider(dm).getModel(uri, 1, ['relationships']).relationships as { target: string; sourceId?: string }[];
+            const subclassifier = relationships.filter(r => r.target === 'Z');
+            expect(subclassifier).toHaveLength(1);
+            expect(subclassifier[0].sourceId).toBeUndefined();
+        }
+    });
+});
+
+describe('naming convention', () => {
+    it('applies the naming convention to SysML definitions and usages only, not to KerML types', () => {
+        const dm = new DocumentManager();
+        dm.parse(TextDocument.create('file:///n/k.kerml', 'kerml', 1, 'package P { class Entry; feature Size : Entry; class lower; }\n'));
+        dm.parse(TextDocument.create('file:///n/s.sysml', 'sysml', 1, 'package Q { part def lower; part Upper; }\n'));
+        const naming = (uri: string) => new SemanticValidator(dm).validate(uri).filter(d => d.code === 'naming-convention').map(d => d.message);
+        expect(naming('file:///n/k.kerml')).toEqual([]);
+        expect(naming('file:///n/s.sysml')).toEqual(["Definition 'lower' should use PascalCase", "Usage 'Upper' should use camelCase"]);
     });
 });

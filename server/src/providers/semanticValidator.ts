@@ -1,12 +1,14 @@
 import { Diagnostic, DiagnosticSeverity, Position, Range } from 'vscode-languageserver/node';
 import { DocumentManager } from '../documentManager.js';
+import { languageOf } from '../language/languages.js';
 import { getLibraryPackageNames, resolveLibraryType } from '../library/libraryIndex.js';
 import { SysMLModelProvider } from '../model/sysmlModelProvider.js';
 import { NamespaceResolver, SymbolIndexes, buildSymbolIndexes, describeConflictingDeclarations, findConflicts, otherDeclarations, ownerOf } from '../symbols/namespaceResolver.js';
-import { SysMLElementKind, SysMLSymbol, ambiguityLabel, clashLabel, clashRange, displayName, isAnonymous, isDefinition, memberNamesOf, nameText } from '../symbols/sysmlElements.js';
+import { KerMLElementKind, SysMLSymbol, ambiguityLabel, clashLabel, clashRange, displayName, isAnonymous, isDefinition, isKerMLClassifier, isKerMLFeature, isUsage, memberNamesOf, nameText, SysMLElementKind } from '../symbols/sysmlElements.js';
 import { describeNamingIssue, NamingIssue } from '../symbols/symbolTable.js';
 import { resolveTypeName } from '../symbols/typeResolution.js';
 import { escapedName, scanFeaturePaths, splitQualifiedName, stripComments } from '../utils/identUtils.js';
+import { SYSML_RESERVED_KEYWORDS } from '../utils/sysmlKeywords.js';
 
 const CONSTRAINT_KEYWORDS = new Set([
     'and', 'or', 'not', 'xor', 'implies', 'if', 'then', 'else', 'true', 'false', 'null',
@@ -14,13 +16,28 @@ const CONSTRAINT_KEYWORDS = new Set([
 ]);
 
 /** Usages that connect features: never the namespace their ends are resolved in. */
-const CONNECTOR_KINDS: ReadonlySet<SysMLElementKind> = new Set([
+const CONNECTOR_KINDS: ReadonlySet<SysMLElementKind | KerMLElementKind> = new Set([
     SysMLElementKind.ConnectionUsage,
     SysMLElementKind.InterfaceUsage,
     SysMLElementKind.AllocationUsage,
     SysMLElementKind.FlowUsage,
     SysMLElementKind.SuccessionFlowUsage,
 ]);
+
+
+/** A SysML definition or a KerML classifier, which a definition is one of (SysML 8.3.6). */
+function isClassifierKind(kind: SysMLElementKind | KerMLElementKind): boolean {
+    return isDefinition(kind) || isKerMLClassifier(kind);
+}
+
+/**
+ * A KerML type whose specializations the resolved cycle walk follows: a
+ * classifier, or a `type` declared as such (KerML 8.2.4.1.1), which
+ * specializes types just as a classifier does (KerML 8.3.3.1).
+ */
+function isKerMLSpecializingType(kind: SysMLElementKind | KerMLElementKind): boolean {
+    return isKerMLClassifier(kind) || kind === KerMLElementKind.Type;
+}
 
 /**
  * Semantic validator for SysML v2 documents.
@@ -141,7 +158,7 @@ export class SemanticValidator {
 
         diagnostics.push(...this.checkDuplicateDefinitions(symbols, indexes));
         diagnostics.push(...this.checkAmbiguousNamespaceName(symbols, indexes));
-        diagnostics.push(...this.checkUnusedDefinitions(allSymbols, uri));
+        diagnostics.push(...this.checkUnusedDefinitions(allSymbols, indexes, uri));
         diagnostics.push(...this.checkRedefinitionMultiplicity(symbols, indexes, text));
         diagnostics.push(...this.checkPortCompatibility(text, uri, symbols, indexes));
         diagnostics.push(...this.checkConstraintBodyReferences(text, uri, symbols, indexes));
@@ -269,12 +286,12 @@ export class SemanticValidator {
         if (!symbol.name) return [];
         // Skip non-identifiable kinds
         if (
-            symbol.kind === SysMLElementKind.Package ||
-            symbol.kind === SysMLElementKind.Import ||
-            symbol.kind === SysMLElementKind.Comment ||
-            symbol.kind === SysMLElementKind.Doc ||
-            symbol.kind === SysMLElementKind.Alias ||
-            symbol.kind === SysMLElementKind.Unknown
+            symbol.kind === KerMLElementKind.Package ||
+            symbol.kind === KerMLElementKind.Import ||
+            symbol.kind === KerMLElementKind.Comment ||
+            symbol.kind === KerMLElementKind.Doc ||
+            symbol.kind === KerMLElementKind.Alias ||
+            symbol.kind === KerMLElementKind.Unknown
         ) return [];
 
         if (isDefinition(symbol.kind)) {
@@ -290,8 +307,9 @@ export class SemanticValidator {
                     data: { name: symbol.name, convention: 'PascalCase', symbolId: symbol.symbolId },
                 }];
             }
-        } else {
-            // Usages should be camelCase (first letter lowercase)
+        } else if (isUsage(symbol.kind)) {
+            // Usages should be camelCase (first letter lowercase); the convention
+            // is for SysML's definitions and usages only, not KerML's types.
             const ch = symbol.name[0];
             if (ch === ch.toUpperCase() && ch !== ch.toLowerCase()) {
                 return [{
@@ -328,9 +346,11 @@ export class SemanticValidator {
     /**
      * Rule: Unused definitions.
      * Definitions not referenced by any symbol typeNames and that do not
-     * themselves specialize/redefine another type.
+     * themselves specialize/redefine another type. A relationship declared on
+     * its own (KerML 8.2.4) references its general and specializes its
+     * specific, both as name resolution resolves them, by ID.
      */
-    private checkUnusedDefinitions(symbols: SysMLSymbol[], targetUri?: string): Diagnostic[] {
+    private checkUnusedDefinitions(symbols: SysMLSymbol[], indexes: SymbolIndexes, targetUri?: string): Diagnostic[] {
         const defs = symbols.filter(s =>
             s.kind === SysMLElementKind.PartDef || s.kind === SysMLElementKind.ActionDef,
         );
@@ -339,7 +359,7 @@ export class SemanticValidator {
             : defs;
         const referencedTypes = new Set(
             symbols
-                .filter(s => s.kind !== SysMLElementKind.Package)
+                .filter(s => s.kind !== KerMLElementKind.Package)
                 .flatMap(s => s.typeNames.flatMap(name => [name, splitQualifiedName(name).at(-1)!])),
         );
 
@@ -354,11 +374,22 @@ export class SemanticValidator {
             }
         }
 
+        const generalIds = new Set<string>();
+        const specificIds = new Set<string>();
+        for (const relationship of indexes.registry.standaloneRelationships()) {
+            const generalId = this.namespaceResolver.resolveTarget(relationship, indexes).targetId;
+            const specificId = this.namespaceResolver.resolveSpecific(relationship, indexes).targetId;
+            if (generalId !== undefined) generalIds.add(generalId);
+            if (specificId !== undefined) specificIds.add(specificId);
+        }
+        const elementIdOf = (def: SysMLSymbol) => indexes.registry.elementOf(def)?.symbolId ?? def.symbolId;
+
         const diagnostics: Diagnostic[] = [];
         for (const def of defsInScope) {
             const isReferenced = memberNamesOf(def).some(name => referencedTypes.has(name)) ||
-                (def.shortName !== undefined && referencedTypes.has(def.shortName));
-            const hasBaseType = (def.typeNames?.length ?? 0) > 0;
+                (def.shortName !== undefined && referencedTypes.has(def.shortName)) ||
+                generalIds.has(elementIdOf(def));
+            const hasBaseType = (def.typeNames?.length ?? 0) > 0 || specificIds.has(elementIdOf(def));
 
             if (!isReferenced && !hasBaseType) {
                 diagnostics.push({
@@ -416,7 +447,7 @@ export class SemanticValidator {
         }
 
         diagnostics.push(...instance.checkDuplicateDefinitions(symbolsInUri, indexes));
-        diagnostics.push(...instance.checkUnusedDefinitions(allSymbols));
+        diagnostics.push(...instance.checkUnusedDefinitions(allSymbols, indexes));
         diagnostics.push(...instance.checkRedefinitionMultiplicity(symbolsInUri, indexes, opts?.text));
         diagnostics.push(...instance.checkCircularSpecialization(symbolsInUri, indexes));
         diagnostics.push(...instance.checkUnsatisfiedRequirements(
@@ -443,13 +474,17 @@ export class SemanticValidator {
      */
     private checkCircularSpecialization(symbolsInUri: SysMLSymbol[], indexes: SymbolIndexes): Diagnostic[] {
         const diagnostics: Diagnostic[] = [];
-        const defsInFile = symbolsInUri.filter(s => isDefinition(s.kind) && s.typeNames.length > 0);
 
-        for (const def of defsInFile) {
-            const visited = new Set<string>();
-            // A specialization written with either of its names closes the cycle.
-            for (const name of memberNamesOf(def)) visited.add(name);
-            const cycle = this.followSpecializationChain(isAnonymous(def) ? '' : escapedName(nameText(def)), def.typeNames, visited, indexes);
+        for (const def of symbolsInUri) {
+            let cycle: string[] | undefined;
+            if (isKerMLSpecializingType(def.kind)) {
+                cycle = this.classifierCycle(def, indexes);
+            } else if (isDefinition(def.kind) && def.typeNames.length > 0) {
+                const visited = new Set<string>();
+                // A specialization written with either of its names closes the cycle.
+                for (const name of memberNamesOf(def)) visited.add(name);
+                cycle = this.followSpecializationChain(isAnonymous(def) ? '' : escapedName(nameText(def), SYSML_RESERVED_KEYWORDS), def.typeNames, visited, indexes);
+            }
             if (cycle) {
                 diagnostics.push({
                     severity: DiagnosticSeverity.Warning,
@@ -462,6 +497,36 @@ export class SemanticValidator {
             }
         }
         return diagnostics;
+    }
+
+    /**
+     * The names on a cycle of specializations from the KerML classifier or type `origin`
+     * back to it, through the generals its specializations resolve to (KerML
+     * 7.3.2.3), those declared on their own included (`allGeneralsOf`);
+     * undefined when no path returns to `origin` itself.
+     */
+    private classifierCycle(origin: SysMLSymbol, indexes: SymbolIndexes): string[] | undefined {
+        const path: SysMLSymbol[] = [origin];
+        const onPath = new Set<SysMLSymbol>(path);
+        // A general explored without reaching `origin` never reaches it.
+        const explored = new Set<SysMLSymbol>();
+        const walk = (current: SysMLSymbol): SysMLSymbol[] | undefined => {
+            for (const general of this.namespaceResolver.allGeneralsOf(current, indexes)) {
+                if (general === origin) return [...path];
+                if (onPath.has(general) || explored.has(general) || !(isClassifierKind(general.kind) || general.kind === KerMLElementKind.Type)) continue;
+                path.push(general);
+                onPath.add(general);
+                const cycle = walk(general);
+                if (cycle) return cycle;
+                path.pop();
+                onPath.delete(general);
+                explored.add(general);
+            }
+            return undefined;
+        };
+        // Names are written as `origin`'s document writes them: `part` is a name in KerML.
+        const reserved = (this.documentManager?.getLanguage(origin.uri) ?? languageOf(origin.uri)).reservedKeywords;
+        return walk(origin)?.map(symbol => isAnonymous(symbol) ? displayName(symbol) : escapedName(nameText(symbol), reserved));
     }
 
     /**
@@ -782,9 +847,9 @@ export class SemanticValidator {
             if (!isVerified) {
                 const message = isSatisfied
                     ? `Requirement '${displayName(req)}' is satisfied but has no verification case — ` +
-                      `consider adding: verify ${escapedName(nameText(req))} by <VerificationCase>;`
+                      `consider adding: verify ${escapedName(nameText(req), SYSML_RESERVED_KEYWORDS)} by <VerificationCase>;`
                     : `Requirement '${displayName(req)}' has no verification case — ` +
-                      `consider adding: verify ${escapedName(nameText(req))} by <VerificationCase>;`;
+                      `consider adding: verify ${escapedName(nameText(req), SYSML_RESERVED_KEYWORDS)} by <VerificationCase>;`;
                 diagnostics.push({
                     severity: DiagnosticSeverity.Warning,
                     range: req.selectionRange,
@@ -886,6 +951,20 @@ export class SemanticValidator {
         const lines = text?.split('\n');
 
         for (const s of symbolsInUri) {
+            // A KerML feature: the features its redefinitions redefine, as resolved (KerML 8.3.3.3.8).
+            if (isKerMLFeature(s.kind)) {
+                for (const base of this.multiplicityBasesOf(s, indexes, true)) {
+                    const diagnostic = this.redefinitionMultiplicityDiagnostic(s, base);
+                    if (diagnostic) diagnostics.push(diagnostic);
+                }
+                continue;
+            }
+            // A SysML usage redefined by a relationship declared on its own (KerML 8.2.4.3): as resolved.
+            const standaloneBases = this.multiplicityBasesOf(s, indexes, false);
+            for (const base of standaloneBases) {
+                const diagnostic = this.redefinitionMultiplicityDiagnostic(s, base);
+                if (diagnostic) diagnostics.push(diagnostic);
+            }
             if (!s.typeName || !s.multiplicityRange) continue;
 
             // In this parser path, lowercase typeName is a signal for `:>> baseFeature`
@@ -904,30 +983,76 @@ export class SemanticValidator {
 
             const candidates = indexes.byName.get(s.typeName) ?? [];
             const base = candidates.find(c => !!c.multiplicityRange);
-            if (!base?.multiplicityRange) continue;
-
-            const baseLower = base.multiplicityRange.lower;
-            const baseUpper = base.multiplicityRange.upper;
-            const curLower = s.multiplicityRange.lower;
-            const curUpper = s.multiplicityRange.upper;
-
-            const lowerOk = curLower >= baseLower;
-            const upperOk = (baseUpper === '*') || (curUpper !== '*' && curUpper <= baseUpper);
-            if (lowerOk && upperOk) continue;
-
-            diagnostics.push({
-                severity: DiagnosticSeverity.Error,
-                range: s.selectionRange,
-                message:
-                    `Redefinition multiplicity [${s.multiplicity ?? '?'}] is incompatible with base ` +
-                    `'${displayName(base)}' multiplicity [${base.multiplicity ?? '?'}]`,
-                source: 'sysml',
-                code: 'invalid-redefinition-multiplicity',
-                data: { symbolId: s.symbolId },
-            });
+            if (!base || standaloneBases.some(b => b.symbolId === base.symbolId)) continue;
+            const diagnostic = this.redefinitionMultiplicityDiagnostic(s, base);
+            if (diagnostic) diagnostics.push(diagnostic);
         }
 
         return diagnostics;
+    }
+
+    /**
+     * The features whose multiplicity `feature`'s must conform to: those its redefinitions redefine,
+     * and for one without a multiplicity, those it redefines in turn, the first with one on each path
+     * (KerML 8.3.3.1: a redefined feature's own multiplicity is that of the feature it redefines).
+     * Redefinitions are followed by the IDs name resolution gives them, never by name; `owned` says
+     * whether `feature`'s own redefinitions count, besides those declared on their own.
+     */
+    private multiplicityBasesOf(feature: SysMLSymbol, indexes: SymbolIndexes, owned: boolean): SysMLSymbol[] {
+        const bases = new Map<string, SysMLSymbol>();
+        const visited = new Set<string>([feature.symbolId]);
+        const walk = (current: SysMLSymbol, ownedToo: boolean): void => {
+            for (const redefined of this.redefinedFeaturesOf(current, indexes, ownedToo)) {
+                if (visited.has(redefined.symbolId)) continue;
+                visited.add(redefined.symbolId);
+                if (redefined.multiplicityRange) bases.set(redefined.symbolId, redefined);
+                else walk(redefined, true);
+            }
+        };
+        walk(feature, owned);
+        return [...bases.values()];
+    }
+
+    /**
+     * The features `feature` redefines, as name resolution resolves them (KerML 8.2.3.5.1): by its own
+     * redefinitions when `owned`, and by the redefinitions declared on their own with it as their
+     * specific (KerML 8.2.4.3).
+     */
+    private redefinedFeaturesOf(feature: SysMLSymbol, indexes: SymbolIndexes, owned: boolean): SysMLSymbol[] {
+        const relationships = [
+            ...(owned ? (feature.ownedSpecializations ?? []).filter(specialization => specialization.kind === 'redefinition')
+                .map(specialization => indexes.registry.relationshipOf(specialization)) : []),
+            ...this.namespaceResolver.standaloneOf(feature, indexes).filter(relationship => relationship.kind === 'redefinition'),
+        ];
+        return relationships.flatMap(relationship => {
+            const targetId = relationship && this.namespaceResolver.resolveTarget(relationship, indexes).targetId;
+            const base = targetId === undefined ? undefined : indexes.byId.get(targetId);
+            return base ? [base] : [];
+        });
+    }
+
+    /** An error when `redefining`'s multiplicity isn't within the multiplicity of the feature `base` it redefines. */
+    private redefinitionMultiplicityDiagnostic(redefining: SysMLSymbol, base: SysMLSymbol): Diagnostic | undefined {
+        if (!redefining.multiplicityRange || !base.multiplicityRange) return undefined;
+        const baseLower = base.multiplicityRange.lower;
+        const baseUpper = base.multiplicityRange.upper;
+        const curLower = redefining.multiplicityRange.lower;
+        const curUpper = redefining.multiplicityRange.upper;
+
+        const lowerOk = curLower >= baseLower;
+        const upperOk = (baseUpper === '*') || (curUpper !== '*' && curUpper <= baseUpper);
+        if (lowerOk && upperOk) return undefined;
+
+        return {
+            severity: DiagnosticSeverity.Error,
+            range: redefining.selectionRange,
+            message:
+                `Redefinition multiplicity [${redefining.multiplicity ?? '?'}] is incompatible with base ` +
+                `'${displayName(base)}' multiplicity [${base.multiplicity ?? '?'}]`,
+            source: 'sysml',
+            code: 'invalid-redefinition-multiplicity',
+            data: { symbolId: redefining.symbolId },
+        };
     }
 
     /**
@@ -989,8 +1114,8 @@ export class SemanticValidator {
             // like `port def DiffPort;` have no children — they're compatible with anything)
             const lDefSyms = indexes.byName.get(lType) ?? [];
             const rDefSyms = indexes.byName.get(rType) ?? [];
-            const lDef = lDefSyms.find(s => s.kind.includes('def'));
-            const rDef = rDefSyms.find(s => s.kind.includes('def'));
+            const lDef = lDefSyms.find(s => isDefinition(s.kind));
+            const rDef = rDefSyms.find(s => isDefinition(s.kind));
             // Check if the definition has child symbols (features) by looking at byParent index
             const lChildren = lDef ? this.namespaceResolver.ownedMembersOf(lDef, indexes) : [];
             const rChildren = rDef ? this.namespaceResolver.ownedMembersOf(rDef, indexes) : [];
@@ -1098,7 +1223,7 @@ export class SemanticValidator {
             // Find the definition for this type
             const defs = indexes.byName.get(current) ?? [];
             for (const def of defs) {
-                if (!def.kind.includes('def')) continue;
+                if (!isDefinition(def.kind)) continue;
                 for (const parent of def.typeNames) {
                     if (!hierarchy.has(parent)) queue.push(parent);
                 }
@@ -1515,11 +1640,11 @@ export class SemanticValidator {
 
         for (const symbol of symbols) {
             // An anonymous definition declares no name, so it can't duplicate one.
-            if (!isDefinition(symbol.kind) || isAnonymous(symbol)) continue;
+            if (!isClassifierKind(symbol.kind) || isAnonymous(symbol)) continue;
             const scope = this.namespaceResolver.ownerIdOf(symbol, indexes);
             let definitions = definitionsByScope.get(scope);
             if (!definitions) {
-                definitions = this.namespaceResolver.siblingsOf(symbol, indexes).filter(s => isDefinition(s.kind));
+                definitions = this.namespaceResolver.siblingsOf(symbol, indexes).filter(s => isClassifierKind(s.kind));
                 definitionsByScope.set(scope, definitions);
             }
             // By each name it is known by: `<A> X` and `<A> Y` both define `A` (KerML 8.3.2.4.3).
@@ -1529,7 +1654,7 @@ export class SemanticValidator {
                 diagnostics.push({
                     severity: DiagnosticSeverity.Warning,
                     range: clashRange(symbol, name),
-                    message: `Duplicate definition: ${clashLabel(symbol, name)} is defined ${count} times in the same scope`,
+                    message: `Duplicate ${isDefinition(symbol.kind) ? 'definition' : 'classifier'}: ${clashLabel(symbol, name)} is defined ${count} times in the same scope`,
                     source: 'sysml',
                     code: 'duplicate-definition',
                     data: { symbolId: symbol.symbolId },

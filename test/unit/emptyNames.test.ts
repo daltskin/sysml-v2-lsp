@@ -28,7 +28,8 @@ describe('empty quoted names', () => {
     it.each(cases)('reports each `\'\'` in `$text` from the parse worker too', async ({ text, positions }) => {
         const { parseDocument } = await import('../../server/src/parser/parseDocument.js');
         const { validateKeywordsFromTokens } = await import('../../server/src/parser/parseWorker.js');
-        expect(positionsOf(validateKeywordsFromTokens(parseDocument(text).tokenStream))).toEqual(positions);
+        const parsed = parseDocument(text);
+        expect(positionsOf(validateKeywordsFromTokens(parsed.language.grammar, parsed.tokenStream))).toEqual(positions);
     });
 
     it('does not report a quoted name with at least one character', async () => {
@@ -56,7 +57,7 @@ describe('empty quoted names', () => {
         const { SymbolTable } = await import('../../server/src/symbols/symbolTable.js');
         const st = new SymbolTable();
         st.build('test://t.sysml', parseDocument("package D { part def ''; part x : ''; }"));
-        expect(st.getSymbol('D::x')?.kind).toBe('part');
+        expect(st.getSymbol('D::x')?.kind.keyword).toBe('part');
         expect(st.findByName('')).toEqual([]);
     });
 });

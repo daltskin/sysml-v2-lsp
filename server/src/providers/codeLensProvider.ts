@@ -4,7 +4,7 @@ import {
     Command,
 } from 'vscode-languageserver/node';
 import { DocumentManager } from '../documentManager.js';
-import { isDefinition, SysMLSymbol } from '../symbols/sysmlElements.js';
+import { isDefinition, SysMLSymbol, KerMLElementKind } from '../symbols/sysmlElements.js';
 
 /**
  * Provides CodeLens annotations above SysML definitions.
@@ -26,7 +26,7 @@ export class CodeLensProvider {
 
         for (const sym of symbols) {
             // Only show lenses for definitions and packages
-            if (!isDefinition(sym.kind) && sym.kind !== 'package') continue;
+            if (!isDefinition(sym.kind) && sym.kind !== KerMLElementKind.Package) continue;
 
             const refCount = this.countReferences(sym);
 

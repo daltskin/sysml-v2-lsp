@@ -16,7 +16,7 @@
 import { canonicalUri, isSameDocumentUri } from '../utils/documentUri.js';
 import { joinQualifiedName, scanFeaturePaths, splitQualifiedName } from '../utils/identUtils.js';
 import { ElementRegistry, RegistryElement, RegistryRelationship } from './elementRegistry.js';
-import { FilterExpr, ImportTarget, ReferenceChain, SysMLElementKind, SysMLSymbol, isAnonymous, isDefinition, isUsage, memberNamesOf } from './sysmlElements.js';
+import { FilterExpr, ImportTarget, ReferenceChain, KerMLElementKind, SysMLSymbol, isAnonymous, isDefinition, isType, memberNamesOf, SysMLElementKind, getKind, kindLanguage } from './sysmlElements.js';
 
 /**
  * The symbols of the workspace, indexed for the requests that search them by
@@ -118,9 +118,9 @@ export function findConflicts(indexes: SymbolIndexes): Map<SysMLSymbol, Conflict
         }
     };
     const inspect = (members: readonly RegistryElement[]) => {
-        const byNameAndKind = new Map<string, Map<SysMLElementKind, Set<RegistryElement>>>();
+        const byNameAndKind = new Map<string, Map<SysMLElementKind | KerMLElementKind, Set<RegistryElement>>>();
         for (const member of members) {
-            if (member.kind === SysMLElementKind.Package) continue;
+            if (member.kind === KerMLElementKind.Package) continue;
             for (const name of new Set([member.name, member.shortName])) {
                 if (name === undefined) continue;
                 let byKind = byNameAndKind.get(name);
@@ -206,7 +206,7 @@ export function describeConflictingDeclarations(others: SysMLSymbol[], fromUri: 
     if (others.length === 0) return '';
     const [first, ...rest] = others;
     const location = describeDocumentLocation(first.uri, fromUri);
-    const described = `${first.kind} in ${location === 'this document' ? location : `document ${location}`} (line ${first.selectionRange.start.line + 1})`;
+    const described = `${getKind(first.kind)} in ${location === 'this document' ? location : `document ${location}`} (line ${first.selectionRange.start.line + 1})`;
     if (rest.length === 0) return described;
     return `${described} and ${rest.length} other ${rest.length === 1 ? 'occurrence' : 'occurrences'}`;
 }
@@ -356,6 +356,13 @@ interface ResolverCache {
     sources: Map<CacheKey, Set<CacheKey>>;
     /** For a result in progress, the provisional results computed from it. */
     dependents: Map<CacheKey, Set<CacheKey>>;
+    /** The relationships declared on their own, by the ID of the specific they resolve to (`indexStandalone`). */
+    standaloneBySpecific: Map<string, RegistryRelationship[]>;
+    /**
+     * Once `indexStandalone` is done: the specific of each relationship declared on its own, by the
+     * relationship's ID, as the index holds it, so a specific is reported as it takes effect.
+     */
+    specifics?: Map<string, TargetResolution>;
 }
 
 /**
@@ -426,6 +433,13 @@ export class NamespaceResolver {
         return { ambiguous: false };
     }
 
+    /** The symbol standing for the element `relationship` targets (`resolveTarget`); none when it has none. */
+    private targetSymbolOf(relationship: RegistryRelationship, indexes: SymbolIndexes): SysMLSymbol | undefined {
+        const { targetId } = this.resolveTarget(relationship, indexes);
+        const target = targetId === undefined ? undefined : indexes.registry.getElement(targetId);
+        return target && this.symbolOf(target, indexes);
+    }
+
     /**
      * The element a relationship of the registry targets (SysML 7.2.3
      * `target`), cached per `indexes`; none when its target is unresolved or
@@ -454,6 +468,43 @@ export class NamespaceResolver {
         }
     }
 
+    /**
+     * The element the specific of a relationship declared on its own
+     * (`RegistryRelationship.specific`) resolves to, from the namespace the
+     * relationship is declared in, cached per `indexes`; none for any other
+     * relationship, or an unresolved or ambiguous specific. None for a feature
+     * chain as specific: it denotes a chained feature of its own (KerML
+     * 7.3.4.6), not its last feature, which gains no general from it. The
+     * specific is a type, as the general is (KerML 8.3.3.1.8), so it is
+     * resolved as a general is: a name reaching more than one type, also
+     * through different generals of its qualifier, is ambiguous.
+     */
+    resolveSpecific(relationship: RegistryRelationship, indexes: SymbolIndexes): TargetResolution {
+        if (!relationship.specific || relationship.specific.chain.length !== 1) return { ambiguous: false };
+        const cache = this.cacheOf(indexes);
+        const indexed = cache.specifics?.get(relationship.symbolId);
+        if (indexed) return indexed;
+        const key = `specific ${relationship.symbolId}`;
+        const cached = cache.targets.get(key);
+        if (cached) return cached;
+        cache.targets.set(key, { ambiguous: false });
+        this.begin(cache, key);
+        try {
+            const owner = indexes.registry.getElement(relationship.ownerId);
+            const declaring = owner && indexes.registry.symbolsOf(owner)
+                .find(s => relationship.declarations.some(d => isSameDocumentUri(d.uri, s.uri)));
+            const [first] = relationship.specific.chain;
+            const start = first.global ? GLOBAL_NAMESPACE : declaring && this.owningScope(declaring, indexes);
+            const segments = declaring ? this.resolveSegments(start, first.names, indexes, this.namedAfter(declaring), 'general') : [];
+            const specific = segments[segments.length - 1] ?? { ambiguous: false };
+            const resolution = { targetId: specific.symbol && this.scopeOf(specific.symbol, indexes)?.symbolId, ambiguous: specific.ambiguous };
+            cache.targets.set(key, resolution);
+            return resolution;
+        } finally {
+            this.end(cache, key);
+        }
+    }
+
     /** The target of `relationship`, which `owner` declares in `declaring`, by the rule of its kind. */
     private targetOf(relationship: RegistryRelationship, owner: RegistryElement, declaring: SysMLSymbol, indexes: SymbolIndexes): NameResolution {
         if (relationship.kind === 'import') {
@@ -470,11 +521,12 @@ export class NamespaceResolver {
             const segments = this.resolveSegments(start, first.names, indexes, this.namedAfter(declaring), 'general');
             return segments[segments.length - 1];
         }
-        if (relationship.kind === 'redefinition' && single && !first.global) {
-            // KerML 8.2.3.5.1: a feature of a definition or usage redefines one of its owner's generals' features.
+        // A redefinition declared on its own names its redefined feature from its namespace, as its specific.
+        if (relationship.kind === 'redefinition' && single && !first.global && !relationship.specific) {
+            // KerML 8.2.3.5.1: a feature of a type redefines one of its owner's generals' features.
             const owningType = owner.ownerId === undefined ? undefined : indexes.registry.getElement(owner.ownerId);
             const owningSymbol = owningType && this.symbolOf(owningType, indexes);
-            if (owningSymbol && (isDefinition(owningSymbol.kind) || isUsage(owningSymbol.kind))) {
+            if (owningSymbol && isType(owningSymbol.kind)) {
                 return this.resolveRedefinedFeature(owningSymbol, joinQualifiedName(first.names), indexes);
             }
         }
@@ -578,7 +630,7 @@ export class NamespaceResolver {
      */
     private symbolOf(element: RegistryElement, indexes: SymbolIndexes): SysMLSymbol | undefined {
         const declarations = indexes.registry.symbolsOf(element);
-        if (element.kind === SysMLElementKind.Package) {
+        if (element.kind === KerMLElementKind.Package) {
             const merged = indexes.byId.get(element.symbolId);
             if (merged) return merged;
         }
@@ -589,10 +641,76 @@ export class NamespaceResolver {
     private cacheOf(indexes: SymbolIndexes): ResolverCache {
         let cache = this.cacheByIndexes.get(indexes);
         if (!cache) {
-            cache = { tables: new Map(), targets: new Map(), inProgress: [], sources: new Map(), dependents: new Map() };
+            cache = { tables: new Map(), targets: new Map(), inProgress: [], sources: new Map(), dependents: new Map(), standaloneBySpecific: new Map() };
             this.cacheByIndexes.set(indexes, cache);
+            this.indexStandalone(cache, indexes);
         }
         return cache;
+    }
+
+    /**
+     * Index the relationships declared on their own by the element their
+     * specific resolves to, so `allGeneralsOf` finds a type's generals among
+     * them (KerML 8.3.3.1.8: a Specialization's `specific`), and a type's
+     * inherited members leave out the features a redefinition declared on its
+     * own redefines (`addInheritedMembers`). A specific may resolve
+     * differently once others are indexed (a qualified specific naming a
+     * feature its qualifier inherits unless such a redefinition removes it), so the
+     * specifics are resolved again with the index of the pass before, until a
+     * pass changes nothing. After
+     * each pass everything computed meanwhile is dropped. A specific whose
+     * resolution changes the index it is resolved with can alternate between
+     * passes: when a state of the index comes back, each specific that differs
+     * among the states since is ambiguous, and the others keep their element.
+     */
+    private indexStandalone(cache: ResolverCache, indexes: SymbolIndexes): void {
+        const relationships = indexes.registry.standaloneRelationships();
+        if (relationships.length === 0) return;
+        const stateKey = (resolutions: TargetResolution[]) => resolutions.map(r => r.targetId ?? '').join('\n');
+        const states: TargetResolution[][] = [];
+        const stateIndex = new Map<string, number>();
+        let settled: TargetResolution[] | undefined;
+        // Bounded, as a last resort: the states then compared are all those of the passes made.
+        for (let pass = 0; pass <= relationships.length && !settled; pass++) {
+            const resolutions = relationships.map(relationship => this.resolveSpecific(relationship, indexes));
+            const key = stateKey(resolutions);
+            const seen = stateIndex.get(key);
+            if (seen !== undefined) settled = agreed(states.slice(seen));
+            else {
+                stateIndex.set(key, states.length);
+                states.push(resolutions);
+                this.installStandalone(cache, relationships, resolutions);
+            }
+        }
+        settled ??= agreed(states);
+        this.installStandalone(cache, relationships, settled);
+        cache.specifics = new Map(relationships.map((relationship, i) => [relationship.symbolId, settled![i]]));
+    }
+
+    /** Make `resolutions`, the specifics of `relationships` in order, the index, dropping everything computed with the previous one. */
+    private installStandalone(cache: ResolverCache, relationships: RegistryRelationship[], resolutions: TargetResolution[]): void {
+        const bySpecific = new Map<string, RegistryRelationship[]>();
+        relationships.forEach((relationship, i) => {
+            const specificId = resolutions[i].targetId;
+            if (specificId === undefined) return;
+            let list = bySpecific.get(specificId);
+            if (!list) bySpecific.set(specificId, list = []);
+            list.push(relationship);
+        });
+        cache.tables.clear();
+        cache.targets.clear();
+        cache.sources.clear();
+        cache.dependents.clear();
+        cache.standaloneBySpecific = bySpecific;
+    }
+
+    /**
+     * The relationships declared on their own whose specific is `type`
+     * (KerML 8.2.4.1.2, 8.2.4.2.2, 8.2.4.3), by its element's ID.
+     */
+    standaloneOf(type: SysMLSymbol, indexes: SymbolIndexes): RegistryRelationship[] {
+        const element = this.scopeOf(type, indexes);
+        return element ? this.cacheOf(indexes).standaloneBySpecific.get(element.symbolId) ?? [] : [];
     }
 
     /** Start computing `key`. */
@@ -755,7 +873,7 @@ export class NamespaceResolver {
     ): NameResolution[] {
         const { steps, ambiguous, reached } = this.resolvePath(start, names, indexes, excluding, mode !== 'reference');
         if (ambiguous) return names.map(() => ({ ambiguous: true }));
-        const results = mode === 'general' ? steps.filter(step => step.symbol.kind !== SysMLElementKind.Package) : steps;
+        const results = mode === 'general' ? steps.filter(step => step.symbol.kind !== KerMLElementKind.Package) : steps;
         if (results.length > 1) return names.map(() => ({ ambiguous: true }));
         const segments: NameResolution[] = names.map((_, index) =>
             // Unresolved: each qualifier still the one element the name resolved to up to it, if one.
@@ -796,9 +914,9 @@ export class NamespaceResolver {
         const seen = new Map<string, SysMLSymbol>();
         for (const { symbol } of candidates) {
             const element = this.scopeOf(symbol, indexes);
-            if (!element || element.kind === SysMLElementKind.Package) continue;
+            if (!element || element.kind === KerMLElementKind.Package) continue;
             // Top-level elements, of every document, are owned by the one root namespace.
-            const key = `${element.ownerId ?? ''}\0${element.kind}`;
+            const key = `${element.ownerId ?? ''}\0${kindLanguage(element.kind)}\0${getKind(element.kind)}`;
             const other = seen.get(key);
             if (other && other !== symbol) return true;
             seen.set(key, symbol);
@@ -807,12 +925,12 @@ export class NamespaceResolver {
     }
 
     /**
-     * SysML 7.5.3's protected visibility: a protected member of a definition or
-     * usage `owner` is visible from a namespace among `ancestors` that
+     * SysML 7.5.3's protected visibility: a protected member of a type `owner`
+     * (KerML 8.3.3.1) is visible from a namespace among `ancestors` that
      * specializes it.
      */
     private isProtectedVisibleFrom(ancestors: readonly NamespaceScope[], owner: SysMLSymbol, indexes: SymbolIndexes): boolean {
-        if (!(isDefinition(owner.kind) || isUsage(owner.kind))) return false;
+        if (!isType(owner.kind)) return false;
         for (const ancestor of ancestors) {
             const candidate = isElementScope(ancestor) ? this.symbolOf(ancestor, indexes) : undefined;
             if (candidate && this.isSpecializationOf(candidate, owner, indexes)) return true;
@@ -919,7 +1037,7 @@ export class NamespaceResolver {
         for (const id of scope.ownedElementIds) addOwned(indexes.registry.getElement(id)!);
 
         const owner = this.symbolOf(scope, indexes);
-        if (owner && (isDefinition(owner.kind) || isUsage(owner.kind))) this.addInheritedMembers(owner, scope, indexes, addMember);
+        if (owner && isType(owner.kind)) this.addInheritedMembers(owner, scope, indexes, addMember);
         // An owned or inherited membership hides an imported one of the same name (KerML 7.2.5.4,
         // 7.3.2.1). Imports of every declaration, each resolved from the document declaring it;
         // SysML 7.5.4: a package's `filter` applies to every import of that package.
@@ -938,7 +1056,13 @@ export class NamespaceResolver {
      * Fold the memberships `type` inherits into `addMember` (KerML 7.3.2.1,
      * 8.3.3.1.10 `Type::inheritedMemberships`): the public and protected
      * memberships of the types it specializes, without the features redefined
-     * there, by another inherited feature or by a feature `type` owns.
+     * there, by another inherited feature or by a feature `type` owns. A
+     * feature `type` owns redefines a feature by its own redefinitions and by
+     * those declared on their own (`removeRedefinedFeatures` reads
+     * `ownedFeature.redefinition`, the opposite end of
+     * `Redefinition::redefiningFeature`: every redefinition of the feature, 8.3.3.3.8);
+     * an inherited feature's redefined features are its own redefinitions'
+     * only (`allRedefinedFeatures` reads `ownedRedefinition`).
      */
     private addInheritedMembers(type: SysMLSymbol, scope: RegistryElement, indexes: SymbolIndexes, addMember: (name: string, entry: ResolvedMember) => void): void {
         const inheritable: [string, ResolvedMember][] = [];
@@ -955,7 +1079,11 @@ export class NamespaceResolver {
             .map(id => this.symbolOf(indexes.registry.getElement(id)!, indexes))
             .filter((owned): owned is SysMLSymbol => owned !== undefined);
         const redefinedByOwned = new Set(ownedSymbols
-            .flatMap(owned => (owned.redefinedFeatureTargets ?? []).map(target => this.resolveRedefinedFeature(type, target, indexes).symbol))
+            .flatMap(owned => [
+                ...(owned.redefinedFeatureTargets ?? []).map(target => this.resolveRedefinedFeature(type, target, indexes).symbol),
+                ...this.standaloneOf(owned, indexes).filter(relationship => relationship.kind === 'redefinition')
+                    .map(relationship => this.targetSymbolOf(relationship, indexes)),
+            ])
             .filter((feature): feature is SysMLSymbol => feature !== undefined));
         const inheritedFeatures = new Set(inheritable.map(([, entry]) => entry.symbol));
         const redefinedByInherited = new Set([...inheritedFeatures]
@@ -968,22 +1096,42 @@ export class NamespaceResolver {
     }
 
     /**
-     * The types `type` specializes, each once (SysML 7.6.1): the targets
-     * of the specializations its own declarations parse to (typing,
-     * subclassification, subsetting, redefinition, `resolveTarget`), and the
-     * feature a shorthand's reference subsetting (`perform a`) refers to
-     * (SysML 7.17.6, 7.9.5). `type` itself when it specializes itself, as
-     * KerML 8.2.3.5.1 allows circular specialization.
+     * The types `type` specializes through its own specializations, each once
+     * (SysML 7.6.1; KerML 8.3.3.1.10 `supertypes`, from `ownedSpecialization`):
+     * the targets of the specializations its own declarations parse to
+     * (typing, subclassification, subsetting, redefinition, `resolveTarget`),
+     * and the feature a shorthand's reference subsetting (`perform a`) refers
+     * to (SysML 7.17.6, 7.9.5). `type` itself when it specializes itself, as
+     * KerML 8.2.3.5.1 allows circular specialization. These are the types
+     * `type` inherits from (KerML 7.3.2.3) and resolves its own redefinitions
+     * through (8.2.3.5.1). A relationship declared on its own is owned by its
+     * namespace, not by its specific, so it is left out; `allGeneralsOf`
+     * includes it.
      */
     generalsOf(type: SysMLSymbol, indexes: SymbolIndexes): SysMLSymbol[] {
+        return this.generalsThrough(type, indexes, false);
+    }
+
+    /**
+     * The types `type` specializes, each once: those of `generalsOf`, and the
+     * generals of the relationships declared on their own whose specific is
+     * `type` (KerML 8.2.4.1.2, 8.2.4.2.2, 8.2.4.3), which relate the two types
+     * without making `type` inherit (KerML 8.3.3.1.8 `Specialization`).
+     */
+    allGeneralsOf(type: SysMLSymbol, indexes: SymbolIndexes): SysMLSymbol[] {
+        return this.generalsThrough(type, indexes, true);
+    }
+
+    /** The generals of `type` through its own specializations, and with `standalone` also through those declared on their own. */
+    private generalsThrough(type: SysMLSymbol, indexes: SymbolIndexes, standalone: boolean): SysMLSymbol[] {
         const element = this.scopeOf(type, indexes);
         const generals: (SysMLSymbol | undefined)[] = [];
-        for (const id of element?.ownedRelationshipIds ?? []) {
-            const relationship = indexes.registry.getRelationship(id);
+        const declaredOnTheirOwn = standalone && element ? this.cacheOf(indexes).standaloneBySpecific.get(element.symbolId) ?? [] : [];
+        const owned = (element?.ownedRelationshipIds ?? []).map(id => indexes.registry.getRelationship(id))
+            .filter(relationship => relationship?.specific === undefined);
+        for (const relationship of [...owned, ...declaredOnTheirOwn]) {
             if (!relationship || relationship.kind === 'import') continue;
-            const { targetId } = this.resolveTarget(relationship, indexes);
-            const target = targetId === undefined ? undefined : indexes.registry.getElement(targetId);
-            generals.push(target && this.symbolOf(target, indexes));
+            generals.push(this.targetSymbolOf(relationship, indexes));
         }
         if (type.namingReference !== undefined && !type.namedByRedefinition) generals.push(this.resolveNamingFeature(type, indexes));
         return [...new Set(generals.filter((general): general is SysMLSymbol => general !== undefined))];
@@ -1028,7 +1176,11 @@ export class NamespaceResolver {
         return { ambiguous: false };
     }
 
-    /** `feature` and every feature it redefines, directly or indirectly (KerML 8.3.3.1.10 `allRedefinedFeaturesOf`). */
+    /**
+     * `feature` and every feature it redefines, directly or indirectly, through
+     * its own redefinitions only (KerML 8.3.3.1.10 `allRedefinedFeaturesOf`,
+     * from `Feature::allRedefinedFeatures`, which reads `ownedRedefinition`).
+     */
     private allRedefinedFeaturesOf(feature: SysMLSymbol, indexes: SymbolIndexes): Set<SysMLSymbol> {
         const all = new Set<SysMLSymbol>([feature]);
         for (const current of all) {
@@ -1132,3 +1284,15 @@ function unlessHidden(members: MemberTable, addMember: (name: string, entry: Res
 function isElementScope(scope: NamespaceScope): scope is RegistryElement {
     return 'symbolId' in scope;
 }
+
+/**
+ * The specifics all of `states` agree on, by relationship: a specific that
+ * differs between them is ambiguous, as its resolution depends on itself.
+ */
+function agreed(states: TargetResolution[][]): TargetResolution[] {
+    const [first] = states;
+    return first.map((resolution, i) => states.every(state => state[i].targetId === resolution.targetId && state[i].ambiguous === resolution.ambiguous)
+        ? resolution
+        : { ambiguous: true });
+}
+

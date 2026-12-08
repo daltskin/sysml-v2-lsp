@@ -240,7 +240,7 @@ package Test {
             expect(new Set(ids).size).toBe(3);
             // The target as written, and the element it resolves to by its ID.
             const engineDef = pkg.children.find(e => e.name === 'Engine')!;
-            const typing = { type: 'typing', source: 'engine', sourceId: engine.symbolId, target: 'Engine', targetId: engineDef.symbolId };
+            const typing = { type: 'typing', language: 'kerml', source: 'engine', sourceId: engine.symbolId, target: 'Engine', targetId: engineDef.symbolId };
             expect(engine.relationships).toEqual([typing]);
             expect(model.relationships).toContainEqual(typing);
         });
@@ -287,8 +287,8 @@ package Demo {
 
             const [named, anonymous] = model.elements!.find(e => e.name === 'Demo')!.children.filter(e => e.type === 'allocation');
             expect(model.relationships!.filter(r => r.type === 'allocation')).toEqual([
-                { type: 'allocation', source: 'l', target: 'p', name: 'a1', symbolId: named.symbolId },
-                { type: 'allocation', source: 'p', target: 'l', name: '', symbolId: anonymous.symbolId },
+                { type: 'allocation', language: 'sysml', source: 'l', target: 'p', name: 'a1', symbolId: named.symbolId },
+                { type: 'allocation', language: 'sysml', source: 'p', target: 'l', name: '', symbolId: anonymous.symbolId },
             ]);
         });
 
@@ -307,8 +307,8 @@ package Demo {
 
             const sys = model.elements!.find(e => e.name === 'Demo')!.children.find(e => e.name === 'sys')!;
             const rels = model.relationships!.filter(r => r.type === 'satisfy' || r.type === 'verify');
-            expect(rels).toContainEqual({ type: 'satisfy', source: 'sys', sourceId: sys.symbolId, target: 'r' });
-            expect(rels).toContainEqual({ type: 'verify', source: 'sys', sourceId: sys.symbolId, target: 'r' });
+            expect(rels).toContainEqual({ type: 'satisfy', language: 'sysml', source: 'sys', sourceId: sys.symbolId, target: 'r' });
+            expect(rels).toContainEqual({ type: 'verify', language: 'sysml', source: 'sys', sourceId: sys.symbolId, target: 'r' });
             // `by sys` gives the source as written: a name, without a symbol ID.
             expect(rels.filter(r => r.type === 'verify' && r.source === 'sys' && r.sourceId === undefined)).toHaveLength(1);
         });
@@ -844,6 +844,7 @@ package Demo {
             const transition = model.elements![0].children[0].children.find(e => e.name === 'aToB')!;
             expect(model.relationships).toContainEqual({
                 type: 'transition',
+                language: 'sysml',
                 source: 'a',
                 target: 'b',
                 name: 'Tick',
@@ -2651,7 +2652,7 @@ package Demo {
                 const model = await getModelForText(text, ['elements', 'relationships']);
                 expect(specializationsOf(model, ['Demo', 'Sub'])).toEqual([['specializes', 'Base', ':>']]);
                 expect(model.relationships!.filter(r => r.source === 'Sub')).toEqual([
-                    { type: 'specializes', source: 'Sub', sourceId: find(model, ['Demo', 'Sub']).symbolId, target: 'Base', targetId: find(model, ['Demo', 'Base']).symbolId, notation: ':>' },
+                    { type: 'specializes', language: 'kerml', source: 'Sub', sourceId: find(model, ['Demo', 'Sub']).symbolId, target: 'Base', targetId: find(model, ['Demo', 'Base']).symbolId, notation: ':>' },
                 ]);
             });
 
@@ -3483,6 +3484,7 @@ package Test {
                     'target.input',
                     {
                         type: 'flow',
+                        language: 'sysml',
                         source: 'source.output',
                         target: 'target.input',
                         name: 'Payload',
@@ -3496,6 +3498,7 @@ package Test {
                     'target.other',
                     {
                         type: 'flow',
+                        language: 'sysml',
                         source: 'source.other',
                         target: 'target.other',
                         name: 'OtherPayload',
@@ -3506,6 +3509,7 @@ package Test {
             expect(model.relationships!.filter(rel => rel.type === 'flow')).toEqual([
                 {
                     type: 'flow',
+                    language: 'sysml',
                     source: 'source.output',
                     target: 'target.input',
                     name: 'Payload',
@@ -3513,6 +3517,7 @@ package Test {
                 },
                 {
                     type: 'flow',
+                    language: 'sysml',
                     source: 'source.other',
                     target: 'target.other',
                     name: 'OtherPayload',
@@ -3605,12 +3610,14 @@ package Test {
             });
             expect(flow!.relationships).toContainEqual({
                 type: 'typing',
+                language: 'kerml',
                 source: 'f',
                 sourceId: flow!.symbolId,
                 target: 'F',
             });
             expect(flow!.relationships).toContainEqual({
                 type: 'flow',
+                language: 'sysml',
                 source: 'source.output',
                 target: 'target.input',
                 name: 'I',
@@ -3621,12 +3628,14 @@ package Test {
             expect(succession).toBeDefined();
             expect(succession!.relationships).toContainEqual({
                 type: 'succession',
+                language: 'sysml',
                 source: 'producer.output',
                 target: 'consumer.input',
                 symbolId: succession!.symbolId,
             });
             expect(model.relationships).toContainEqual({
                 type: 'succession',
+                language: 'sysml',
                 source: 'producer.output',
                 target: 'consumer.input',
                 symbolId: succession!.symbolId,

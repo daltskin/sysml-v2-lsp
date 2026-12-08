@@ -161,7 +161,7 @@ describe('symbolId', () => {
         const machine = (transitions: string) => `package Demo { state def S { state s1; state s2; ${transitions} } }`;
         const idsOfTransitions = async (source: string) => new Map(
             (await build([{ uri: 'file:///w/a.sysml', text: source }])).getAllSymbols()
-                .filter((s) => s.kind === 'transition').map((s) => [s.declaration, s.symbolId]),
+                .filter((s) => s.kind.keyword === 'transition').map((s) => [s.declaration, s.symbolId]),
         );
         const before = await idsOfTransitions(machine('transition first s1 then s2; transition first s2 then s1;'));
         const swapped = await idsOfTransitions(machine('transition first s2 then s1; transition first s1 then s2;'));
@@ -175,7 +175,7 @@ describe('symbolId', () => {
         const source = 'package Demo { connection def Cn; connection : Cn; connection : Cn; }';
         // Such elements are only kept per document, for navigation (not in `getAllSymbols`).
         const ids = async (text: string) => (await build([{ uri: 'file:///w/a.sysml', text }])).getSymbolsForUri('file:///w/a.sysml')
-            .filter((s) => s.kind === 'connection').map((s) => s.symbolId);
+            .filter((s) => s.kind.keyword === 'connection').map((s) => s.symbolId);
         const before = await ids(source);
         expect(new Set(before).size).toBe(2);
         expect(await ids(`\n\n${source.replace('connection def Cn;', 'connection def Cn;\n    part extra;\n')}`)).toEqual(before);
@@ -446,7 +446,7 @@ describe('symbolId of named elements', () => {
     it('gives a typed transition without a source state a symbol ID, owned like any other element', async () => {
         const text = 'package D { part def T; state def M { state s1; state s2; transition : T then s2; } }';
         const st = await build([{ uri: 'file:///w/a.sysml', text }]);
-        const transition = st.getSymbolsForUri('file:///w/a.sysml').find((s) => s.kind === 'transition')!;
+        const transition = st.getSymbolsForUri('file:///w/a.sysml').find((s) => s.kind.keyword === 'transition')!;
         expect(transition.symbolId).toMatch(UUID_V5);
         expect(transition.parentId).toBe(st.getSymbol('D::M')!.symbolId);
         expect(transition.qualifiedName).toBeUndefined();

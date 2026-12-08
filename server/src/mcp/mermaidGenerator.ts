@@ -7,7 +7,7 @@
  */
 
 import type { SysMLSymbol } from '../symbols/sysmlElements.js';
-import { SysMLElementKind, displayName, isAnonymous, isDefinition, memberNamesOf, nameText } from '../symbols/sysmlElements.js';
+import { KerMLElementKind, displayName, isAnonymous, isDefinition, memberNamesOf, nameText, SysMLElementKind } from '../symbols/sysmlElements.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -257,7 +257,7 @@ function emitStyleDirectives(
  * otherwise → general view.
  */
 export function inferDiagramType(symbols: SysMLSymbol[]): DiagramType {
-    const kinds = new Map<string, number>();
+    const kinds = new Map<SysMLElementKind | KerMLElementKind, number>();
     for (const s of symbols) {
         kinds.set(s.kind, (kinds.get(s.kind) ?? 0) + 1);
     }
@@ -372,11 +372,11 @@ function generateGeneralView(symbols: SysMLSymbol[], lookup: SymbolLookup): Merm
 
     // Only render definitions and structural usages (skip attributes, docs, etc.)
     const meaningful = symbols.filter(s =>
-        s.kind !== SysMLElementKind.Comment
-        && s.kind !== SysMLElementKind.Doc
-        && s.kind !== SysMLElementKind.Import
-        && s.kind !== SysMLElementKind.Alias
-        && s.kind !== SysMLElementKind.Unknown
+        s.kind !== KerMLElementKind.Comment
+        && s.kind !== KerMLElementKind.Doc
+        && s.kind !== KerMLElementKind.Import
+        && s.kind !== KerMLElementKind.Alias
+        && s.kind !== KerMLElementKind.Unknown
         && s.kind !== SysMLElementKind.AttributeUsage
         && s.kind !== SysMLElementKind.AttributeDef
         && s.kind !== SysMLElementKind.PortUsage
@@ -400,7 +400,7 @@ function generateGeneralView(symbols: SysMLSymbol[], lookup: SymbolLookup): Merm
 
         // Convert kind to camelCase for Mermaid annotation (hyphens break rendering)
         // e.g. "part def" → "PartDef", "port" → "Port", "package" → "Package"
-        const kindLabel = sym.kind
+        const kindLabel = sym.kind.keyword
             .split(/\s+/)
             .map(w => w.charAt(0).toUpperCase() + w.slice(1))
             .join('');
@@ -467,7 +467,7 @@ function generateGeneralView(symbols: SysMLSymbol[], lookup: SymbolLookup): Merm
 // ---------------------------------------------------------------------------
 
 /** Control-node kinds that participate in an action flow (fork/join/merge/decide). */
-const CONTROL_NODE_KINDS: ReadonlySet<SysMLElementKind> = new Set([
+const CONTROL_NODE_KINDS: ReadonlySet<SysMLElementKind | KerMLElementKind> = new Set([
     SysMLElementKind.ForkNode,
     SysMLElementKind.JoinNode,
     SysMLElementKind.MergeNode,
@@ -475,7 +475,7 @@ const CONTROL_NODE_KINDS: ReadonlySet<SysMLElementKind> = new Set([
 ]);
 
 /** Whether a symbol kind is an action step or a control node (both flow in the activity view). */
-function isActionLike(kind: SysMLElementKind): boolean {
+function isActionLike(kind: SysMLElementKind | KerMLElementKind): boolean {
     return kind === SysMLElementKind.ActionUsage
         || kind === SysMLElementKind.PerformActionUsage
         || CONTROL_NODE_KINDS.has(kind);
@@ -930,7 +930,7 @@ function generateUseCaseView(symbols: SysMLSymbol[], lookup: SymbolLookup): Merm
     }
 
     // ── System-boundary subgraphs (one per package) ─────────────────────
-    const packages = symbols.filter(s => s.kind === SysMLElementKind.Package);
+    const packages = symbols.filter(s => s.kind === KerMLElementKind.Package);
     const renderedUCs = new Set<string>();
 
     for (const pkg of packages) {
