@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- An individual definition or usage declared with `individual` in place of its kind keyword (`individual def D;`, `individual u : D;`, also as a variant: `variant individual v;`, SysML 7.9.4, 8.2.2.6.1, 8.2.2.9.1, 8.2.2.9.2) has a symbol, in the outline and `sysml/model`, and owns its body members, so references to it resolve. Like `individual occurrence def` / `individual occurrence`, it is reported with type `occurrence def` / `occurrence` and `individual` in `modifier`. Diagnostics follow: an unknown type on one is `unresolved-type`.
+
 ## [0.49.0]
 
 ### Added

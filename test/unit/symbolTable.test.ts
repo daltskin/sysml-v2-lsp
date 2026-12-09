@@ -2687,3 +2687,73 @@ describe('type names from a declaration\'s own specializations', () => {
         expect(symbols.get('P::g')).toEqual(['A']);
     });
 });
+
+/**
+ * `individual` in place of the kind keyword is `individual occurrence` (SysML 7.9.4): an
+ * IndividualDefinition (8.2.2.9.1) or IndividualUsage (8.2.2.9.2), an occurrence definition
+ * or usage with `isIndividual`.
+ */
+describe('individual definitions and usages without a kind keyword', () => {
+    const text = `
+package Demo {
+    occurrence def OccurrenceDef1;
+    individual occurrence def IOD2 :> OccurrenceDef1;
+    individual def 'OccurrenceDef1-1' :> OccurrenceDef1 { attribute a; }
+    individual occurrence occ3 : OccurrenceDef1;
+    individual occurrence1 : OccurrenceDef1 { attribute b; }
+    individual 'occurrence1-1' : 'OccurrenceDef1-1' :> occurrence1;
+    private abstract individual def <d1> D :> OccurrenceDef1;
+    individual <u1> u [2] : D;
+}
+`;
+
+    it('extracts each as an occurrence definition or usage, like its long form', async () => {
+        const { st, result } = await buildST(text);
+        expect(result.errors).toHaveLength(0);
+        expect(st.getSymbol('Demo::IOD2')).toMatchObject({ kind: SysMLElementKind.OccurrenceDef, specializationNames: ['OccurrenceDef1'] });
+        expect(st.getSymbol('Demo::OccurrenceDef1-1')).toMatchObject({ kind: SysMLElementKind.OccurrenceDef, specializationNames: ['OccurrenceDef1'] });
+        expect(st.getSymbol('Demo::occ3')).toMatchObject({ kind: SysMLElementKind.OccurrenceUsage, typeNames: ['OccurrenceDef1'] });
+        expect(st.getSymbol('Demo::occurrence1')).toMatchObject({ kind: SysMLElementKind.OccurrenceUsage, typeNames: ['OccurrenceDef1'] });
+        expect(st.getSymbol('Demo::occurrence1-1')).toMatchObject({ kind: SysMLElementKind.OccurrenceUsage, typeNames: ['OccurrenceDef1-1'] });
+    });
+
+    it('reads their short name, visibility, prefix keywords and multiplicity', async () => {
+        const { st } = await buildST(text);
+        expect(st.getSymbol('Demo::D')).toMatchObject({ shortName: 'd1', visibility: 'private', prefixKeywords: ['abstract', 'individual'] });
+        expect(st.getSymbol('Demo::u')).toMatchObject({ shortName: 'u1', multiplicity: '2', prefixKeywords: ['individual'] });
+    });
+
+    it('resolves references to them', async () => {
+        const { st } = await buildST(text);
+        const resolver = st.getResolver();
+        const scope = st.getSymbol('Demo::occurrence1-1')!;
+        expect(resolver.resolveNameFrom(scope, "'OccurrenceDef1-1'", st.getIndexes())?.symbolId).toBe(st.getSymbol('Demo::OccurrenceDef1-1')!.symbolId);
+        expect(resolver.resolveNameFrom(scope, 'occurrence1', st.getIndexes())?.symbolId).toBe(st.getSymbol('Demo::occurrence1')!.symbolId);
+    });
+
+    it('makes them own the members of their body', async () => {
+        const { st } = await buildST(text);
+        expect(st.getSymbol('Demo::OccurrenceDef1-1::a')?.parentId).toBe(st.getSymbol('Demo::OccurrenceDef1-1')!.symbolId);
+        expect(st.getSymbol('Demo::occurrence1::b')?.parentId).toBe(st.getSymbol('Demo::occurrence1')!.symbolId);
+        expect(st.getSymbol('Demo::a')).toBeUndefined();
+        expect(st.getSymbol('Demo::b')).toBeUndefined();
+    });
+
+    it('extracts a variant declared with `individual` alone (8.2.2.6.1 VariantUsageElement)', async () => {
+        const { st, result } = await buildST(`
+package Demo {
+    occurrence def O;
+    variation individual def V :> O {
+        variant individual v1 { attribute a; }
+    }
+}
+`);
+        expect(result.errors).toHaveLength(0);
+        const v = st.getSymbol('Demo::V');
+        expect(v).toMatchObject({ kind: SysMLElementKind.OccurrenceDef, prefixKeywords: ['variation', 'individual'] });
+        const v1 = st.getSymbol('Demo::V::v1');
+        expect(v1).toMatchObject({ kind: SysMLElementKind.OccurrenceUsage, parentId: v!.symbolId });
+        expect(st.getSymbol('Demo::V::v1::a')?.parentId).toBe(v1!.symbolId);
+        expect(st.getSymbol('Demo::a')).toBeUndefined();
+    });
+});
