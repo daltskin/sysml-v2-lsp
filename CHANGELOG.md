@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- A case definition and a case usage (`case def`, `case`, SysML 7.22, 8.2.2.22) are elements of kinds `case def` and `case`, in `sysml/model`, document symbols and the MCP tools, with typing, specializations, documentation and members. Before, they got no symbol, and their members (subject, actors) were reported as members of the case's owner.
+
 ## [0.49.0]
 
 ### Added

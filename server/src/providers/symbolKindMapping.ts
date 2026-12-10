@@ -96,6 +96,8 @@ export function toSysMLSymbolKind(kind: SysMLElementKind | KerMLElementKind): Sy
         // Calculations → Function
         case SysMLElementKind.CalcDef:
         case SysMLElementKind.CalcUsage:
+        case SysMLElementKind.CaseDef:
+        case SysMLElementKind.CaseUsage:
         case SysMLElementKind.AnalysisCaseDef:
         case SysMLElementKind.VerificationCaseDef:
             return SymbolKind.Function;
