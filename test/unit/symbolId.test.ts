@@ -335,12 +335,12 @@ describe('symbolId of named elements', () => {
         const idOf = (qualifiedName: string) => st.getAllSymbols().find(s => s.qualifiedName === qualifiedName)!.symbolId;
         // A keyword the grammar accepts as a name is a basic name; a reserved one is quoted (SysML v2 7.2.2).
         expect(idOf('P::type')).toBe(uuidV5(pkg.symbolId, 'P::type'));
-        expect(idOf('P::language')).toBe(uuidV5(pkg.symbolId, 'P::language'));
+        expect(idOf('P::language')).toBe(uuidV5(pkg.symbolId, "P::'language'"));
         expect(idOf('P::part')).toBe(uuidV5(pkg.symbolId, "P::'part'"));
         expect(idOf('P::my car')).toBe(uuidV5(pkg.symbolId, "P::'my car'"));
         expect(idOf('P::type2::var')).toBe(uuidV5(pkg.symbolId, 'P::type2::var'));
         // The same name written quoted or not is the same element.
-        const quoted = await build([{ uri, text: "package P { part def 'type'; part def language; }" }]);
+        const quoted = await build([{ uri, text: "package P { part def 'type'; part def 'language'; }" }]);
         expect(idsByQualifiedName(quoted).get('P::type')).toBe(idOf('P::type'));
         expect(idsByQualifiedName(quoted).get('P::language')).toBe(idOf('P::language'));
     });

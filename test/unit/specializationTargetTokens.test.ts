@@ -13,7 +13,7 @@ const lines = [
     '    part def B3 :> T::A;',
     '    part x1 : A;',
     '    part x2 defined by T::A;',
-    '    part x3 typed by A;',
+    '    part x3 defined by A;',
     '    part x4 : A, B1;',
     '    part y : A {',
     '        part s1 :> f;',
@@ -68,7 +68,7 @@ const types: Expected[] = [
     [4, ':> T::', 'A', 'type'],
     [5, ': ', 'A', 'type'],
     [6, 'defined by T::', 'A', 'type'],
-    [7, 'typed by ', 'A', 'type'],
+    [7, 'defined by ', 'A', 'type'],
     [8, ': ', 'A', 'type'],
     [8, ', ', 'B1', 'type'],
     [21, ': T::', 'A', 'type'],
@@ -123,8 +123,7 @@ const unchanged: Expected[] = [
     [42, '= y.', 'f', 'variable'],
     [44, 'import ', 'T', 'variable'],
     [44, 'T::', 'A', 'variable'],
-    // The grammar parses the result of an expression body as a standalone `featureTyping`, which the
-    // specification doesn't have (KerML 8.2.4.3.2): it is no typing target.
+    // The result of an expression body is an expression, not a typing target.
     [46, 'in x; ', 'F', 'variable'],
 ];
 

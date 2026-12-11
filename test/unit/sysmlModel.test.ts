@@ -2339,7 +2339,7 @@ package Demo {
             });
 
             /**
-             * In `endOccurrenceUsageElement`, the multiplicity and `nonunique` after `end`
+             * In `EndUsagePrefix`, the multiplicity and `nonunique` after `end`
              * belong to the owned cross feature (SysML 8.2.2.6.2 EndUsagePrefix,
              * OwnedCrossFeatureMember), so the end usage gets only `end`.
              */
@@ -2974,7 +2974,7 @@ package Demo {
         item i3;
     }
     part e : E {
-        attribute t typed by Mass, Real;
+        attribute t defined by Mass, Real;
         attribute t2 defined by Mass;
         item s subsets i1, i2;
         item r redefines i1, i2;
@@ -3414,7 +3414,7 @@ package 'Top Pkg' {
         part e ::> 'r 1';
         part f references 'r 1';
         part g defined by 'Base 1';
-        part k typed by 'part';
+        part k defined by 'part';
         part m : type;
     }
 }

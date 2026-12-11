@@ -27,8 +27,6 @@ import { NameContext } from "./SysMLv2Parser.js";
 import { UnreservedKeywordContext } from "./SysMLv2Parser.js";
 import { IdentificationContext } from "./SysMLv2Parser.js";
 import { RelationshipBodyContext } from "./SysMLv2Parser.js";
-import { RelationshipOwnedElementContext } from "./SysMLv2Parser.js";
-import { OwnedRelatedElementContext } from "./SysMLv2Parser.js";
 import { DependencyContext } from "./SysMLv2Parser.js";
 import { AnnotationContext } from "./SysMLv2Parser.js";
 import { OwnedAnnotationContext } from "./SysMLv2Parser.js";
@@ -94,6 +92,7 @@ import { BasicFeaturePrefixContext } from "./SysMLv2Parser.js";
 import { FeaturePrefixContext } from "./SysMLv2Parser.js";
 import { OwnedCrossFeatureMemberContext } from "./SysMLv2Parser.js";
 import { OwnedCrossFeatureContext } from "./SysMLv2Parser.js";
+import { OwnedCrossFeaturePrefixContext } from "./SysMLv2Parser.js";
 import { FeatureDirectionContext } from "./SysMLv2Parser.js";
 import { FeatureDeclarationContext } from "./SysMLv2Parser.js";
 import { FeatureIdentificationContext } from "./SysMLv2Parser.js";
@@ -157,7 +156,6 @@ import { InteractionContext } from "./SysMLv2Parser.js";
 import { FlowContext } from "./SysMLv2Parser.js";
 import { SuccessionFlowContext } from "./SysMLv2Parser.js";
 import { FlowDeclarationContext } from "./SysMLv2Parser.js";
-import { PayloadFeatureMemberContext } from "./SysMLv2Parser.js";
 import { PayloadFeatureContext } from "./SysMLv2Parser.js";
 import { PayloadFeatureSpecializationPartContext } from "./SysMLv2Parser.js";
 import { FlowEndMemberContext } from "./SysMLv2Parser.js";
@@ -168,19 +166,13 @@ import { MultiplicityContext } from "./SysMLv2Parser.js";
 import { MultiplicitySubsetContext } from "./SysMLv2Parser.js";
 import { MultiplicityRangeContext } from "./SysMLv2Parser.js";
 import { OwnedMultiplicityContext } from "./SysMLv2Parser.js";
-import { OwnedMultiplicityRangeContext } from "./SysMLv2Parser.js";
-import { MultiplicityBoundsContext } from "./SysMLv2Parser.js";
 import { MultiplicityExpressionMemberContext } from "./SysMLv2Parser.js";
 import { MetaclassContext } from "./SysMLv2Parser.js";
 import { PrefixMetadataAnnotationContext } from "./SysMLv2Parser.js";
 import { PrefixMetadataMemberContext } from "./SysMLv2Parser.js";
-import { PrefixMetadataFeatureContext } from "./SysMLv2Parser.js";
 import { MetadataFeatureContext } from "./SysMLv2Parser.js";
 import { MetadataFeatureDeclarationContext } from "./SysMLv2Parser.js";
 import { MetadataBodyContext } from "./SysMLv2Parser.js";
-import { MetadataBodyElementContext } from "./SysMLv2Parser.js";
-import { MetadataBodyFeatureMemberContext } from "./SysMLv2Parser.js";
-import { MetadataBodyFeatureContext } from "./SysMLv2Parser.js";
 import { PackageContext } from "./SysMLv2Parser.js";
 import { LibraryPackageContext } from "./SysMLv2Parser.js";
 import { PackageDeclarationContext } from "./SysMLv2Parser.js";
@@ -217,10 +209,8 @@ import { UsageCompletionContext } from "./SysMLv2Parser.js";
 import { UsageBodyContext } from "./SysMLv2Parser.js";
 import { DefaultReferenceUsageContext } from "./SysMLv2Parser.js";
 import { ReferenceUsageContext } from "./SysMLv2Parser.js";
-import { EndFeatureUsageContext } from "./SysMLv2Parser.js";
 import { VariantReferenceContext } from "./SysMLv2Parser.js";
 import { NonOccurrenceUsageElementContext } from "./SysMLv2Parser.js";
-import { EndOccurrenceUsageElementContext } from "./SysMLv2Parser.js";
 import { OccurrenceUsageElementContext } from "./SysMLv2Parser.js";
 import { StructureUsageElementContext } from "./SysMLv2Parser.js";
 import { BehaviorUsageElementContext } from "./SysMLv2Parser.js";
@@ -710,26 +700,6 @@ export class SysMLv2ParserListener implements ParseTreeListener {
      * @param ctx the parse tree
      */
     exitRelationshipBody?: (ctx: RelationshipBodyContext) => void;
-    /**
-     * Enter a parse tree produced by `SysMLv2Parser.relationshipOwnedElement`.
-     * @param ctx the parse tree
-     */
-    enterRelationshipOwnedElement?: (ctx: RelationshipOwnedElementContext) => void;
-    /**
-     * Exit a parse tree produced by `SysMLv2Parser.relationshipOwnedElement`.
-     * @param ctx the parse tree
-     */
-    exitRelationshipOwnedElement?: (ctx: RelationshipOwnedElementContext) => void;
-    /**
-     * Enter a parse tree produced by `SysMLv2Parser.ownedRelatedElement`.
-     * @param ctx the parse tree
-     */
-    enterOwnedRelatedElement?: (ctx: OwnedRelatedElementContext) => void;
-    /**
-     * Exit a parse tree produced by `SysMLv2Parser.ownedRelatedElement`.
-     * @param ctx the parse tree
-     */
-    exitOwnedRelatedElement?: (ctx: OwnedRelatedElementContext) => void;
     /**
      * Enter a parse tree produced by `SysMLv2Parser.dependency`.
      * @param ctx the parse tree
@@ -1381,6 +1351,16 @@ export class SysMLv2ParserListener implements ParseTreeListener {
      */
     exitOwnedCrossFeature?: (ctx: OwnedCrossFeatureContext) => void;
     /**
+     * Enter a parse tree produced by `SysMLv2Parser.ownedCrossFeaturePrefix`.
+     * @param ctx the parse tree
+     */
+    enterOwnedCrossFeaturePrefix?: (ctx: OwnedCrossFeaturePrefixContext) => void;
+    /**
+     * Exit a parse tree produced by `SysMLv2Parser.ownedCrossFeaturePrefix`.
+     * @param ctx the parse tree
+     */
+    exitOwnedCrossFeaturePrefix?: (ctx: OwnedCrossFeaturePrefixContext) => void;
+    /**
      * Enter a parse tree produced by `SysMLv2Parser.featureDirection`.
      * @param ctx the parse tree
      */
@@ -2011,16 +1991,6 @@ export class SysMLv2ParserListener implements ParseTreeListener {
      */
     exitFlowDeclaration?: (ctx: FlowDeclarationContext) => void;
     /**
-     * Enter a parse tree produced by `SysMLv2Parser.payloadFeatureMember`.
-     * @param ctx the parse tree
-     */
-    enterPayloadFeatureMember?: (ctx: PayloadFeatureMemberContext) => void;
-    /**
-     * Exit a parse tree produced by `SysMLv2Parser.payloadFeatureMember`.
-     * @param ctx the parse tree
-     */
-    exitPayloadFeatureMember?: (ctx: PayloadFeatureMemberContext) => void;
-    /**
      * Enter a parse tree produced by `SysMLv2Parser.payloadFeature`.
      * @param ctx the parse tree
      */
@@ -2121,26 +2091,6 @@ export class SysMLv2ParserListener implements ParseTreeListener {
      */
     exitOwnedMultiplicity?: (ctx: OwnedMultiplicityContext) => void;
     /**
-     * Enter a parse tree produced by `SysMLv2Parser.ownedMultiplicityRange`.
-     * @param ctx the parse tree
-     */
-    enterOwnedMultiplicityRange?: (ctx: OwnedMultiplicityRangeContext) => void;
-    /**
-     * Exit a parse tree produced by `SysMLv2Parser.ownedMultiplicityRange`.
-     * @param ctx the parse tree
-     */
-    exitOwnedMultiplicityRange?: (ctx: OwnedMultiplicityRangeContext) => void;
-    /**
-     * Enter a parse tree produced by `SysMLv2Parser.multiplicityBounds`.
-     * @param ctx the parse tree
-     */
-    enterMultiplicityBounds?: (ctx: MultiplicityBoundsContext) => void;
-    /**
-     * Exit a parse tree produced by `SysMLv2Parser.multiplicityBounds`.
-     * @param ctx the parse tree
-     */
-    exitMultiplicityBounds?: (ctx: MultiplicityBoundsContext) => void;
-    /**
      * Enter a parse tree produced by `SysMLv2Parser.multiplicityExpressionMember`.
      * @param ctx the parse tree
      */
@@ -2181,16 +2131,6 @@ export class SysMLv2ParserListener implements ParseTreeListener {
      */
     exitPrefixMetadataMember?: (ctx: PrefixMetadataMemberContext) => void;
     /**
-     * Enter a parse tree produced by `SysMLv2Parser.prefixMetadataFeature`.
-     * @param ctx the parse tree
-     */
-    enterPrefixMetadataFeature?: (ctx: PrefixMetadataFeatureContext) => void;
-    /**
-     * Exit a parse tree produced by `SysMLv2Parser.prefixMetadataFeature`.
-     * @param ctx the parse tree
-     */
-    exitPrefixMetadataFeature?: (ctx: PrefixMetadataFeatureContext) => void;
-    /**
      * Enter a parse tree produced by `SysMLv2Parser.metadataFeature`.
      * @param ctx the parse tree
      */
@@ -2220,36 +2160,6 @@ export class SysMLv2ParserListener implements ParseTreeListener {
      * @param ctx the parse tree
      */
     exitMetadataBody?: (ctx: MetadataBodyContext) => void;
-    /**
-     * Enter a parse tree produced by `SysMLv2Parser.metadataBodyElement`.
-     * @param ctx the parse tree
-     */
-    enterMetadataBodyElement?: (ctx: MetadataBodyElementContext) => void;
-    /**
-     * Exit a parse tree produced by `SysMLv2Parser.metadataBodyElement`.
-     * @param ctx the parse tree
-     */
-    exitMetadataBodyElement?: (ctx: MetadataBodyElementContext) => void;
-    /**
-     * Enter a parse tree produced by `SysMLv2Parser.metadataBodyFeatureMember`.
-     * @param ctx the parse tree
-     */
-    enterMetadataBodyFeatureMember?: (ctx: MetadataBodyFeatureMemberContext) => void;
-    /**
-     * Exit a parse tree produced by `SysMLv2Parser.metadataBodyFeatureMember`.
-     * @param ctx the parse tree
-     */
-    exitMetadataBodyFeatureMember?: (ctx: MetadataBodyFeatureMemberContext) => void;
-    /**
-     * Enter a parse tree produced by `SysMLv2Parser.metadataBodyFeature`.
-     * @param ctx the parse tree
-     */
-    enterMetadataBodyFeature?: (ctx: MetadataBodyFeatureContext) => void;
-    /**
-     * Exit a parse tree produced by `SysMLv2Parser.metadataBodyFeature`.
-     * @param ctx the parse tree
-     */
-    exitMetadataBodyFeature?: (ctx: MetadataBodyFeatureContext) => void;
     /**
      * Enter a parse tree produced by `SysMLv2Parser.package`.
      * @param ctx the parse tree
@@ -2611,16 +2521,6 @@ export class SysMLv2ParserListener implements ParseTreeListener {
      */
     exitReferenceUsage?: (ctx: ReferenceUsageContext) => void;
     /**
-     * Enter a parse tree produced by `SysMLv2Parser.endFeatureUsage`.
-     * @param ctx the parse tree
-     */
-    enterEndFeatureUsage?: (ctx: EndFeatureUsageContext) => void;
-    /**
-     * Exit a parse tree produced by `SysMLv2Parser.endFeatureUsage`.
-     * @param ctx the parse tree
-     */
-    exitEndFeatureUsage?: (ctx: EndFeatureUsageContext) => void;
-    /**
      * Enter a parse tree produced by `SysMLv2Parser.variantReference`.
      * @param ctx the parse tree
      */
@@ -2640,16 +2540,6 @@ export class SysMLv2ParserListener implements ParseTreeListener {
      * @param ctx the parse tree
      */
     exitNonOccurrenceUsageElement?: (ctx: NonOccurrenceUsageElementContext) => void;
-    /**
-     * Enter a parse tree produced by `SysMLv2Parser.endOccurrenceUsageElement`.
-     * @param ctx the parse tree
-     */
-    enterEndOccurrenceUsageElement?: (ctx: EndOccurrenceUsageElementContext) => void;
-    /**
-     * Exit a parse tree produced by `SysMLv2Parser.endOccurrenceUsageElement`.
-     * @param ctx the parse tree
-     */
-    exitEndOccurrenceUsageElement?: (ctx: EndOccurrenceUsageElementContext) => void;
     /**
      * Enter a parse tree produced by `SysMLv2Parser.occurrenceUsageElement`.
      * @param ctx the parse tree

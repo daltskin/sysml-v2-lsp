@@ -161,90 +161,90 @@ const SYSML_RULE_KINDS: RuleKinds = {
         [KerMLParser.RULE_metadataFeature, null],                                   // 178
     ],
     sysml: [
-        [SysMLv2Parser.RULE_partDefinition, SysMLElementKind.PartDef],              // 247
-        [SysMLv2Parser.RULE_attributeDefinition, SysMLElementKind.AttributeDef],    // 224
-        [SysMLv2Parser.RULE_portDefinition, SysMLElementKind.PortDef],              // 249
-        [SysMLv2Parser.RULE_connectionDefinition, SysMLElementKind.ConnectionDef],  // 254
-        [SysMLv2Parser.RULE_interfaceDefinition, SysMLElementKind.InterfaceDef],    // 261
-        [SysMLv2Parser.RULE_actionDefinition, SysMLElementKind.ActionDef],          // 288
-        [SysMLv2Parser.RULE_stateDefinition, SysMLElementKind.StateDef],            // 344
-        [SysMLv2Parser.RULE_requirementDefinition, SysMLElementKind.RequirementDef], // 385
-        [SysMLv2Parser.RULE_concernDefinition, SysMLElementKind.ConcernDef],        // 405
-        [SysMLv2Parser.RULE_concernUsage, SysMLElementKind.ConcernUsage],           // 406
-        [SysMLv2Parser.RULE_framedConcernUsage, SysMLElementKind.ConcernUsage],     // 394
-        [SysMLv2Parser.RULE_constraintDefinition, SysMLElementKind.ConstraintDef],  // 381
-        [SysMLv2Parser.RULE_itemDefinition, SysMLElementKind.ItemDef],              // 245
-        [SysMLv2Parser.RULE_allocationDefinition, SysMLElementKind.AllocationDef],  // 276
-        [SysMLv2Parser.RULE_useCaseDefinition, SysMLElementKind.UseCaseDef],        // 419
-        [SysMLv2Parser.RULE_enumerationDefinition, SysMLElementKind.EnumDef],       // 226
-        [SysMLv2Parser.RULE_enumeratedValue, SysMLElementKind.EnumUsage],           // 229
-        [SysMLv2Parser.RULE_enumerationUsage, SysMLElementKind.EnumUsage],          // 230
-        [SysMLv2Parser.RULE_calculationDefinition, SysMLElementKind.CalcDef],       // 375
-        [SysMLv2Parser.RULE_calculationUsage, SysMLElementKind.CalcUsage],          // 376
-        [SysMLv2Parser.RULE_viewDefinition, SysMLElementKind.ViewDef],              // 422
-        [SysMLv2Parser.RULE_viewpointDefinition, SysMLElementKind.ViewpointDef],    // 433
-        [SysMLv2Parser.RULE_metadataDefinition, SysMLElementKind.MetadataDef],      // 437
-        [SysMLv2Parser.RULE_partUsage, SysMLElementKind.PartUsage],                 // 248
-        [SysMLv2Parser.RULE_attributeUsage, SysMLElementKind.AttributeUsage],       // 225
-        [SysMLv2Parser.RULE_portUsage, SysMLElementKind.PortUsage],                 // 252
-        [SysMLv2Parser.RULE_connectionUsage, SysMLElementKind.ConnectionUsage],     // 255
-        [SysMLv2Parser.RULE_flowDefinition, SysMLElementKind.FlowDef],              // 279
-        [SysMLv2Parser.RULE_message, SysMLElementKind.FlowUsage],                   // 280
-        [SysMLv2Parser.RULE_flowUsage, SysMLElementKind.FlowUsage],                 // 284
-        [SysMLv2Parser.RULE_successionFlowUsage, SysMLElementKind.SuccessionFlowUsage], // 285
-        [SysMLv2Parser.RULE_actionUsage, SysMLElementKind.ActionUsage],             // 297
-        [SysMLv2Parser.RULE_mergeNode, SysMLElementKind.MergeNode],                 // 306
-        [SysMLv2Parser.RULE_decisionNode, SysMLElementKind.DecisionNode],           // 307
-        [SysMLv2Parser.RULE_joinNode, SysMLElementKind.JoinNode],                   // 308
-        [SysMLv2Parser.RULE_forkNode, SysMLElementKind.ForkNode],                   // 309
-        [SysMLv2Parser.RULE_stateUsage, SysMLElementKind.StateUsage],               // 358
-        [SysMLv2Parser.RULE_requirementUsage, SysMLElementKind.RequirementUsage],   // 399
-        [SysMLv2Parser.RULE_constraintUsage, SysMLElementKind.ConstraintUsage],     // 382
-        [SysMLv2Parser.RULE_itemUsage, SysMLElementKind.ItemUsage],                 // 246
-        [SysMLv2Parser.RULE_allocationUsage, SysMLElementKind.AllocationUsage],     // 277
-        [SysMLv2Parser.RULE_useCaseUsage, SysMLElementKind.UseCaseUsage],           // 420
-        [SysMLv2Parser.RULE_includeUseCaseUsage, SysMLElementKind.IncludeUseCaseUsage], // 421
-        [SysMLv2Parser.RULE_actorUsage, SysMLElementKind.ActorUsage],               // 396
-        [SysMLv2Parser.RULE_subjectUsage, SysMLElementKind.SubjectUsage],           // 389
-        [SysMLv2Parser.RULE_stakeholderUsage, SysMLElementKind.StakeholderUsage],   // 398
-        [SysMLv2Parser.RULE_referenceUsage, SysMLElementKind.RefUsage],             // 214
+        [SysMLv2Parser.RULE_partDefinition, SysMLElementKind.PartDef],              // 237
+        [SysMLv2Parser.RULE_attributeDefinition, SysMLElementKind.AttributeDef],    // 214
+        [SysMLv2Parser.RULE_portDefinition, SysMLElementKind.PortDef],              // 239
+        [SysMLv2Parser.RULE_connectionDefinition, SysMLElementKind.ConnectionDef],  // 244
+        [SysMLv2Parser.RULE_interfaceDefinition, SysMLElementKind.InterfaceDef],    // 251
+        [SysMLv2Parser.RULE_actionDefinition, SysMLElementKind.ActionDef],          // 278
+        [SysMLv2Parser.RULE_stateDefinition, SysMLElementKind.StateDef],            // 334
+        [SysMLv2Parser.RULE_requirementDefinition, SysMLElementKind.RequirementDef], // 375
+        [SysMLv2Parser.RULE_concernDefinition, SysMLElementKind.ConcernDef],        // 395
+        [SysMLv2Parser.RULE_concernUsage, SysMLElementKind.ConcernUsage],           // 396
+        [SysMLv2Parser.RULE_framedConcernUsage, SysMLElementKind.ConcernUsage],     // 384
+        [SysMLv2Parser.RULE_constraintDefinition, SysMLElementKind.ConstraintDef],  // 371
+        [SysMLv2Parser.RULE_itemDefinition, SysMLElementKind.ItemDef],              // 235
+        [SysMLv2Parser.RULE_allocationDefinition, SysMLElementKind.AllocationDef],  // 266
+        [SysMLv2Parser.RULE_useCaseDefinition, SysMLElementKind.UseCaseDef],        // 409
+        [SysMLv2Parser.RULE_enumerationDefinition, SysMLElementKind.EnumDef],       // 216
+        [SysMLv2Parser.RULE_enumeratedValue, SysMLElementKind.EnumUsage],           // 219
+        [SysMLv2Parser.RULE_enumerationUsage, SysMLElementKind.EnumUsage],          // 220
+        [SysMLv2Parser.RULE_calculationDefinition, SysMLElementKind.CalcDef],       // 365
+        [SysMLv2Parser.RULE_calculationUsage, SysMLElementKind.CalcUsage],          // 366
+        [SysMLv2Parser.RULE_viewDefinition, SysMLElementKind.ViewDef],              // 412
+        [SysMLv2Parser.RULE_viewpointDefinition, SysMLElementKind.ViewpointDef],    // 423
+        [SysMLv2Parser.RULE_metadataDefinition, SysMLElementKind.MetadataDef],      // 427
+        [SysMLv2Parser.RULE_partUsage, SysMLElementKind.PartUsage],                 // 238
+        [SysMLv2Parser.RULE_attributeUsage, SysMLElementKind.AttributeUsage],       // 215
+        [SysMLv2Parser.RULE_portUsage, SysMLElementKind.PortUsage],                 // 242
+        [SysMLv2Parser.RULE_connectionUsage, SysMLElementKind.ConnectionUsage],     // 245
+        [SysMLv2Parser.RULE_flowDefinition, SysMLElementKind.FlowDef],              // 269
+        [SysMLv2Parser.RULE_message, SysMLElementKind.FlowUsage],                   // 270
+        [SysMLv2Parser.RULE_flowUsage, SysMLElementKind.FlowUsage],                 // 274
+        [SysMLv2Parser.RULE_successionFlowUsage, SysMLElementKind.SuccessionFlowUsage], // 275
+        [SysMLv2Parser.RULE_actionUsage, SysMLElementKind.ActionUsage],             // 287
+        [SysMLv2Parser.RULE_mergeNode, SysMLElementKind.MergeNode],                 // 296
+        [SysMLv2Parser.RULE_decisionNode, SysMLElementKind.DecisionNode],           // 297
+        [SysMLv2Parser.RULE_joinNode, SysMLElementKind.JoinNode],                   // 298
+        [SysMLv2Parser.RULE_forkNode, SysMLElementKind.ForkNode],                   // 299
+        [SysMLv2Parser.RULE_stateUsage, SysMLElementKind.StateUsage],               // 348
+        [SysMLv2Parser.RULE_requirementUsage, SysMLElementKind.RequirementUsage],   // 389
+        [SysMLv2Parser.RULE_constraintUsage, SysMLElementKind.ConstraintUsage],     // 372
+        [SysMLv2Parser.RULE_itemUsage, SysMLElementKind.ItemUsage],                 // 236
+        [SysMLv2Parser.RULE_allocationUsage, SysMLElementKind.AllocationUsage],     // 267
+        [SysMLv2Parser.RULE_useCaseUsage, SysMLElementKind.UseCaseUsage],           // 410
+        [SysMLv2Parser.RULE_includeUseCaseUsage, SysMLElementKind.IncludeUseCaseUsage], // 411
+        [SysMLv2Parser.RULE_actorUsage, SysMLElementKind.ActorUsage],               // 386
+        [SysMLv2Parser.RULE_subjectUsage, SysMLElementKind.SubjectUsage],           // 379
+        [SysMLv2Parser.RULE_stakeholderUsage, SysMLElementKind.StakeholderUsage],   // 388
+        [SysMLv2Parser.RULE_referenceUsage, SysMLElementKind.RefUsage],             // 206
         // A usage without a kind keyword (`x : A;`, `in p : A;`, `:>> x = 1;`) is a
         // reference usage, `ref` being optional (7.6.4, 8.2.2.6.3 DefaultReferenceUsage).
-        [SysMLv2Parser.RULE_defaultReferenceUsage, SysMLElementKind.RefUsage],      // 213
+        [SysMLv2Parser.RULE_defaultReferenceUsage, SysMLElementKind.RefUsage],      // 205
         // A variant naming a separately declared usage (`variant part1;`) is a
         // reference usage too (7.6.7, 8.2.2.6.3 VariantReference).
-        [SysMLv2Parser.RULE_variantReference, SysMLElementKind.RefUsage],           // 216
-        [SysMLv2Parser.RULE_interfaceUsage, SysMLElementKind.InterfaceUsage],       // 269
-        [SysMLv2Parser.RULE_performActionUsage, SysMLElementKind.PerformActionUsage], // 299
+        [SysMLv2Parser.RULE_variantReference, SysMLElementKind.RefUsage],           // 207
+        [SysMLv2Parser.RULE_interfaceUsage, SysMLElementKind.InterfaceUsage],       // 259
+        [SysMLv2Parser.RULE_performActionUsage, SysMLElementKind.PerformActionUsage], // 289
         // A state's `entry`/`do`/`exit` action (`exit action a : A;`, `exit a;`): the
         // StatePerformActionUsage production, a PerformActionUsage without `perform`.
-        [SysMLv2Parser.RULE_statePerformActionUsage, SysMLElementKind.PerformActionUsage], // 352
-        [SysMLv2Parser.RULE_exhibitStateUsage, SysMLElementKind.ExhibitStateUsage], // 360
-        [SysMLv2Parser.RULE_transitionUsage, SysMLElementKind.TransitionUsage],     // 361
-        [SysMLv2Parser.RULE_occurrenceDefinition, SysMLElementKind.OccurrenceDef],  // 232
-        [SysMLv2Parser.RULE_occurrenceUsage, SysMLElementKind.OccurrenceUsage],     // 236
+        [SysMLv2Parser.RULE_statePerformActionUsage, SysMLElementKind.PerformActionUsage], // 342
+        [SysMLv2Parser.RULE_exhibitStateUsage, SysMLElementKind.ExhibitStateUsage], // 350
+        [SysMLv2Parser.RULE_transitionUsage, SysMLElementKind.TransitionUsage],     // 351
+        [SysMLv2Parser.RULE_occurrenceDefinition, SysMLElementKind.OccurrenceDef],  // 222
+        [SysMLv2Parser.RULE_occurrenceUsage, SysMLElementKind.OccurrenceUsage],     // 226
         // `individual def D;`, `individual u;`: `individual` in place of the kind keyword is
         // `individual occurrence` (7.9.4), an OccurrenceDefinition or OccurrenceUsage with
         // `isIndividual` (8.2.2.9.1 IndividualDefinition, 8.2.2.9.2 IndividualUsage).
-        [SysMLv2Parser.RULE_individualDefinition, SysMLElementKind.OccurrenceDef],  // 233
-        [SysMLv2Parser.RULE_individualUsage, SysMLElementKind.OccurrenceUsage],     // 237
+        [SysMLv2Parser.RULE_individualDefinition, SysMLElementKind.OccurrenceDef],  // 223
+        [SysMLv2Parser.RULE_individualUsage, SysMLElementKind.OccurrenceUsage],     // 227
         // `event occurrence e;`, `event a.b;` (7.9.5, 8.2.2.9.2 EventOccurrenceUsage). The
         // short form is not named after the event it references: unlike a perform action
         // usage (8.3.17.14), an EventOccurrenceUsage keeps the default naming feature (8.3.9.2).
-        [SysMLv2Parser.RULE_eventOccurrenceUsage, SysMLElementKind.EventOccurrenceUsage], // 240
-        [SysMLv2Parser.RULE_renderingDefinition, SysMLElementKind.RenderingDef],    // 435
-        [SysMLv2Parser.RULE_renderingUsage, SysMLElementKind.RenderingUsage],        // 436
+        [SysMLv2Parser.RULE_eventOccurrenceUsage, SysMLElementKind.EventOccurrenceUsage], // 230
+        [SysMLv2Parser.RULE_renderingDefinition, SysMLElementKind.RenderingDef],    // 425
+        [SysMLv2Parser.RULE_renderingUsage, SysMLElementKind.RenderingUsage],        // 426
         // A view's `render` member owns a rendering usage, either declared or subsetting
         // the rendering it names: the ViewRenderingUsage production (8.2.2.26) produces a RenderingUsage.
-        [SysMLv2Parser.RULE_viewRenderingUsage, SysMLElementKind.RenderingUsage],    // 426
-        [SysMLv2Parser.RULE_viewUsage, SysMLElementKind.ViewUsage],                 // 427
-        [SysMLv2Parser.RULE_viewpointUsage, SysMLElementKind.ViewpointUsage],       // 434
-        [SysMLv2Parser.RULE_caseDefinition, SysMLElementKind.CaseDef],              // 407
-        [SysMLv2Parser.RULE_caseUsage, SysMLElementKind.CaseUsage],                 // 408
-        [SysMLv2Parser.RULE_verificationCaseDefinition, SysMLElementKind.VerificationCaseDef], // 415
-        [SysMLv2Parser.RULE_verificationCaseUsage, SysMLElementKind.VerificationCaseUsage], // 416
-        [SysMLv2Parser.RULE_analysisCaseDefinition, SysMLElementKind.AnalysisCaseDef], // 413
-        [SysMLv2Parser.RULE_analysisCaseUsage, SysMLElementKind.AnalysisCaseUsage], // 414
+        [SysMLv2Parser.RULE_viewRenderingUsage, SysMLElementKind.RenderingUsage],    // 416
+        [SysMLv2Parser.RULE_viewUsage, SysMLElementKind.ViewUsage],                 // 417
+        [SysMLv2Parser.RULE_viewpointUsage, SysMLElementKind.ViewpointUsage],       // 424
+        [SysMLv2Parser.RULE_caseDefinition, SysMLElementKind.CaseDef],              // 397
+        [SysMLv2Parser.RULE_caseUsage, SysMLElementKind.CaseUsage],                 // 398
+        [SysMLv2Parser.RULE_verificationCaseDefinition, SysMLElementKind.VerificationCaseDef], // 405
+        [SysMLv2Parser.RULE_verificationCaseUsage, SysMLElementKind.VerificationCaseUsage], // 406
+        [SysMLv2Parser.RULE_analysisCaseDefinition, SysMLElementKind.AnalysisCaseDef], // 403
+        [SysMLv2Parser.RULE_analysisCaseUsage, SysMLElementKind.AnalysisCaseUsage], // 404
     ],
 };
 
