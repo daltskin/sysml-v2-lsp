@@ -127,6 +127,22 @@ const REFERENCE_SHORTHAND_RULES = new RuleSet({
         SysMLv2Parser.RULE_exhibitStateUsage,             // 360
         SysMLv2Parser.RULE_framedConcernUsage,            // 394
         SysMLv2Parser.RULE_includeUseCaseUsage,           // 421
+        SysMLv2Parser.RULE_assertConstraintUsage,         // 383 (7.20.3)
+        SysMLv2Parser.RULE_requirementConstraintUsage,    // 392 (7.21.2, 8.2.2.21.2)
+        SysMLv2Parser.RULE_satisfyRequirementUsage,       // 400 (7.21.4, 8.2.2.20)
+    ],
+});
+
+/**
+ * The usages whose shorthand reference (`assert c;`, `assume c;`, `satisfy r;`, `satisfy r by p;`)
+ * is their only type: it is read from its own production, its reference subsetting, never from
+ * the text of the declaration.
+ */
+const SHORTHAND_REFERENCE_TYPE_RULES = new RuleSet({
+    sysml: [
+        SysMLv2Parser.RULE_assertConstraintUsage,         // 383 (7.20.3)
+        SysMLv2Parser.RULE_requirementConstraintUsage,    // 392 (7.21.2, 8.2.2.21.2)
+        SysMLv2Parser.RULE_satisfyRequirementUsage,       // 400 (7.21.4, 8.2.2.20)
     ],
 });
 
@@ -1185,6 +1201,12 @@ export class SymbolTable {
         const flowDetails = isFlowUsage(kind)
             ? this.extractFlowDetails(ctx)
             : undefined;
+        const satisfaction = kind === SysMLElementKind.SatisfyRequirementUsage
+            ? this.extractSatisfaction(ctx)
+            : undefined;
+        const requirementKind = kind === SysMLElementKind.RequirementConstraintUsage
+            ? this.requirementConstraintKindOf(ctx)
+            : undefined;
 
         const effectiveName = this.effectiveNames?.get(rangeKey(range));
         const declaredName = effectiveName ? effectiveName.name
@@ -1303,6 +1325,8 @@ export class SymbolTable {
             source: transition?.source,
             target: transition?.target,
             flowDetails,
+            satisfaction,
+            requirementKind,
             transitionTrigger: transition?.trigger,
             controlFlows: controlFlows && controlFlows.length > 0 ? controlFlows : undefined,
             children: [],
@@ -1393,6 +1417,40 @@ export class SymbolTable {
         }
 
         return { declaredName, shortName, source, target, trigger };
+    }
+
+    /**
+     * A satisfy requirement usage's requirement and `by` subject (SysML 8.2.2.20): the typing of its
+     * declaration (`satisfy requirement sr : RD`), or its shorthand reference (`satisfy viewpoint1;`,
+     * `satisfy RD by p;`), and the subject's reference expression (7.21.4). Read from the parse tree only.
+     */
+    private extractSatisfaction(ctx: ParserRuleContext): SysMLSymbol['satisfaction'] {
+        const declaration = this.findOwnHeaderRule(ctx, this.language.grammar.sysmlRule(SysMLv2Parser.RULE_usageDeclaration));
+        const reference = this.findOwnHeaderRule(ctx, this.language.grammar.kermlRule(KerMLParser.RULE_ownedReferenceSubsetting));
+        const requirement = declaration
+            ? this.extractTypeNames(declaration)[0]
+            : reference ? this.cleanTransitionText(reference.getText()) : undefined;
+        const subjectMember = this.findOwnHeaderRule(ctx, this.language.grammar.sysmlRule(SysMLv2Parser.RULE_satisfactionSubjectMember));
+        const subjectExpression = subjectMember
+            ? this.findRuleContext(subjectMember, this.language.grammar.sysmlRule(SysMLv2Parser.RULE_satisfactionReferenceExpression))
+            : undefined;
+        const subject = subjectExpression ? this.cleanTransitionText(subjectExpression.getText()) : undefined;
+        return { requirement, subject };
+    }
+
+    /**
+     * The kind of an assumed or required constraint usage (SysML 8.3.21.6): `assume` gives an
+     * assumption, `require` a requirement (7.21.2, 8.2.2.21.1 `RequirementKind`). Read from the
+     * member that owns the usage, never from its body.
+     */
+    private requirementConstraintKindOf(ctx: ParserRuleContext): 'assumption' | 'requirement' | undefined {
+        const member = ctx.parent;
+        if (!(member instanceof ParserRuleContext)) return undefined;
+        if (!this.language.grammar.is(member, this.language.grammar.sysmlRule(SysMLv2Parser.RULE_requirementConstraintMember))) return undefined;
+        const keyword = this.childRule(member, this.language.grammar.sysmlRule(SysMLv2Parser.RULE_requirementKind))?.getText();
+        if (keyword === 'assume') return 'assumption';
+        if (keyword === 'require') return 'requirement';
+        return undefined;
     }
 
     /** Extract the payload type and both endpoint paths from a flow declaration. */
@@ -2254,6 +2312,10 @@ export class SymbolTable {
         // The fallback below reads SysML's textual notation; a KerML
         // declaration's types come from its parse tree only.
         if (names.length > 0 || this.language.id === 'kerml') return names;
+        // A shorthand reference is the usage's type, read as a reference subsetting (see
+        // SHORTHAND_REFERENCE_TYPE_RULES); the text below would read its `by` clause as a name.
+        if (SHORTHAND_REFERENCE_TYPE_RULES.has(this.language.grammar, ctx.ruleIndex)
+            && this.findOwnHeaderRule(ctx, this.language.grammar.kermlRule(KerMLParser.RULE_ownedReferenceSubsetting))) return names;
 
         // Fallback: regex on the declaration portion only (before '{').
         // This avoids matching types from nested body content.

@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Added
+
+- An assert constraint usage, a requirement's assumed or required constraint, and a satisfy requirement usage are elements of their own kinds in `sysml/model` (`assert constraint`, `constraint`, `satisfy requirement`), with their names, typings and body members (SysML 7.20.3, 7.21.2, 7.21.4).
+- An assumed or required constraint of a requirement has a `requirementKind` attribute in `sysml/model`: `assumption` (`assume`) or `requirement` (`require`) (SysML 8.3.21.6, 8.3.21.7).
+
+### Fixed
+
+- The body members of an assert constraint, an assumed or required constraint and a satisfy requirement are members of that element, not of the element around it: a redefinition there no longer makes its owner ambiguous (SysML 7.20.3, 7.21.2).
+- A satisfy requirement usage is a `satisfy` relationship from its parse tree: its requirement is the typing of its declaration (`satisfy requirement x : R`) or its shorthand reference, its source the `by` subject, else its owner (SysML 7.21.4, 7.26.2). It is reported once, and never for a usage without a requirement.
+
 ## [0.49.0]
 
 ### Added

@@ -159,6 +159,8 @@ export interface SysMLElementDTO {
      *   'action', 'action def', 'state', 'state def',
      *   'requirement', 'requirement def',
      *   'constraint', 'constraint def',
+     *   'requirement constraint',
+     *   'assert constraint', 'satisfy requirement',
      *   'use case', 'use case def',
      *   'attribute', 'attribute def',
      *   'connection', 'connection def',
@@ -246,6 +248,8 @@ export interface SysMLElementDTO {
      *   isMessage     – true for a flow usage declared as a message (`message`,
      *                   SysML 8.2.2.16 `Message`); a flow's `type` is 'flow' either way
      *   direction     – Feature direction: 'in' | 'out' | 'inout'
+     *   requirementKind – 'assumption' | 'requirement' for an assumed or required
+     *                   constraint of a requirement (SysML 8.3.21.6, `assume` / `require`)
      *   isReturn      – true for a result parameter (`return`, SysML 8.2.2.19
      *                   `ReturnParameterMember`); its direction is 'out'
      *   multiplicity  – Multiplicity string (e.g., "0..1", "1..*")

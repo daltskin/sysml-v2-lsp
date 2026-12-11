@@ -65,6 +65,7 @@ export function toSysMLSymbolKind(kind: SysMLElementKind | KerMLElementKind): Sy
         // Requirements → Object
         case SysMLElementKind.RequirementDef:
         case SysMLElementKind.RequirementUsage:
+        case SysMLElementKind.SatisfyRequirementUsage:
         case SysMLElementKind.ConcernDef:
         case SysMLElementKind.ConcernUsage:
         case SysMLElementKind.ActorUsage:
@@ -75,6 +76,8 @@ export function toSysMLSymbolKind(kind: SysMLElementKind | KerMLElementKind): Sy
         // Constraints → Constant (boolean-valued)
         case SysMLElementKind.ConstraintDef:
         case SysMLElementKind.ConstraintUsage:
+        case SysMLElementKind.AssertConstraintUsage:
+        case SysMLElementKind.RequirementConstraintUsage:
             return SymbolKind.Constant;
 
         // Items → Struct (physical things, data)

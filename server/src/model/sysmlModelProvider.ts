@@ -401,6 +401,9 @@ export class SysMLModelProvider {
         if (symbol.isReturn) {
             attributes['isReturn'] = true;
         }
+        if (symbol.requirementKind) {
+            attributes['requirementKind'] = symbol.requirementKind;
+        }
 
         // Multiplicity from the element's own declaration, never a nested element's
         if (symbol.multiplicity) {
@@ -538,6 +541,7 @@ export class SysMLModelProvider {
         context: ModelContext,
     ): RelationshipDTO[] {
         const symbols = symbolTable.getSymbolsForUri(uri);
+        const symbolsById = new Map(symbols.map(s => [s.symbolId, s] as const));
         const relationships: RelationshipDTO[] = [];
 
         for (const symbol of symbols) {
@@ -605,6 +609,11 @@ export class SysMLModelProvider {
             const elementText = this.getElementText(symbol, lines);
             const additionalRels = this.extractKeywordRelationships(symbol, elementText);
             relationships.push(...additionalRels);
+
+            // A satisfy requirement usage (SysML 7.21.4): its requirement, from its
+            // parse tree; its source, the `by` subject, else the usage's owner.
+            const satisfy = this.satisfyRelationship(symbol, symbolsById, context);
+            if (satisfy) relationships.push(satisfy);
         }
 
         // Scan for standalone satisfy/verify statements that aren't part of any
@@ -1400,12 +1409,31 @@ export class SysMLModelProvider {
     }
 
     /**
-     * Scan full source text for standalone `satisfy X by Y` and `verify X by Y`
+     * The satisfy relationship of a satisfy requirement usage (SysML 7.21.4): its requirement is its
+     * target, its `by` subject its source, else its owner. Undefined for a usage without a requirement.
+     */
+    private satisfyRelationship(symbol: SysMLSymbol, symbolsById: Map<string, SysMLSymbol>, context: ModelContext): RelationshipDTO | undefined {
+        const requirement = symbol.satisfaction?.requirement;
+        if (!requirement) return undefined;
+        // The requirement is one of the usage's own specializations (its typing, or its shorthand
+        // reference subsetting), so its target resolves as theirs does.
+        const requirementSpecialization = symbol.ownedSpecializations?.find(s => s.kind === 'typing' || s.kind === 'referenceSubsetting');
+        const targetId = requirementSpecialization ? context.targetIdOf(requirementSpecialization) : undefined;
+        const target = { target: requirement, ...(targetId !== undefined ? { targetId } : {}) };
+        const subject = symbol.satisfaction?.subject;
+        const owner = symbol.parentId ? symbolsById.get(symbol.parentId) : undefined;
+        if (subject) return { type: 'satisfy', language: 'sysml', source: subject, ...target };
+        if (owner) return { type: 'satisfy', language: 'sysml', source: nameText(owner), sourceId: owner.symbolId, ...target };
+        return { type: 'satisfy', language: 'sysml', ...target };
+    }
+
+    /**
+     * Scan full source text for standalone `verify X by Y`
      * statements that aren't nested inside another symbol's declaration.
      */
     private extractStandaloneSatisfyVerify(text: string): RelationshipDTO[] {
         const rels: RelationshipDTO[] = [];
-        const keywords = ['satisfy', 'verify'] as const;
+        const keywords = ['verify'] as const;
 
         for (const kw of keywords) {
             const positions = findWordPositions(text, kw);
@@ -1442,29 +1470,6 @@ export class SysMLModelProvider {
         const fromElement = { source: nameText(element), sourceId: element.symbolId };
         elementText = stripComments(elementText);
         const rels: RelationshipDTO[] = [];
-
-        // satisfy: `satisfy [requirement] X [by Y]`
-        const satisfyPositions = findWordPositions(elementText, 'satisfy');
-        if (satisfyPositions.length > 0) {
-            let pos = skipWS(elementText, satisfyPositions[0].afterPos);
-            // Skip optional 'requirement' keyword
-            const [nextWord, afterWord] = readNameOrQuoted(elementText, pos);
-            if (nextWord === 'requirement') {
-                pos = skipWS(elementText, afterWord);
-            }
-            const [reqName, afterReq] = readNameOrQuoted(elementText, pos);
-            if (reqName && reqName !== 'requirement') {
-                // Check for 'by <satisfier>' clause
-                let satisfier: Pick<RelationshipDTO, 'source' | 'sourceId'> = fromElement;
-                const byPos = skipWS(elementText, afterReq);
-                const [byWord, afterBy] = readIdent(elementText, byPos);
-                if (byWord === 'by') {
-                    const [byTarget] = readNameOrQuoted(elementText, skipWS(elementText, afterBy));
-                    if (byTarget) satisfier = { source: byTarget };
-                }
-                rels.push({ type: 'satisfy', language: 'sysml', ...satisfier, target: reqName });
-            }
-        }
 
         // verify: `verify [requirement] X [by Y]`
         const verifyPositions = findWordPositions(elementText, 'verify');
