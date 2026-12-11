@@ -5,6 +5,9 @@
 ### Added
 
 - Element kind `event occurrence` (metaclass `EventOccurrenceUsage`) for `sysml/model` and document symbols.
+- `sysml/model` reports a KerML type's and feature's prefix as for a SysML element: `direction`, and in `modifier` the other words as written (`abstract`, `derived`, `composite`, `portion`, `var`, `const`, `end`; KerML 8.2.4.1.1 `TypePrefix`, 8.2.4.3.1 `BasicFeaturePrefix`, `EndFeaturePrefix`). An end feature's owned cross feature keeps its prefix to itself. A KerML connector's, binding's and succession's `ordered` and `nonunique` are reported also when it has ends.
+- A KerML connector's, binding connector's and succession's two ends are a `connection`, `binding` or `succession` relationship (KerML 8.2.5.5), and give an anonymous one its display name (`a→b`, `a-b-c`). An n-ary connector gives no relationship, as a SysML one doesn't.
+- A KerML flow and succession flow get `flowSource`, `flowTarget`, `itemType` and `flowType`, and a `flow` or `succession` relationship, as a SysML flow does (KerML 8.2.5.9.2). A KerML flow's own typing stays in `partType`. An anonymous KerML flow is shown by its ends (`a.e1→b.e2`), as a SysML one is.
 
 ### Fixed
 

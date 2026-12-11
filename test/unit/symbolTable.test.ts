@@ -2080,6 +2080,10 @@ describe('isAnonymous and displayName', () => {
         ['connect a.p to b.p;', 'a.p→b.p'],
         ['connect (a.p, b.p, c.p);', 'a.p-b.p-c.p'],
         ['connect e ::> a.p to b.p;', 'a.p→b.p'],
+        ['connect [1] a.p to [0..*] b.p;', 'a.p→b.p'],
+        ['connect e references a.p to f ::> b.p;', 'a.p→b.p'],
+        ['interface connect [1] a.p to [0..*] b.p;', 'a.p→b.p'],
+        ['interface connect (a.p, [1] b.p, c.p);', 'a.p-b.p-c.p'],
         ['allocate a to b;', 'a→b'],
         ['state def S { state s1; state s2; transition first s1 then s2; }', 's1→s2'],
     ])('shows `%s` as `%s`', async (body, shown) => {
