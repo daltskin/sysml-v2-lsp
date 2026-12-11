@@ -228,6 +228,10 @@ const SYSML_RULE_KINDS: RuleKinds = {
         // `isIndividual` (8.2.2.9.1 IndividualDefinition, 8.2.2.9.2 IndividualUsage).
         [SysMLv2Parser.RULE_individualDefinition, SysMLElementKind.OccurrenceDef],  // 233
         [SysMLv2Parser.RULE_individualUsage, SysMLElementKind.OccurrenceUsage],     // 237
+        // `event occurrence e;`, `event a.b;` (7.9.5, 8.2.2.9.2 EventOccurrenceUsage). The
+        // short form is not named after the event it references: unlike a perform action
+        // usage (8.3.17.14), an EventOccurrenceUsage keeps the default naming feature (8.3.9.2).
+        [SysMLv2Parser.RULE_eventOccurrenceUsage, SysMLElementKind.EventOccurrenceUsage], // 240
         [SysMLv2Parser.RULE_renderingDefinition, SysMLElementKind.RenderingDef],    // 435
         [SysMLv2Parser.RULE_viewUsage, SysMLElementKind.ViewUsage],                 // 427
         [SysMLv2Parser.RULE_viewpointUsage, SysMLElementKind.ViewpointUsage],       // 434

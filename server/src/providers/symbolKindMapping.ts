@@ -62,6 +62,10 @@ export function toSysMLSymbolKind(kind: SysMLElementKind | KerMLElementKind): Sy
         case SysMLElementKind.TransitionUsage:
             return SymbolKind.Event;
 
+        // Event occurrences → Event (an occurrence occurring within another, 7.9.5)
+        case SysMLElementKind.EventOccurrenceUsage:
+            return SymbolKind.Event;
+
         // Requirements → Object
         case SysMLElementKind.RequirementDef:
         case SysMLElementKind.RequirementUsage:

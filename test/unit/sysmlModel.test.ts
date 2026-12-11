@@ -14,19 +14,18 @@ describe('SysML Model Provider', () => {
     /**
      * Helper: build a model response for inline SysML text.
      */
-    async function getModelForText(text: string, scopes?: string[]) {
+    async function getModelForText(text: string, scopes?: string[], uri = 'test://model-test.sysml') {
         const { parseDocument } = await import('../../server/src/parser/parseDocument.js');
         const { DocumentManager } = await import('../../server/src/documentManager.js');
         const { SysMLModelProvider } = await import('../../server/src/model/sysmlModelProvider.js');
 
-        const uri = 'test://model-test.sysml';
         const docManager = new DocumentManager();
 
         // Simulate document open by parsing and injecting into the cache
         parseDocument(text);
         // Use the internal parse method by creating a mock TextDocument
         const { TextDocument } = await import('vscode-languageserver-textdocument');
-        const doc = TextDocument.create(uri, 'sysml', 1, text);
+        const doc = TextDocument.create(uri, uri.endsWith('.kerml') ? 'kerml' : 'sysml', 1, text);
         // We need to wire documents; use parse directly via the manager
         docManager.parse(doc);
 
@@ -435,6 +434,9 @@ package Test {
             const vehicle = model.elements!.find(e => e.name === 'Test')!.children.find(e => e.name === 'Vehicle');
             const message = vehicle?.children.find(e => e.name === 'm1');
             expect(message?.type).toBe('flow');
+            // Its events are elements too (8.3.9.2 EventOccurrenceUsage).
+            const tank = vehicle?.children.find(e => e.name === 'tank');
+            expect(tank?.children.map(e => [e.name, e.type])).toEqual([['fuelSent', 'event occurrence']]);
             expect(model.relationships!.filter(r => r.type === 'flow')).toEqual([
                 expect.objectContaining({ source: 'tank.fuelSent', target: 'engine.fuelReceived', name: 'Fuel', symbolId: message!.symbolId }),
             ]);
@@ -2415,6 +2417,242 @@ package Demo {
             });
         });
 
+        describe('KerML type and feature prefix (KerML 8.2.4.1.1 TypePrefix, 8.2.4.3.1 BasicFeaturePrefix, EndFeaturePrefix)', () => {
+            const KERML_URI = 'test://model-test.kerml';
+            const find = (elements: any[], path: string[]): any =>
+                path.reduce((found, name) => found?.children.find((e: { name: string }) => e.name === name),
+                    { children: elements });
+            const NO_PREFIX = { modifier: undefined, direction: undefined, ordered: undefined, nonunique: undefined };
+            const prefixOf = (element: any) => ({
+                modifier: element.attributes['modifier'],
+                direction: element.attributes['direction'],
+                ordered: element.attributes['ordered'],
+                nonunique: element.attributes['nonunique'],
+            });
+
+            it('reports each feature prefix word, with and without the feature keyword', async () => {
+                const model = await getModelForText(`
+package M {
+    class A;
+    class S {
+        in feature f1 : A;
+        out feature f2 : A;
+        inout feature f3 : A;
+        derived feature f4 : A;
+        abstract feature f5 : A;
+        composite feature f6 : A;
+        portion feature f7 : A;
+        var feature f8 : A;
+        const feature f9 : A;
+        in g1 : A;
+        derived g2 : A;
+        const g3 : A;
+        feature plain : A;
+    }
+    assoc As {
+        end feature e1 : A;
+        const end feature e2 : A;
+        end e3 : A;
+    }
+}
+`, ['elements'], KERML_URI);
+                const expected: Record<string, object> = {
+                    f1: { direction: 'in' }, f2: { direction: 'out' }, f3: { direction: 'inout' },
+                    f4: { modifier: 'derived' }, f5: { modifier: 'abstract' }, f6: { modifier: 'composite' },
+                    f7: { modifier: 'portion' }, f8: { modifier: 'var' }, f9: { modifier: 'const' },
+                    g1: { direction: 'in' }, g2: { modifier: 'derived' }, g3: { modifier: 'const' },
+                    plain: {},
+                };
+                for (const [name, prefix] of Object.entries(expected)) {
+                    expect(prefixOf(find(model.elements!, ['M', 'S', name])), name).toEqual({ ...NO_PREFIX, ...prefix });
+                }
+                expect(prefixOf(find(model.elements!, ['M', 'As', 'e1']))).toEqual({ ...NO_PREFIX, modifier: 'end' });
+                expect(prefixOf(find(model.elements!, ['M', 'As', 'e2']))).toEqual({ ...NO_PREFIX, modifier: 'const, end' });
+                expect(prefixOf(find(model.elements!, ['M', 'As', 'e3']))).toEqual({ ...NO_PREFIX, modifier: 'end' });
+            });
+
+            it('reports all words of a basic feature prefix together, in written order', async () => {
+                const model = await getModelForText(`
+package M {
+    class A;
+    class S {
+        in derived abstract composite var feature c1 : A;
+        out derived abstract portion const feature c2 : A [*] ordered nonunique;
+        inout composite const c3 : A;
+    }
+}
+`, ['elements'], KERML_URI);
+                expect(prefixOf(find(model.elements!, ['M', 'S', 'c1']))).toEqual({ ...NO_PREFIX, direction: 'in', modifier: 'derived, abstract, composite, var' });
+                expect(prefixOf(find(model.elements!, ['M', 'S', 'c2'])))
+                    .toEqual({ direction: 'out', modifier: 'derived, abstract, portion, const', ordered: true, nonunique: true });
+                expect(prefixOf(find(model.elements!, ['M', 'S', 'c3']))).toEqual({ ...NO_PREFIX, direction: 'inout', modifier: 'composite, const' });
+            });
+
+            it('reports abstract on every kind with a type prefix', async () => {
+                const model = await getModelForText(`
+package M {
+    abstract type T1;
+    abstract classifier T2;
+    abstract datatype T3;
+    abstract class T4;
+    abstract struct T5;
+    abstract assoc T6;
+    abstract assoc struct T7;
+    abstract behavior T8;
+    abstract function T9;
+    abstract predicate T10;
+    abstract interaction T11;
+    abstract metaclass T12;
+    class T13;
+}
+`, ['elements'], KERML_URI);
+                for (let i = 1; i <= 12; i++) {
+                    expect(prefixOf(find(model.elements!, ['M', `T${i}`])), `T${i}`).toEqual({ ...NO_PREFIX, modifier: 'abstract' });
+                }
+                expect(prefixOf(find(model.elements!, ['M', 'T13']))).toEqual(NO_PREFIX);
+            });
+
+            it('reports the prefix of every kind with a feature prefix', async () => {
+                const model = await getModelForText(`
+package M {
+    class A { feature e1; feature e2; }
+    behavior S {
+        feature a : A; feature b : A;
+        in step k1;
+        derived expr k2;
+        abstract bool k3;
+        const inv k4 { true }
+        composite connector k5 from a to b;
+        portion binding k6 of a = b;
+        var succession k7 first a then b;
+        derived flow k8 from a.e1 to b.e2;
+        out succession flow k9 from a.e1 to b.e2;
+    }
+}
+`, ['elements'], KERML_URI);
+                const expected: Record<string, object> = {
+                    k1: { direction: 'in' }, k2: { modifier: 'derived' }, k3: { modifier: 'abstract' },
+                    k4: { modifier: 'const' }, k5: { modifier: 'composite' }, k6: { modifier: 'portion' },
+                    k7: { modifier: 'var' }, k8: { modifier: 'derived' }, k9: { direction: 'out' },
+                };
+                for (const [name, prefix] of Object.entries(expected)) {
+                    expect(prefixOf(find(model.elements!, ['M', 'S', name])), name).toEqual({ ...NO_PREFIX, ...prefix });
+                }
+            });
+
+            it('reads no prefix word from prefix metadata, and still reports the metadata', async () => {
+                const model = await getModelForText(`
+package M {
+    metaclass Mc;
+    class A;
+    abstract #Mc class C;
+    class S {
+        in #Mc feature x : A;
+        in #Mc y : A;
+    }
+}
+`, ['elements'], KERML_URI);
+                const c = find(model.elements!, ['M', 'C']);
+                expect(prefixOf(c)).toEqual({ ...NO_PREFIX, modifier: 'abstract' });
+                expect(c.attributes['metadataAnnotations']).toBe('Mc');
+                for (const name of ['x', 'y']) {
+                    const feature = find(model.elements!, ['M', 'S', name]);
+                    expect(prefixOf(feature), name).toEqual({ ...NO_PREFIX, direction: 'in' });
+                    expect(feature.attributes['metadataAnnotations'], name).toBe('Mc');
+                }
+            });
+
+            it('does not credit an end feature with its owned cross feature\'s prefix (KerML 8.2.4.3.1 OwnedCrossFeature)', async () => {
+                const model = await getModelForText(`
+package M {
+    class A;
+    assoc As {
+        const end in derived abstract composite var x : A [*] ordered feature e : A;
+        end out cx : A feature f : A;
+    }
+}
+`, ['elements'], KERML_URI);
+                expect(prefixOf(find(model.elements!, ['M', 'As', 'e']))).toEqual({ ...NO_PREFIX, modifier: 'const, end' });
+                expect(prefixOf(find(model.elements!, ['M', 'As', 'f']))).toEqual({ ...NO_PREFIX, modifier: 'end' });
+            });
+
+            it('reads no prefix word from a name or reference spelled like one', async () => {
+                const model = await getModelForText(`
+package M {
+    class A;
+    abstract class 'abstract';
+    class S {
+        feature 'in' : A;
+        feature 'const' : A;
+        'var' : A;
+        feature r :> 'in', 'const';
+        feature t : 'abstract';
+    }
+}
+`, ['elements'], KERML_URI);
+                expect(prefixOf(find(model.elements!, ['M', 'abstract']))).toEqual({ ...NO_PREFIX, modifier: 'abstract' });
+                for (const name of ['in', 'const', 'var', 'r', 't']) {
+                    expect(prefixOf(find(model.elements!, ['M', 'S', name])), name).toEqual(NO_PREFIX);
+                }
+            });
+
+            it('reads no prefix word from a comment, note or documentation', async () => {
+                const model = await getModelForText(`
+package M {
+    class A;
+    class S {
+        in // const end
+        derived feature x : A;
+        // in derived
+        feature y : A;
+    }
+    class D {
+        doc /* in derived abstract const */
+        comment /* out var composite end */
+    }
+}
+`, ['elements'], KERML_URI);
+                expect(prefixOf(find(model.elements!, ['M', 'S', 'x']))).toEqual({ ...NO_PREFIX, direction: 'in', modifier: 'derived' });
+                expect(prefixOf(find(model.elements!, ['M', 'S', 'y']))).toEqual(NO_PREFIX);
+                expect(prefixOf(find(model.elements!, ['M', 'D']))).toEqual(NO_PREFIX);
+            });
+
+            it('does not credit an element with the prefix of a feature its declaration or body owns', async () => {
+                const model = await getModelForText(`
+package M {
+    class A { feature e1; feature e2; }
+    class S {
+        feature a : A; feature b : A;
+        feature w : A = { in derived abstract composite var feature q : A [*] ordered nonunique; q };
+        connector k from a to b { out derived portion const feature m : A [*] ordered nonunique; }
+        flow fl from a.e1 to b.e2 { inout abstract var feature n : A [*] ordered; }
+    }
+    function F { in derived var x : A [*] ordered nonunique; return out composite const r : A [*] ordered; }
+    behavior B { inv iv { in derived feature z : A [*] ordered; true } }
+}
+`, ['elements'], KERML_URI);
+                for (const path of [['M', 'S', 'w'], ['M', 'S', 'k'], ['M', 'S', 'fl'], ['M', 'F'], ['M', 'B', 'iv']]) {
+                    expect(prefixOf(find(model.elements!, path)), path.join('::')).toEqual(NO_PREFIX);
+                }
+                expect(prefixOf(find(model.elements!, ['M', 'S', 'k', 'm'])))
+                    .toEqual({ direction: 'out', modifier: 'derived, portion, const', ordered: true, nonunique: true });
+                expect(prefixOf(find(model.elements!, ['M', 'F', 'x'])))
+                    .toEqual({ direction: 'in', modifier: 'derived, var', ordered: true, nonunique: true });
+            });
+
+            it('does not credit an owner with a member\'s prefix', async () => {
+                const model = await getModelForText(`
+package M {
+    class C { in derived feature x; }
+    feature f { const end feature y; }
+}
+`, ['elements'], KERML_URI);
+                expect(prefixOf(find(model.elements!, ['M', 'C']))).toEqual(NO_PREFIX);
+                expect(prefixOf(find(model.elements!, ['M', 'f']))).toEqual(NO_PREFIX);
+                expect(prefixOf(find(model.elements!, ['M', 'C', 'x']))).toEqual({ ...NO_PREFIX, direction: 'in', modifier: 'derived' });
+            });
+        });
+
         describe('usage value (SysML 8.2.2.6.2 ValuePart, FeatureValue)', () => {
             const text = `
 package Demo {
@@ -2928,6 +3166,28 @@ package Demo {
                 expect(specializationsOf(model, ['Demo', 'S2', 'run'])).toEqual([['referenceSubsetting', 'run', undefined]]);
                 const framed = find(model, ['Demo', 'R2']).children[0];
                 expect(framed.relationships.map((r: any) => [r.type, r.target])).toEqual([['referenceSubsetting', 'cn']]);
+            });
+
+            it('reports the event an event occurrence usage references as its reference subsetting, in short and long form (8.2.2.9.2)', async () => {
+                const model = await getModelForText(`
+package Demo {
+    part pub { occurrence target; }
+    part def Base { event occurrence sent; }
+    part def Client :> Base {
+        event pub.target;
+        event pub.target :>> sent;
+        event occurrence references pub.target;
+    }
+}
+`, ['elements']);
+                const target = find(model, ['Demo', 'pub', 'target']);
+                const events = find(model, ['Demo', 'Client']).children
+                    .map((e: any) => [e.name, e.relationships.filter((r: any) => SPECIALIZATION_TYPES.includes(r.type)).map((r: any) => [r.type, r.target, r.targetId])]);
+                expect(events).toEqual([
+                    ['', [['referenceSubsetting', 'pub.target', target.symbolId]]],
+                    ['sent', [['referenceSubsetting', 'pub.target', target.symbolId], ['redefinition', 'sent', find(model, ['Demo', 'Base', 'sent']).symbolId]]],
+                    ['', [['referenceSubsetting', 'pub.target', target.symbolId]]],
+                ]);
             });
 
             it('reports a shorthand\'s reference before its own specializations (independent review, F1)', async () => {
@@ -3710,6 +3970,238 @@ package Test {
             const rels = model.relationships!;
             const specs = rels.filter(r => r.type === 'specializes' && r.target === 'Base');
             expect(specs.length).toBeGreaterThanOrEqual(2);
+        });
+
+        describe('KerML connectors, bindings, successions and flows (KerML 8.2.5.5, 8.2.5.9.2)', () => {
+            const KERML_URI = 'test://model-test.kerml';
+            const head = `
+package M {
+    class A { feature e1; feature e2; }
+    class S {
+        feature a : A; feature b : A; feature c : A; feature x : A;
+`;
+            const tail = `
+    }
+}
+`;
+            /** The relationships of `type` of the KerML members `body` declares. */
+            const relationshipsOf = async (body: string, type: string) => {
+                const model = await getModelForText(head + body + tail, ['relationships'], KERML_URI);
+                // A missing `name` stays missing, so it differs from an empty one.
+                return model.relationships!.filter(r => r.type === type)
+                    .map(r => ({ source: r.source, target: r.target, ...('name' in r ? { name: r.name } : {}), language: r.language }));
+            };
+            /** The elements of the KerML members `body` declares, by name, else display name. */
+            const elementsOf = async (body: string) => {
+                const model = await getModelForText(head + body + tail, ['elements'], KERML_URI);
+                const s = model.elements![0].children.find((e: any) => e.name === 'S')!;
+                return new Map<string, any>(s.children.map((e: any) => [e.name || e.displayName, e]));
+            };
+            const end = (source: string, target: string, name?: string) =>
+                ({ source, target, ...(name === undefined ? {} : { name }), language: 'kerml' });
+
+            it('relates a binary connector\'s ends, in each declaration form', async () => {
+                expect(await relationshipsOf(`
+        connector a to b;
+        connector c1 : A from a to b;
+        connector all from a to b;
+        connector c2 from [1] a to [0..*] b;
+        connector c3 from e ::> a to f references b;
+        connector c4 from a.e1 to S::b;
+`, 'connection')).toEqual([
+                    // An anonymous connector is named by its empty name, as a SysML connection is.
+                    end('a', 'b', ''), end('a', 'b', 'c1'), end('a', 'b', ''), end('a', 'b', 'c2'), end('a', 'b', 'c3'), end('a.e1', 'S::b', 'c4'),
+                ]);
+            });
+
+            it('reads ends spelled like keywords as names', async () => {
+                expect(await relationshipsOf('        connector \'var\' to \'const\';\n        connector k from \'in\'.e1 to \'end\';\n', 'connection'))
+                    .toEqual([end("'var'", "'const'", ''), end("'in'.e1", "'end'", 'k')]);
+            });
+
+            it('reports the multiplicity part of a connector, binding and succession with ends, never an end\'s', async () => {
+                const elements = await elementsOf(`
+        connector co [0..1] ordered from a to b;
+        connector cn [1] nonunique (a, b, c);
+        binding bo [1] nonunique of a = b;
+        succession so [1] ordered first a then b;
+        connector ce [1] from [0..*] a to [1..*] b;
+        connector cx from [0..*] a to b;
+`);
+                const attributesOf = (name: string) => {
+                    const { multiplicity, ordered, nonunique } = elements.get(name).attributes;
+                    return { multiplicity, ordered, nonunique };
+                };
+                expect(attributesOf('co')).toEqual({ multiplicity: '0..1', ordered: true, nonunique: undefined });
+                expect(attributesOf('cn')).toEqual({ multiplicity: '1', ordered: undefined, nonunique: true });
+                expect(attributesOf('bo')).toEqual({ multiplicity: '1', ordered: undefined, nonunique: true });
+                expect(attributesOf('so')).toEqual({ multiplicity: '1', ordered: true, nonunique: undefined });
+                expect(attributesOf('ce')).toEqual({ multiplicity: '1', ordered: undefined, nonunique: undefined });
+                expect(attributesOf('cx')).toEqual({ multiplicity: undefined, ordered: undefined, nonunique: undefined });
+            });
+
+            it('gives an n-ary connector a display name from its ends, but no relationship', async () => {
+                expect(await relationshipsOf('        connector n : A (a, b, c);\n        connector (a, b, c);\n', 'connection')).toEqual([]);
+                const elements = await elementsOf('        connector (a, b, c);\n');
+                expect(elements.has('a-b-c')).toBe(true);
+            });
+
+            it('relates a binding connector\'s ends, never its own reference subsetting', async () => {
+                expect(await relationshipsOf(`
+        binding a = b;
+        binding of a = b;
+        binding bd of a.e1 = b.e2;
+        binding bx ::> x of a = b;
+`, 'binding')).toEqual([end('a', 'b'), end('a', 'b'), end('a.e1', 'b.e2'), end('a', 'b')]);
+            });
+
+            it('relates a succession\'s ends', async () => {
+                expect(await relationshipsOf(`
+        succession a then b;
+        succession first a then b;
+        succession sc : A first a.e1 then b.e2;
+`, 'succession')).toEqual([end('a', 'b'), end('a', 'b'), end('a.e1', 'b.e2')]);
+            });
+
+            it('lists a connector\'s, binding\'s and succession\'s relationship with the element, too', async () => {
+                const elements = await elementsOf('        connector c from a to b;\n        binding bd of a = b;\n        succession sc first a then b;\n');
+                const own = (name: string) => elements.get(name).relationships
+                    .filter((r: any) => r.type !== 'typing')
+                    .map((r: any) => ({ type: r.type, source: r.source, target: r.target, symbolId: r.symbolId }));
+                expect(own('c')).toEqual([{ type: 'connection', source: 'a', target: 'b', symbolId: elements.get('c').symbolId }]);
+                expect(own('bd')).toEqual([{ type: 'binding', source: 'a', target: 'b', symbolId: elements.get('bd').symbolId }]);
+                expect(own('sc')).toEqual([{ type: 'succession', source: 'a', target: 'b', symbolId: elements.get('sc').symbolId }]);
+            });
+
+            it('follows a document\'s ends and prefixes as it is changed, closed and reopened, as a fresh server does', async () => {
+                const { DocumentManager } = await import('../../server/src/documentManager.js');
+                const { SysMLModelProvider } = await import('../../server/src/model/sysmlModelProvider.js');
+                const { TextDocument } = await import('vscode-languageserver-textdocument');
+                const uri = 'file:///w/lifetime.kerml';
+                /** The connections, and each member's prefix and display name, of a model. */
+                const summary = (model: any) => ({
+                    connections: model.relationships.filter((r: any) => r.type === 'connection' || r.type === 'binding')
+                        .map((r: any) => [r.type, r.source, r.target, r.name]),
+                    members: model.elements[0].children.find((e: any) => e.name === 'S').children
+                        .map((e: any) => [e.name || e.displayName, e.attributes['direction'], e.attributes['modifier'], e.attributes['ordered']]),
+                });
+                const steps: Array<{ version: number; body: string; close?: boolean }> = [
+                    { version: 1, body: '        in connector c from a to b;\n' },
+                    { version: 2, body: '        connector c [1] ordered (a, b, x);\n        derived binding of a = b;\n' },
+                    { version: 3, body: '        const connector from b to a;\n' },
+                    { version: 1, body: '        out derived connector k from x to a;\n        binding bd of b = x;\n', close: true },
+                ];
+                const reused = new DocumentManager();
+                const seen = [];
+                for (const { version, body, close } of steps) {
+                    if (close) reused.remove(uri);
+                    const text = head + body + tail;
+                    reused.parse(TextDocument.create(uri, 'kerml', version, text));
+                    const fresh = new DocumentManager();
+                    fresh.parse(TextDocument.create(uri, 'kerml', version, text));
+                    const got = summary(new SysMLModelProvider(reused).getModel(uri, version, ['elements', 'relationships'] as any));
+                    expect(got).toEqual(summary(new SysMLModelProvider(fresh).getModel(uri, version, ['elements', 'relationships'] as any)));
+                    seen.push(got);
+                }
+                // The steps differ, so a stale result would show.
+                expect(seen[0].connections).toEqual([['connection', 'a', 'b', 'c']]);
+                expect(seen[1].connections).toEqual([['binding', 'a', 'b', undefined]]);
+                expect(seen[2].connections).toEqual([['connection', 'b', 'a', '']]);
+                expect(seen[3].connections).toEqual([['connection', 'x', 'a', 'k'], ['binding', 'b', 'x', undefined]]);
+                expect(seen[1].members).toContainEqual(['c', undefined, undefined, true]);
+                expect(seen[1].members).toContainEqual(['a→b', undefined, 'derived', undefined]);
+                expect(seen[2].members).toContainEqual(['b→a', undefined, 'const', undefined]);
+                expect(seen[3].members).toContainEqual(['k', 'out', 'derived', undefined]);
+            });
+
+            it('relates nothing for a connector, binding or succession declared without ends', async () => {
+                const body = '        connector cc : A;\n        binding bb;\n        succession ss;\n';
+                for (const type of ['connection', 'binding', 'succession']) {
+                    expect(await relationshipsOf(body, type), type).toEqual([]);
+                }
+            });
+
+            it('names an anonymous connector, binding and succession after its ends', async () => {
+                const elements = await elementsOf('        connector from a to b.e1;\n        binding of a.e1 = c;\n        succession first c then x;\n');
+                expect([...elements.keys()]).toEqual(expect.arrayContaining(['a→b.e1', 'a.e1→c', 'c→x']));
+            });
+
+            it('reports a flow\'s ends, payload and own typing, as for a SysML flow', async () => {
+                const body = `
+        flow a.e1 to b.e2;
+        flow all a.e2 to b.e1;
+        flow e1 to e2;
+        flow f1 from a.e1 to b.e2;
+        flow f2 of A from a.e1 to b.e2;
+        flow f3 of p : A from a.e1 to b.e2;
+        flow f4 : A of A from a.e1 to b.e2;
+        flow f5;
+        flow f6 : A;
+`;
+                expect(await relationshipsOf(body, 'flow')).toEqual([
+                    // An anonymous flow without payload is named by its empty name, as a SysML flow is.
+                    end('a.e1', 'b.e2', ''), end('a.e2', 'b.e1', ''), end('e1', 'e2', ''),
+                    end('a.e1', 'b.e2', 'f1'), end('a.e1', 'b.e2', 'A'), end('a.e1', 'b.e2', 'A'), end('a.e1', 'b.e2', 'A'),
+                ]);
+                const elements = await elementsOf(body);
+                expect(elements.get('f1').attributes).toMatchObject({ flowSource: 'a.e1', flowTarget: 'b.e2' });
+                expect(elements.get('f2').attributes).toMatchObject({ itemType: 'A' });
+                expect(elements.get('f2').attributes['flowType']).toBeUndefined();
+                expect(elements.get('f3').attributes).toMatchObject({ itemType: 'A' });
+                // A KerML flow's own typing stays `partType`, and is `flowType` too.
+                expect(elements.get('f4').attributes).toMatchObject({ partType: 'A', flowType: 'A', itemType: 'A' });
+                expect(elements.get('f5').attributes['flowSource']).toBeUndefined();
+                expect(elements.get('f6').attributes).toMatchObject({ partType: 'A', flowType: 'A' });
+            });
+
+            it('relates a succession flow\'s ends as a succession', async () => {
+                expect(await relationshipsOf('        succession flow sf from a.e1 to b.e2;\n        succession flow a.e2 to b.e1;\n', 'succession'))
+                    .toEqual([end('a.e1', 'b.e2'), end('a.e2', 'b.e1')]);
+                expect(await relationshipsOf('        succession flow sf from a.e1 to b.e2;\n', 'flow')).toEqual([]);
+            });
+
+            it('gives an end member without its reference no ends, so the other ends never take its place', async () => {
+                expect(await relationshipsOf('        connector n1 (a, [1] , c);\n        connector n2 from a to [1] ;\n', 'connection')).toEqual([]);
+            });
+
+            it('gives a KerML element the grammar accepts in a SysML expression body the same attributes as in a KerML document', async () => {
+                // The reference grammar rejects this input: its SysML `ExpressionBody` is a
+                // `CalculationBody`, holding SysML usages only. This grammar's `functionBodyPart`
+                // also accepts KerML type body elements.
+                const model = await getModelForText(`
+package P {
+    part def A;
+    part s {
+        part a : A; part b : A;
+        attribute v = { in derived connector q from a to b; binding of a = b; 1 };
+    }
+}
+`, ['elements', 'relationships']);
+                expect(model.relationships!.filter(r => r.type === 'connection' || r.type === 'binding')
+                    .map(r => ({ type: r.type, source: r.source, target: r.target, name: r.name, language: r.language })))
+                    .toEqual([
+                        { type: 'connection', source: 'a', target: 'b', name: 'q', language: 'kerml' },
+                        { type: 'binding', source: 'a', target: 'b', name: undefined, language: 'kerml' },
+                    ]);
+                const found: any[] = [];
+                const walk = (elements: any[]) => elements.forEach((e: any) => { if (e.name === 'q') found.push(e); walk(e.children ?? []); });
+                walk(model.elements!);
+                expect(found).toHaveLength(1);
+                expect(found[0].attributes).toMatchObject({ direction: 'in', modifier: 'derived' });
+            });
+
+            it('reports a SysML flow\'s typing as flowType only', async () => {
+                const model = await getModelForText(`
+package P {
+    part def A { port p; }
+    flow def F;
+    part s { part a : A; part b : A; flow fl : F from a.p to b.p; }
+}
+`, ['elements']);
+                const flow = model.elements![0].children.find((e: any) => e.name === 's')!.children.find((e: any) => e.name === 'fl')!;
+                expect(flow.attributes['flowType']).toBe('F');
+                expect(flow.attributes['partType']).toBeUndefined();
+            });
         });
     });
 

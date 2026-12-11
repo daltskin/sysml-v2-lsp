@@ -447,6 +447,31 @@ package Demo {
             expect(diags.some(d => d.code === 'ambiguous-namespace-name' && d.message.includes("'m'"))).toBe(true);
         });
 
+        it('should report two event occurrence usages with the same name as ambiguous', async () => {
+            const text = `
+package Demo {
+    part def P {
+        event occurrence e;
+        event occurrence e;
+    }
+}
+`;
+            const diags = await getSemanticDiagnostics(text);
+            expect(diags.filter(d => d.code === 'ambiguous-namespace-name' && d.message.includes("'e'"))).toHaveLength(2);
+        });
+
+        it('should flag an unknown type on an event occurrence usage', async () => {
+            const text = `
+package Demo {
+    part def P {
+        event occurrence e : Missing;
+    }
+}
+`;
+            const diags = await getSemanticDiagnostics(text);
+            expect(diags.filter(d => d.code === 'unresolved-type').map(d => d.message)).toEqual([expect.stringContaining("'Missing'")]);
+        });
+
         it('should report two flow definitions with the same name as ambiguous', async () => {
             const text = `
 package Demo {
@@ -4270,6 +4295,63 @@ describe('specialization cycles, redefinition multiplicities and duplicates of d
         expect(checksOf('sysml', 'package P { part def A; part def A; }').semantic('duplicate-definition')).toEqual([
             "Duplicate definition: 'A' is defined 2 times in the same scope",
             "Duplicate definition: 'A' is defined 2 times in the same scope",
+        ]);
+    });
+});
+
+describe('diagnostics of KerML features with prefixes and of connectors and flows with ends (KerML 8.2.4.3.1, 8.2.5.5, 8.2.5.9.2)', () => {
+    it('reports the same messages, named the same, as without prefixes and ends in `sysml/model`', () => {
+        const dm = new DocumentManager();
+        const uri = 'file:///c/ends.kerml';
+        dm.parse(TextDocument.create(uri, 'kerml', 1, `package D {
+    class A { feature e1 : A; feature e2 : A; }
+    class S {
+        feature a : A; feature b : A; feature c : A;
+        connector : U1 [1] from a to b;
+        connector a to b; connector a to b;
+        binding of a = b; binding of a = b;
+        succession first a then b;
+        in derived connector k [1] ordered from [1] a to b;
+        connector k from a to b;
+        flow : U2 [1] from a.e1 to b.e2;
+        flow ff : U3 [1..*] of U4 from a.e1 to b.e2;
+        succession flow : U6 [1] from a.e1 to b.e2;
+        abstract feature x : U7 [1];
+        const end feature y : U8 [2..1];
+        connector nn : U9 [1] (a, b, c);
+    }
+    abstract class Q :> Q2;
+    abstract class Q2 :> Q;
+}
+`));
+        expect(new DiagnosticsProvider(dm).getDiagnostics(uri)).toEqual([]);
+        // An anonymous element is named by its typing, never by its ends; none is reported for an
+        // anonymous one without typing, or for the payload type of a flow.
+        expect(new SemanticValidator(dm).validate(uri).map(d => `${d.code} ${d.message}`)).toEqual([
+            "unresolved-type Type 'U1' is not defined in the current document or standard library (feature ': U1 [1]' requires multiplicity [1])",
+            "unresolved-type Type 'U2' is not defined in the current document or standard library (feature ': U2 [1]' requires multiplicity [1])",
+            "unresolved-type Type 'U3' is not defined in the current document or standard library (feature 'ff' requires multiplicity [1..*])",
+            "unresolved-type Type 'U6' is not defined in the current document or standard library (feature ': U6 [1]' requires multiplicity [1])",
+            "unresolved-type Type 'U7' is not defined in the current document or standard library (feature 'x' requires multiplicity [1])",
+            "unresolved-type Type 'U8' is not defined in the current document or standard library (feature 'y' requires multiplicity [2..1])",
+            'invalid-multiplicity Invalid multiplicity [2..1]: lower bound (2) exceeds upper bound (1)',
+            "unresolved-type Type 'U9' is not defined in the current document or standard library (feature 'nn' requires multiplicity [1])",
+            "ambiguous-namespace-name Ambiguous name 'k': also declared as connector in this document (line 10).",
+            "ambiguous-namespace-name Ambiguous name 'k': also declared as connector in this document (line 9).",
+            'circular-specialization Circular specialization: Q :> Q2 :> Q',
+            'circular-specialization Circular specialization: Q2 :> Q :> Q2',
+        ]);
+        const model = new SysMLModelProvider(dm).getModel(uri, 1, ['diagnostics']);
+        expect(model.diagnostics!.map(d => `${d.code} ${d.message}`)).toEqual([
+            "unresolved-type Type 'U1' could not be resolved in the current scope",
+            "ambiguous-namespace-name Ambiguous name 'k': also declared as connector in this document (line 10).",
+            "ambiguous-namespace-name Ambiguous name 'k': also declared as connector in this document (line 9).",
+            "unresolved-type Type 'U2' could not be resolved in the current scope",
+            "unresolved-type Type 'U3' could not be resolved in the current scope",
+            "unresolved-type Type 'U6' could not be resolved in the current scope",
+            "unresolved-type Type 'U7' could not be resolved in the current scope",
+            "unresolved-type Type 'U8' could not be resolved in the current scope",
+            "unresolved-type Type 'U9' could not be resolved in the current scope",
         ]);
     });
 });

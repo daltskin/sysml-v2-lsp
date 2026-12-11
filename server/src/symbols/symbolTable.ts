@@ -11,7 +11,7 @@ import { contextToRange, tokenToRange } from '../parser/positionUtils.js';
 import { joinQualifiedName, joinReference, scanQualifiedNames, splitQualifiedName, unquoteName as decodeName } from '../utils/identUtils.js';
 import { ElementRegistry, type RegistryElement } from './elementRegistry.js';
 import { buildSymbolIndexes, NamespaceResolver, type SymbolIndexes } from './namespaceResolver.js';
-import { FilterExpr, ImportTarget, OwnedSpecialization, ReferenceChain, KerMLElementKind, SysMLSymbol, displayName, isAnonymous, isDefinition, isFlowUsage, isUsage as isUsageKind, memberNamesOf, SysMLElementKind, isKerMLClassifier, isKerMLFeature, isType, kindLanguage } from './sysmlElements.js';
+import { FilterExpr, ImportTarget, OwnedSpecialization, ReferenceChain, KerMLElementKind, SysMLSymbol, displayName, isAnonymous, isDefinition, isFlow, isUsage as isUsageKind, memberNamesOf, SysMLElementKind, isKerMLClassifier, isKerMLFeature, isType, kindLanguage } from './sysmlElements.js';
 
 // ── ruleIndex-based lookup tables ───────────────────────────────────
 // These replace the toLowerCase() + string-comparison chains with O(1)
@@ -116,13 +116,15 @@ const SPECIALIZATION_DECLARATION_RULES = new RuleSet({
 /**
  * The rules whose own `OwnedReferenceSubsetting` is the reference subsetting of
  * the usage they declare: the shorthands `perform a`, `exhibit s`, `include uc`,
- * `frame c`, `variant v` (SysML v2 8.2.2.6.3 `VariantReference`, 8.2.2.17.2
- * `PerformActionUsageDeclaration`, 8.2.2.18.2 `ExhibitStateUsage`, 8.2.2.21.1
- * `FramedConcernUsage`, 8.2.2.25 `IncludeUseCaseUsage`).
+ * `frame c`, `variant v`, `event a.b` (SysML v2 8.2.2.6.3 `VariantReference`,
+ * 8.2.2.9.2 `EventOccurrenceUsage`, 8.2.2.17.2 `PerformActionUsageDeclaration`,
+ * 8.2.2.18.2 `ExhibitStateUsage`, 8.2.2.21.1 `FramedConcernUsage`, 8.2.2.25
+ * `IncludeUseCaseUsage`).
  */
 const REFERENCE_SHORTHAND_RULES = new RuleSet({
     sysml: [
         SysMLv2Parser.RULE_variantReference,              // 216
+        SysMLv2Parser.RULE_eventOccurrenceUsage,          // 240
         SysMLv2Parser.RULE_performActionUsageDeclaration, // 300
         SysMLv2Parser.RULE_exhibitStateUsage,             // 360
         SysMLv2Parser.RULE_framedConcernUsage,            // 394
@@ -281,7 +283,8 @@ const PREFIX_EXTENSION_RULES = new RuleSet({
 /**
  * Keywords of an element's own prefix and multiplicity part (SysML 8.2.2.6.1
  * `BasicDefinitionPrefix`, 8.2.2.6.2 `RefPrefix`/`BasicUsagePrefix`/`EndUsagePrefix`,
- * 8.2.2.6.3 `ReferenceUsage`, 8.2.2.6.6 `MultiplicityPart`, 8.2.2.9 `isIndividual`).
+ * 8.2.2.6.3 `ReferenceUsage`, 8.2.2.6.6 `MultiplicityPart`, 8.2.2.9 `isIndividual`;
+ * KerML 8.2.4.1.1 `TypePrefix`, 8.2.4.3.1 `BasicFeaturePrefix`/`EndFeaturePrefix`).
  */
 const PREFIX_KEYWORD_TOKENS = new TokenSet({
     kerml: [
@@ -291,6 +294,8 @@ const PREFIX_KEYWORD_TOKENS = new TokenSet({
         KerMLLexer.ABSTRACT,
         KerMLLexer.DERIVED,
         KerMLLexer.END,
+        KerMLLexer.COMPOSITE, KerMLLexer.PORTION,
+        KerMLLexer.VAR, KerMLLexer.CONST,
         KerMLLexer.ORDERED, KerMLLexer.NONUNIQUE,
     ],
     sysml: [
@@ -306,13 +311,27 @@ const PREFIX_KEYWORD_TOKENS = new TokenSet({
  * its prefix, declaration and multiplicity productions. Names, references,
  * values, bodies and owned members are never among them, and none of these
  * rules has a `PREFIX_KEYWORD_TOKENS` token in a role other than a prefix keyword.
+ * An end feature's `OwnedCrossFeature`, which has a prefix of its own (KerML
+ * 8.2.4.3.1), and prefix metadata are not entered.
  */
 const PREFIX_PATH_RULES = new RuleSet({
     kerml: [
+        KerMLParser.RULE_typePrefix,                   // 53
+        KerMLParser.RULE_endFeaturePrefix,             // 84
+        KerMLParser.RULE_basicFeaturePrefix,           // 85
+        KerMLParser.RULE_featurePrefix,                // 86
         KerMLParser.RULE_featureDirection,             // 89
         KerMLParser.RULE_featureDeclaration,           // 90
         KerMLParser.RULE_featureSpecializationPart,    // 96
         KerMLParser.RULE_multiplicityPart,             // 97
+        // A connector's, binding's and succession's own `FeatureDeclaration`
+        // (KerML 8.2.5.5.1 to 8.2.5.5.3) sits under its declaration rule; its
+        // `connectorEndMember`s are not entered.
+        KerMLParser.RULE_connectorDeclaration,         // 127
+        KerMLParser.RULE_binaryConnectorDeclaration,   // 128
+        KerMLParser.RULE_naryConnectorDeclaration,     // 129
+        KerMLParser.RULE_bindingConnectorDeclaration,  // 135
+        KerMLParser.RULE_successionDeclaration,        // 137
         KerMLParser.RULE_flowDeclaration,              // 156
     ],
     sysml: [
@@ -1182,7 +1201,7 @@ export class SymbolTable {
         const transition = kind === SysMLElementKind.TransitionUsage
             ? this.extractTransitionDetails(ctx)
             : undefined;
-        const flowDetails = isFlowUsage(kind)
+        const flowDetails = isFlow(kind)
             ? this.extractFlowDetails(ctx)
             : undefined;
 
@@ -1223,7 +1242,7 @@ export class SymbolTable {
         // stands for it, never a name in its declaration that refers to another element.
         const selectionRange = anonymous
             ? (ctx.start ? tokenToRange(ctx.start) : range)
-            : this.extractNameRange(ctx) ?? range;
+            : this.eventNamingRange(ctx, kind) ?? this.extractNameRange(ctx) ?? range;
         // Only a short name the declaration writes; an effective one (`effectiveNames`) has no range here.
         const shortNameContext = effectiveName ? undefined : this.ownShortNameContext(ctx, kind);
         const shortNameRange = shortNameContext && contextToRange(shortNameContext);
@@ -1237,7 +1256,7 @@ export class SymbolTable {
         const declaresFeatures = kind !== KerMLElementKind.TextualRepresentation;
         // Extract type names for both usages (typing) and definitions (specialization)
         const typeNames = !declaresFeatures ? []
-            : isFlowUsage(kind)
+            : isFlow(kind)
                 ? this.extractFlowTypeNames(ctx)
                 : transition
                     ? this.extractTransitionTypeNames(ctx)
@@ -1274,7 +1293,7 @@ export class SymbolTable {
         return {
             name,
             declaration,
-            specialization: specializationPart && this.declarationText(specializationPart),
+            specialization: declaration === undefined ? undefined : this.anonymousSpecialization(ctx, specializationPart),
             ends: this.extractConnectorEnds(ctx, kind),
             // A placeholder: the document's symbol IDs are assigned at the end of `build` (`ElementRegistry`).
             symbolId: '',
@@ -1500,6 +1519,28 @@ export class SymbolTable {
         return undefined;
     }
 
+    /** `ctx`'s last direct child of rule `ruleIndex`, if any. */
+    private lastChildRule(ctx: ParserRuleContext, ruleIndex: number): ParserRuleContext | undefined {
+        for (let i = ctx.getChildCount() - 1; i >= 0; i--) {
+            const child = ctx.getChild(i);
+            if (child instanceof ParserRuleContext && child.ruleIndex === ruleIndex) return child;
+        }
+        return undefined;
+    }
+
+    /**
+     * For an event occurrence usage without an identification, named after the feature it
+     * redefines (KerML 8.3.3.3.4): the range of that name, the last `name` of its first owned
+     * redefinition (`sent` in `event a.b :>> P::sent;`), never of the event it references (7.9.5).
+     */
+    private eventNamingRange(ctx: ParserRuleContext, kind: SysMLElementKind | KerMLElementKind): Range | undefined {
+        if (kind !== SysMLElementKind.EventOccurrenceUsage) return undefined;
+        const naming = this.namingReference(ctx, kind);
+        const qualifiedName = naming && this.lastChildRule(naming.reference, this.language.grammar.kermlRule(KerMLParser.RULE_qualifiedName));
+        const name = qualifiedName && this.lastChildRule(qualifiedName, this.language.grammar.kermlRule(KerMLParser.RULE_name));
+        return name && contextToRange(name);
+    }
+
     /** Find and clean the text of the first descendant with a given rule. */
     private findRuleText(ctx: ParserRuleContext, ruleIndex: number): string | undefined {
         if (ctx.ruleIndex === ruleIndex) {
@@ -1663,6 +1704,21 @@ export class SymbolTable {
     }
 
     /**
+     * An anonymous element's specialization part as written (`SysMLSymbol.specialization`).
+     * For an event occurrence usage declared by the event it references (`event a.b[*];`,
+     * 8.2.2.9.2 EventOccurrenceUsage), that reference before it (`a.b[*]`), since it has no
+     * name (7.9.5) and the reference is what identifies it; never its value.
+     */
+    private anonymousSpecialization(ctx: ParserRuleContext, specializationPart: ParserRuleContext | undefined): string | undefined {
+        const grammar = this.language.grammar;
+        const reference = ctx.ruleIndex === grammar.sysmlRule(SysMLv2Parser.RULE_eventOccurrenceUsage)
+            ? this.childRule(ctx, grammar.kermlRule(KerMLParser.RULE_ownedReferenceSubsetting))
+            : undefined;
+        const parts = [reference, specializationPart].filter((part): part is ParserRuleContext => part !== undefined);
+        return this.tokensText(parts.flatMap(part => this.declarationTokens(part)));
+    }
+
+    /**
      * Whether a KerML element of `kind` may be anonymous and is identified by its
      * declaration: a type (KerML 8.2.4.1.1), a classifier, a feature (KerML
      * 8.3.3.2, 8.3.3.3), a relationship declared on its own (KerML 8.2.4) or a
@@ -1791,20 +1847,54 @@ export class SymbolTable {
     }
 
     /**
-     * A connection, interface or allocation usage's end reference paths, in
-     * declaration order, read from its own end part. Undefined for any other
-     * element, or one without ends.
+     * A connection, interface or allocation usage's, or a KerML connector's,
+     * binding connector's or succession's end reference paths, in declaration
+     * order, read from its own end part. Undefined for any other element, one
+     * without ends, or one with an end member that has a syntax error or lacks
+     * its reference.
      */
     private extractConnectorEnds(ctx: ParserRuleContext, kind: SysMLElementKind | KerMLElementKind): string[] | undefined {
-        const endPart = kind === SysMLElementKind.ConnectionUsage || kind === SysMLElementKind.AllocationUsage
-            ? this.findOwnHeaderRule(ctx, this.language.grammar.sysmlRule(SysMLv2Parser.RULE_connectorPart))
+        const g = this.language.grammar;
+        const endPartRule = kind === SysMLElementKind.ConnectionUsage || kind === SysMLElementKind.AllocationUsage
+            ? g.sysmlRule(SysMLv2Parser.RULE_connectorPart)
             : kind === SysMLElementKind.InterfaceUsage
-                ? this.findOwnHeaderRule(ctx, this.language.grammar.sysmlRule(SysMLv2Parser.RULE_interfacePart))
-                : undefined;
+                ? g.sysmlRule(SysMLv2Parser.RULE_interfacePart)
+                // KerML 8.2.5.5.1 `ConnectorDeclaration`, 8.2.5.5.2 `BindingConnectorDeclaration`,
+                // 8.2.5.5.3 `SuccessionDeclaration`.
+                : kind === KerMLElementKind.Connector
+                    ? g.kermlRule(KerMLParser.RULE_connectorDeclaration)
+                    : kind === KerMLElementKind.BindingConnector
+                        ? g.kermlRule(KerMLParser.RULE_bindingConnectorDeclaration)
+                        : kind === KerMLElementKind.Succession
+                            ? g.kermlRule(KerMLParser.RULE_successionDeclaration)
+                            : undefined;
+        const endPart = endPartRule === undefined ? undefined : this.findOwnHeaderRule(ctx, endPartRule);
         if (!endPart) return undefined;
-        const references: ParserRuleContext[] = [];
-        this.collectDescendantRules(endPart, this.language.grammar.kermlRule(KerMLParser.RULE_ownedReferenceSubsetting), references);
-        return references.length > 0 ? references.map((reference) => reference.getText()) : undefined;
+        // Each end member's own reference, never one of the feature declaration a
+        // KerML declaration starts with, which can hold a reference subsetting of its own.
+        const members: ParserRuleContext[] = [];
+        this.collectDescendantRules(endPart, g.kermlRule(KerMLParser.RULE_connectorEndMember), members);
+        this.collectDescendantRules(endPart, g.sysmlRule(SysMLv2Parser.RULE_interfaceEndMember), members);
+        // An end member with a syntax error, or without its reference, leaves the
+        // element without ends, so no end takes the place of one written wrongly.
+        const ends: string[] = [];
+        for (const member of members) {
+            const references: ParserRuleContext[] = [];
+            this.collectDescendantRules(member, g.kermlRule(KerMLParser.RULE_ownedReferenceSubsetting), references);
+            if (references.length === 0 || this.hasErrorNode(member)) return undefined;
+            ends.push(references[0].getText());
+        }
+        return ends.length > 0 ? ends : undefined;
+    }
+
+    /** Whether the parser's error recovery left an error node anywhere below `ctx`. */
+    private hasErrorNode(ctx: ParserRuleContext): boolean {
+        for (let i = 0; i < ctx.getChildCount(); i++) {
+            const child = ctx.getChild(i);
+            if (child instanceof ErrorNode) return true;
+            if (child instanceof ParserRuleContext && this.hasErrorNode(child)) return true;
+        }
+        return false;
     }
 
     /** Every outermost node of rule `ruleIndex` below `ctx`, in source order, into `out`. */
