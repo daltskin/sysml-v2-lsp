@@ -32,8 +32,8 @@ const NAMESPACE_BODY_ITEM_RULES = new RuleSet({
         KerMLParser.RULE_typeBodyElement,                                           // 63
     ],
     sysml: [
-        SysMLv2Parser.RULE_packageBodyElement,                                      // 186
-        SysMLv2Parser.RULE_definitionBodyItem,                                      // 196
+        SysMLv2Parser.RULE_packageBodyElement,                                      // 178
+        SysMLv2Parser.RULE_definitionBodyItem,                                      // 188
     ],
 });
 
@@ -49,13 +49,13 @@ const VALUE_DECLARATION_RULES = new RuleSet({
         KerMLParser.RULE_flowDeclaration,                 // 156
     ],
     sysml: [
-        SysMLv2Parser.RULE_usage,                         // 209
-        SysMLv2Parser.RULE_usageCompletion,               // 211
-        SysMLv2Parser.RULE_actionUsageDeclaration,        // 298
-        SysMLv2Parser.RULE_performActionUsageDeclaration, // 300
-        SysMLv2Parser.RULE_constraintUsageDeclaration,    // 384
-        SysMLv2Parser.RULE_interfaceUsageDeclaration,     // 270
-        SysMLv2Parser.RULE_messageDeclaration,            // 281
+        SysMLv2Parser.RULE_usage,                         // 201
+        SysMLv2Parser.RULE_usageCompletion,               // 203
+        SysMLv2Parser.RULE_actionUsageDeclaration,        // 288
+        SysMLv2Parser.RULE_performActionUsageDeclaration, // 290
+        SysMLv2Parser.RULE_constraintUsageDeclaration,    // 374
+        SysMLv2Parser.RULE_interfaceUsageDeclaration,     // 260
+        SysMLv2Parser.RULE_messageDeclaration,            // 271
     ],
 });
 
@@ -69,8 +69,8 @@ const FLOW_PART_RULES = new RuleSet({
         KerMLParser.RULE_flowEndMember,              // 160
     ],
     sysml: [
-        SysMLv2Parser.RULE_flowPayloadFeatureMember, // 286
-        SysMLv2Parser.RULE_messageEventMember,       // 282
+        SysMLv2Parser.RULE_flowPayloadFeatureMember, // 276
+        SysMLv2Parser.RULE_messageEventMember,       // 272
     ],
 });
 
@@ -100,16 +100,16 @@ const SPECIALIZATION_DECLARATION_RULES = new RuleSet({
         KerMLParser.RULE_flowDeclaration,           // 156
     ],
     sysml: [
-        SysMLv2Parser.RULE_definition,                    // 193
-        SysMLv2Parser.RULE_definitionDeclaration,         // 194
-        SysMLv2Parser.RULE_usage,                         // 209
-        SysMLv2Parser.RULE_usageDeclaration,              // 210
-        SysMLv2Parser.RULE_actionUsageDeclaration,        // 298
-        SysMLv2Parser.RULE_performActionUsageDeclaration, // 300
-        SysMLv2Parser.RULE_constraintUsageDeclaration,    // 384
-        SysMLv2Parser.RULE_interfaceUsageDeclaration,     // 270
-        SysMLv2Parser.RULE_allocationUsageDeclaration,    // 278
-        SysMLv2Parser.RULE_messageDeclaration,            // 281
+        SysMLv2Parser.RULE_definition,                    // 185
+        SysMLv2Parser.RULE_definitionDeclaration,         // 186
+        SysMLv2Parser.RULE_usage,                         // 201
+        SysMLv2Parser.RULE_usageDeclaration,              // 202
+        SysMLv2Parser.RULE_actionUsageDeclaration,        // 288
+        SysMLv2Parser.RULE_performActionUsageDeclaration, // 290
+        SysMLv2Parser.RULE_constraintUsageDeclaration,    // 374
+        SysMLv2Parser.RULE_interfaceUsageDeclaration,     // 260
+        SysMLv2Parser.RULE_allocationUsageDeclaration,    // 268
+        SysMLv2Parser.RULE_messageDeclaration,            // 271
     ],
 });
 
@@ -271,13 +271,16 @@ const PREFIX_EXTENSION_RULES = new RuleSet({
         KerMLParser.RULE_endFeaturePrefix,         // 84
     ],
     sysml: [
-        SysMLv2Parser.RULE_prefixMetadataUsage,        // 438
-        SysMLv2Parser.RULE_definitionExtensionKeyword, // 191
-        SysMLv2Parser.RULE_usageExtensionKeyword,      // 206
-        SysMLv2Parser.RULE_occurrenceDefinitionPrefix, // 231
-        SysMLv2Parser.RULE_occurrenceUsagePrefix,      // 235
-        SysMLv2Parser.RULE_definitionPrefix,           // 192
-        SysMLv2Parser.RULE_basicDefinitionPrefix,      // 190
+        // EndUsagePrefix owns the cross feature, not the end's identification
+        // or specialization (SysML 8.2.2.6.2, 7.13.2).
+        SysMLv2Parser.RULE_endUsagePrefix,
+        SysMLv2Parser.RULE_prefixMetadataUsage,        // 428
+        SysMLv2Parser.RULE_definitionExtensionKeyword, // 183
+        SysMLv2Parser.RULE_usageExtensionKeyword,      // 198
+        SysMLv2Parser.RULE_occurrenceDefinitionPrefix, // 221
+        SysMLv2Parser.RULE_occurrenceUsagePrefix,      // 225
+        SysMLv2Parser.RULE_definitionPrefix,           // 184
+        SysMLv2Parser.RULE_basicDefinitionPrefix,      // 182
     ],
 });
 
@@ -336,36 +339,33 @@ const PREFIX_PATH_RULES = new RuleSet({
         KerMLParser.RULE_flowDeclaration,              // 156
     ],
     sysml: [
-        SysMLv2Parser.RULE_usagePrefix,                // 208
-        SysMLv2Parser.RULE_unextendedUsagePrefix,      // 207
-        SysMLv2Parser.RULE_basicUsagePrefix,           // 204
-        SysMLv2Parser.RULE_endUsagePrefix,             // 205
-        SysMLv2Parser.RULE_refPrefix,                  // 203
-        SysMLv2Parser.RULE_occurrenceUsagePrefix,      // 235
-        SysMLv2Parser.RULE_controlNodePrefix,          // 305
-        SysMLv2Parser.RULE_definitionPrefix,           // 192
-        SysMLv2Parser.RULE_basicDefinitionPrefix,      // 190
-        SysMLv2Parser.RULE_occurrenceDefinitionPrefix, // 231
-        SysMLv2Parser.RULE_usage,                      // 209
-        SysMLv2Parser.RULE_usageDeclaration,           // 210
-        SysMLv2Parser.RULE_actionUsageDeclaration,     // 298
-        SysMLv2Parser.RULE_performActionUsageDeclaration, // 300
-        SysMLv2Parser.RULE_constraintUsageDeclaration, // 384
-        SysMLv2Parser.RULE_interfaceUsageDeclaration,  // 270
-        SysMLv2Parser.RULE_allocationUsageDeclaration, // 278
-        SysMLv2Parser.RULE_messageDeclaration,         // 281
+        SysMLv2Parser.RULE_usagePrefix,                // 200
+        SysMLv2Parser.RULE_unextendedUsagePrefix,      // 199
+        SysMLv2Parser.RULE_basicUsagePrefix,           // 196
+        SysMLv2Parser.RULE_endUsagePrefix,             // 197
+        SysMLv2Parser.RULE_refPrefix,                  // 195
+        SysMLv2Parser.RULE_occurrenceUsagePrefix,      // 225
+        SysMLv2Parser.RULE_controlNodePrefix,          // 295
+        SysMLv2Parser.RULE_definitionPrefix,           // 184
+        SysMLv2Parser.RULE_basicDefinitionPrefix,      // 182
+        SysMLv2Parser.RULE_occurrenceDefinitionPrefix, // 221
+        SysMLv2Parser.RULE_usage,                      // 201
+        SysMLv2Parser.RULE_usageDeclaration,           // 202
+        SysMLv2Parser.RULE_actionUsageDeclaration,     // 288
+        SysMLv2Parser.RULE_performActionUsageDeclaration, // 290
+        SysMLv2Parser.RULE_constraintUsageDeclaration, // 374
+        SysMLv2Parser.RULE_interfaceUsageDeclaration,  // 260
+        SysMLv2Parser.RULE_allocationUsageDeclaration, // 268
+        SysMLv2Parser.RULE_messageDeclaration,         // 271
     ],
 });
 
-/**
- * The rules between an `endOccurrenceUsageElement`, whose `end` is its
- * occurrence usage's own `EndUsagePrefix` (8.2.2.6.2), and that usage's rule.
- */
+/** The alternatives through which an occurrence usage element selects its usage. */
 const OCCURRENCE_USAGE_ELEMENT_RULES = new RuleSet({
     sysml: [
-        SysMLv2Parser.RULE_occurrenceUsageElement, // 219
-        SysMLv2Parser.RULE_structureUsageElement,  // 220
-        SysMLv2Parser.RULE_behaviorUsageElement,   // 221
+        SysMLv2Parser.RULE_occurrenceUsageElement, // 209
+        SysMLv2Parser.RULE_structureUsageElement,  // 210
+        SysMLv2Parser.RULE_behaviorUsageElement,   // 211
     ],
 });
 
@@ -378,8 +378,8 @@ const USAGE_ELEMENT_RULES = new RuleSet({
         ...OCCURRENCE_USAGE_ELEMENT_RULES.kerml,
     ],
     sysml: [
-        SysMLv2Parser.RULE_usageElement,              // 189
-        SysMLv2Parser.RULE_nonOccurrenceUsageElement, // 217
+        SysMLv2Parser.RULE_usageElement,              // 181
+        SysMLv2Parser.RULE_nonOccurrenceUsageElement, // 208
         ...OCCURRENCE_USAGE_ELEMENT_RULES.sysml,
     ],
 });
@@ -440,9 +440,9 @@ const TYPE_RECURSE_RULES = new RuleSet({
         KerMLParser.RULE_superclassingPart,                // 80
     ],
     sysml: [
-        SysMLv2Parser.RULE_usageCompletion,       // 211
-        SysMLv2Parser.RULE_definition,            // 193
-        SysMLv2Parser.RULE_usage,                 // 209
+        SysMLv2Parser.RULE_usageCompletion,       // 203
+        SysMLv2Parser.RULE_definition,            // 185
+        SysMLv2Parser.RULE_usage,                 // 201
     ],
 });
 
@@ -473,18 +473,18 @@ const PREFIX_METADATA_RECURSE_RULES = new RuleSet({
         KerMLParser.RULE_featurePrefix,                // 86
     ],
     sysml: [
-        SysMLv2Parser.RULE_prefixMetadataUsage,        // 438
-        SysMLv2Parser.RULE_definitionExtensionKeyword, // 191
-        SysMLv2Parser.RULE_usageExtensionKeyword,      // 206
-        SysMLv2Parser.RULE_definitionPrefix,           // 192
-        SysMLv2Parser.RULE_basicDefinitionPrefix,      // 190
-        SysMLv2Parser.RULE_definition,                 // 193
-        SysMLv2Parser.RULE_usage,                      // 209
-        SysMLv2Parser.RULE_occurrenceDefinitionPrefix, // 231
-        SysMLv2Parser.RULE_occurrenceUsagePrefix,      // 235
-        SysMLv2Parser.RULE_usagePrefix,                // 208
-        SysMLv2Parser.RULE_unextendedUsagePrefix,      // 207
-        SysMLv2Parser.RULE_basicUsagePrefix,           // 204
+        SysMLv2Parser.RULE_prefixMetadataUsage,        // 428
+        SysMLv2Parser.RULE_definitionExtensionKeyword, // 183
+        SysMLv2Parser.RULE_usageExtensionKeyword,      // 198
+        SysMLv2Parser.RULE_definitionPrefix,           // 184
+        SysMLv2Parser.RULE_basicDefinitionPrefix,      // 182
+        SysMLv2Parser.RULE_definition,                 // 185
+        SysMLv2Parser.RULE_usage,                      // 201
+        SysMLv2Parser.RULE_occurrenceDefinitionPrefix, // 221
+        SysMLv2Parser.RULE_occurrenceUsagePrefix,      // 225
+        SysMLv2Parser.RULE_usagePrefix,                // 200
+        SysMLv2Parser.RULE_unextendedUsagePrefix,      // 199
+        SysMLv2Parser.RULE_basicUsagePrefix,           // 196
     ],
 });
 
@@ -1917,7 +1917,7 @@ export class SymbolTable {
         return lastSegmentName(reference.getText());
     }
 
-    private declarationTokens(ctx: ParserRuleContext): Token[] {
+    private declarationTokens(ctx: ParserRuleContext, skipPrefixes = false): Token[] {
         const tokens: Token[] = [];
         // A textual representation's body, its production's last part (KerML 8.2.3.3.3,
         // SysML 8.2.2.4.3), is text in another language: the declaration ends before it.
@@ -1930,6 +1930,7 @@ export class SymbolTable {
                     if (node.ruleIndex === textualRepresentation && child.symbol.type === this.language.grammar.kermlToken(KerMLLexer.REGULAR_COMMENT)) return true;
                     tokens.push(child.symbol);
                 } else if (child instanceof ParserRuleContext) {
+                    if (skipPrefixes && this.isPrefixOrExtensionContext(child)) continue;
                     if (BODY_RULES.has(this.language.grammar, child.ruleIndex) || visit(child)) return true;
                 }
             }
@@ -2256,20 +2257,7 @@ export class SymbolTable {
             }
         };
         visit(ctx);
-        return this.isEndOccurrence(ctx) ? ['end', ...keywords] : keywords;
-    }
-
-    /**
-     * Whether `ctx` is the occurrence usage of an `endOccurrenceUsageElement`
-     * (`end part a`), whose `end` precedes the usage's own rule.
-     */
-    private isEndOccurrence(ctx: ParserRuleContext): boolean {
-        let current = ctx.parent;
-        while (current instanceof ParserRuleContext && OCCURRENCE_USAGE_ELEMENT_RULES.has(this.language.grammar, current.ruleIndex)) {
-            current = current.parent;
-        }
-        return current !== ctx.parent && current instanceof ParserRuleContext
-            && current.ruleIndex === this.language.grammar.sysmlRule(SysMLv2Parser.RULE_endOccurrenceUsageElement);
+        return keywords;
     }
 
     /**
@@ -2408,7 +2396,7 @@ export class SymbolTable {
     }
 
     /**
-     * The declaration tokens before the value or body, with each lexer STRING token
+     * The declaration tokens after prefixes and before the value or body, with each lexer STRING token
      * replaced by a numbered placeholder (`'0'`, `'1'`, ...), and
      * `quotedName`, which turns a placeholder in a part of that text back into
      * the name, when it ends the qualified name the part starts with. SysML
@@ -2420,7 +2408,7 @@ export class SymbolTable {
         const quoted: string[] = [];
         // ValuePart follows FeatureSpecializationPart; its expressions are not type names.
         const valueStart = this.findOwnHeaderRule(ctx, this.language.grammar.kermlRule(KerMLParser.RULE_valuePart))?.start?.tokenIndex;
-        const masked = this.declarationTokens(ctx)
+        const masked = this.declarationTokens(ctx, true)
             .filter(token => valueStart === undefined || token.tokenIndex < valueStart)
             .map(token => {
                 const text = token.text ?? '';
@@ -2581,7 +2569,10 @@ export class SymbolTable {
      * Returns { multiplicity: "1..5", multiplicityRange: { lower: 1, upper: 5 } }
      */
     private extractMultiplicity(ctx: ParserRuleContext): { multiplicity?: string; multiplicityRange?: { lower: number; upper: number | '*' } } {
-        const multCtx = this.findOwnHeaderRule(ctx, this.language.grammar.kermlRule(KerMLParser.RULE_multiplicityBounds));
+        // SysML's MultiplicityRange is the bracketed expressions (8.2.2.6.6);
+        // KerML's named MultiplicityRange wraps MultiplicityBounds (8.2.5.11).
+        const multCtx = this.findOwnHeaderRule(ctx, this.language.grammar.kermlRule(KerMLParser.RULE_multiplicityBounds))
+            ?? this.findOwnHeaderRule(ctx, this.language.grammar.kermlRule(KerMLParser.RULE_multiplicityRange));
         if (!multCtx) {
             return {};
         }

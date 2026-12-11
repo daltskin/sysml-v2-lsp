@@ -1765,6 +1765,29 @@ describe('Hover on an anonymous typed usage', () => {
     });
 });
 
+describe('nested alias navigation', () => {
+    it.each(['part def', 'action def', 'state def', 'calc def', 'metadata def'])(
+        'navigates the target and a use of an alias in %s',
+        async (keyword) => {
+            const { DefinitionProvider } = await import('../../server/src/providers/definitionProvider.js');
+            const uri = 'test://test.sysml';
+            const { dm } = await setup(`package N {
+    part def T;
+    ${keyword} Holder {
+        alias Local for T;
+        ref x : Local;
+    }
+}
+`, uri);
+            const provider = new DefinitionProvider(dm);
+            expect(provider.provideDefinition({ textDocument: { uri }, position: { line: 3, character: 24 } })?.range.start)
+                .toEqual({ line: 1, character: 13 });
+            expect(provider.provideDefinition({ textDocument: { uri }, position: { line: 4, character: 18 } })?.range.start)
+                .toEqual({ line: 3, character: 14 });
+        },
+    );
+});
+
 describe('parameters without a kind keyword', () => {
     const uri = 'test://test.sysml';
     const text = `package Demo {

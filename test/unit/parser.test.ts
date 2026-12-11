@@ -52,9 +52,8 @@ describe('Parser', () => {
         expect(parseDocument('package Test { import Library::*; }').errors.length).toBeGreaterThan(0);
     });
 
-    // Upstream Fix 54 bridges the formal SysML 2.0 8.2.2.9.2/8.2.2.17 BNF gap:
-    // nonBehaviorBodyItem admits endOccurrenceUsageElement, as the Pilot and
-    // September's Flows::messages require.
+    // OccurrenceUsagePrefix admits EndUsagePrefix, bridging the BNF gap for
+    // the ends in SysML 7.13.2 and September's Flows::messages.
     it('should parse the September Flows::messages typed ends', async () => {
         const { parseDocument } = await import('../../server/src/parser/parseDocument.js');
         const { SysMLv2Parser } = await import('../../server/src/generated/SysMLv2Parser.js');
@@ -70,7 +69,7 @@ describe('Parser', () => {
         let ends = 0;
         while (pending.length > 0) {
             const node = pending.pop()!;
-            if ('ruleIndex' in node && node.ruleIndex === SysMLv2Parser.RULE_endOccurrenceUsageElement) ends++;
+            if ('ruleIndex' in node && node.ruleIndex === SysMLv2Parser.RULE_endUsagePrefix) ends++;
             for (let i = 0; i < node.getChildCount(); i++) {
                 const child = node.getChild(i);
                 if (child) pending.push(child);
