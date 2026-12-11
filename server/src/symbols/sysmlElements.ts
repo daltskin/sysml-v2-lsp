@@ -129,6 +129,7 @@ export const SysMLElementKind = {
     ViewpointUsage: kindOf('viewpoint', 'ViewpointUsage', 'usage'),
     OccurrenceDef: kindOf('occurrence def', 'OccurrenceDefinition', 'definition'),
     OccurrenceUsage: kindOf('occurrence', 'OccurrenceUsage', 'usage'),
+    EventOccurrenceUsage: kindOf('event occurrence', 'EventOccurrenceUsage', 'usage'),
     RefUsage: kindOf('ref', 'ReferenceUsage', 'usage'),
     MetadataDef: kindOf('metadata def', 'MetadataDefinition', 'definition'),
     RenderingDef: kindOf('rendering def', 'RenderingDefinition', 'definition'),

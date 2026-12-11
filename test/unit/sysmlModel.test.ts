@@ -434,6 +434,9 @@ package Test {
             const vehicle = model.elements!.find(e => e.name === 'Test')!.children.find(e => e.name === 'Vehicle');
             const message = vehicle?.children.find(e => e.name === 'm1');
             expect(message?.type).toBe('flow');
+            // Its events are elements too (8.3.9.2 EventOccurrenceUsage).
+            const tank = vehicle?.children.find(e => e.name === 'tank');
+            expect(tank?.children.map(e => [e.name, e.type])).toEqual([['fuelSent', 'event occurrence']]);
             expect(model.relationships!.filter(r => r.type === 'flow')).toEqual([
                 expect.objectContaining({ source: 'tank.fuelSent', target: 'engine.fuelReceived', name: 'Fuel', symbolId: message!.symbolId }),
             ]);
@@ -3121,6 +3124,28 @@ package Demo {
                 expect(specializationsOf(model, ['Demo', 'S2', 'run'])).toEqual([['referenceSubsetting', 'run', undefined]]);
                 const framed = find(model, ['Demo', 'R2']).children[0];
                 expect(framed.relationships.map((r: any) => [r.type, r.target])).toEqual([['referenceSubsetting', 'cn']]);
+            });
+
+            it('reports the event an event occurrence usage references as its reference subsetting, in short and long form (8.2.2.9.2)', async () => {
+                const model = await getModelForText(`
+package Demo {
+    part pub { occurrence target; }
+    part def Base { event occurrence sent; }
+    part def Client :> Base {
+        event pub.target;
+        event pub.target :>> sent;
+        event occurrence references pub.target;
+    }
+}
+`, ['elements']);
+                const target = find(model, ['Demo', 'pub', 'target']);
+                const events = find(model, ['Demo', 'Client']).children
+                    .map((e: any) => [e.name, e.relationships.filter((r: any) => SPECIALIZATION_TYPES.includes(r.type)).map((r: any) => [r.type, r.target, r.targetId])]);
+                expect(events).toEqual([
+                    ['', [['referenceSubsetting', 'pub.target', target.symbolId]]],
+                    ['sent', [['referenceSubsetting', 'pub.target', target.symbolId], ['redefinition', 'sent', find(model, ['Demo', 'Base', 'sent']).symbolId]]],
+                    ['', [['referenceSubsetting', 'pub.target', target.symbolId]]],
+                ]);
             });
 
             it('reports a shorthand\'s reference before its own specializations (independent review, F1)', async () => {
