@@ -235,6 +235,8 @@ const SYSML_RULE_KINDS: RuleKinds = {
         [SysMLv2Parser.RULE_renderingDefinition, SysMLElementKind.RenderingDef],    // 435
         [SysMLv2Parser.RULE_viewUsage, SysMLElementKind.ViewUsage],                 // 427
         [SysMLv2Parser.RULE_viewpointUsage, SysMLElementKind.ViewpointUsage],       // 434
+        [SysMLv2Parser.RULE_caseDefinition, SysMLElementKind.CaseDef],              // 407
+        [SysMLv2Parser.RULE_caseUsage, SysMLElementKind.CaseUsage],                 // 408
         [SysMLv2Parser.RULE_verificationCaseDefinition, SysMLElementKind.VerificationCaseDef], // 415
         [SysMLv2Parser.RULE_verificationCaseUsage, SysMLElementKind.VerificationCaseUsage], // 416
         [SysMLv2Parser.RULE_analysisCaseDefinition, SysMLElementKind.AnalysisCaseDef], // 413

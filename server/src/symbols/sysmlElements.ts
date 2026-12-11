@@ -133,6 +133,8 @@ export const SysMLElementKind = {
     RefUsage: kindOf('ref', 'ReferenceUsage', 'usage'),
     MetadataDef: kindOf('metadata def', 'MetadataDefinition', 'definition'),
     RenderingDef: kindOf('rendering def', 'RenderingDefinition', 'definition'),
+    CaseDef: kindOf('case def', 'CaseDefinition', 'definition'),
+    CaseUsage: kindOf('case', 'CaseUsage', 'usage'),
     AnalysisCaseDef: kindOf('analysis case def', 'AnalysisCaseDefinition', 'definition'),
     AnalysisCaseUsage: kindOf('analysis case', 'Element', 'usage'),
     VerificationCaseDef: kindOf('verification case def', 'VerificationCaseDefinition', 'definition'),
