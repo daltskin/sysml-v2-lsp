@@ -123,13 +123,13 @@ const SPECIALIZATION_DECLARATION_RULES = new RuleSet({
  */
 const REFERENCE_SHORTHAND_RULES = new RuleSet({
     sysml: [
-        SysMLv2Parser.RULE_variantReference,              // 216
-        SysMLv2Parser.RULE_eventOccurrenceUsage,          // 240
-        SysMLv2Parser.RULE_performActionUsageDeclaration, // 300
-        SysMLv2Parser.RULE_exhibitStateUsage,             // 360
-        SysMLv2Parser.RULE_framedConcernUsage,            // 394
-        SysMLv2Parser.RULE_includeUseCaseUsage,           // 421
-        SysMLv2Parser.RULE_viewRenderingUsage,            // 426
+        SysMLv2Parser.RULE_variantReference,              // 207
+        SysMLv2Parser.RULE_eventOccurrenceUsage,          // 230
+        SysMLv2Parser.RULE_performActionUsageDeclaration, // 290
+        SysMLv2Parser.RULE_exhibitStateUsage,             // 350
+        SysMLv2Parser.RULE_framedConcernUsage,            // 384
+        SysMLv2Parser.RULE_includeUseCaseUsage,           // 411
+        SysMLv2Parser.RULE_viewRenderingUsage,            // 416
     ],
 });
 
