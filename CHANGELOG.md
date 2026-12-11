@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.50.0]
+
 ### Added
 
 - Element kind `event occurrence` (metaclass `EventOccurrenceUsage`) for `sysml/model` and document symbols.
