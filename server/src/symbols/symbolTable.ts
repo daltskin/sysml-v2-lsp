@@ -8,7 +8,7 @@ import { RuleSet, TokenSet } from '../language/grammarBinding.js';
 import { type LanguageDefinition } from '../language/languages.js';
 import { ParseResult } from '../parser/parseDocument.js';
 import { contextToRange, tokenToRange } from '../parser/positionUtils.js';
-import { joinQualifiedName, joinReference, scanQualifiedNames, splitQualifiedName, unquoteName as decodeName } from '../utils/identUtils.js';
+import { escapedName, joinQualifiedName, joinReference, scanQualifiedNames, splitQualifiedName, unquoteName as decodeName } from '../utils/identUtils.js';
 import { ElementRegistry, type RegistryElement } from './elementRegistry.js';
 import { buildSymbolIndexes, NamespaceResolver, type SymbolIndexes } from './namespaceResolver.js';
 import { FilterExpr, ImportTarget, OwnedSpecialization, ReferenceChain, KerMLElementKind, SysMLSymbol, displayName, isAnonymous, isDefinition, isFlowUsage, isUsage as isUsageKind, memberNamesOf, SysMLElementKind, isKerMLClassifier, isKerMLFeature, isType, kindLanguage } from './sysmlElements.js';
@@ -116,9 +116,9 @@ const SPECIALIZATION_DECLARATION_RULES = new RuleSet({
 /**
  * The rules whose own `OwnedReferenceSubsetting` is the reference subsetting of
  * the usage they declare: the shorthands `perform a`, `exhibit s`, `include uc`,
- * `frame c`, `variant v` (SysML v2 8.2.2.6.3 `VariantReference`, 8.2.2.17.2
+ * `frame c`, `variant v`, `render r` (SysML v2 8.2.2.6.3 `VariantReference`, 8.2.2.17.2
  * `PerformActionUsageDeclaration`, 8.2.2.18.2 `ExhibitStateUsage`, 8.2.2.21.1
- * `FramedConcernUsage`, 8.2.2.25 `IncludeUseCaseUsage`).
+ * `FramedConcernUsage`, 8.2.2.25 `IncludeUseCaseUsage`, 8.2.2.26 `ViewRenderingUsage`).
  */
 const REFERENCE_SHORTHAND_RULES = new RuleSet({
     sysml: [
@@ -127,6 +127,7 @@ const REFERENCE_SHORTHAND_RULES = new RuleSet({
         SysMLv2Parser.RULE_exhibitStateUsage,             // 360
         SysMLv2Parser.RULE_framedConcernUsage,            // 394
         SysMLv2Parser.RULE_includeUseCaseUsage,           // 421
+        SysMLv2Parser.RULE_viewRenderingUsage,            // 426
     ],
 });
 
@@ -1201,7 +1202,11 @@ export class SymbolTable {
         // symbol, with an empty name and its declaration (`anonymousDeclaration`); without a
         // name or short name, only an element with a declaration to identify it by gets one.
         const declaration = identifier ? undefined : this.anonymousDeclaration(ctx, kind, transition);
-        const specializationPart = declaration === undefined ? undefined
+        // The rendering usage of a view's `render` member written as a reference is labelled by its
+        // declaration: the specialization part holds only what follows the reference.
+        const namesReference = ctx.ruleIndex === this.language.grammar.sysmlRule(SysMLv2Parser.RULE_viewRenderingUsage)
+            && this.childRule(ctx, this.language.grammar.kermlRule(KerMLParser.RULE_ownedReferenceSubsetting)) !== undefined;
+        const specializationPart = declaration === undefined || namesReference ? undefined
             // The specialization part of its own production: a feature's, a SysML definition's, a
             // KerML classifier's or a KerML type's (KerML 8.2.4.3, 8.2.4.2, 8.2.4.1.1).
             : this.findOwnHeaderRule(ctx, this.language.grammar.kermlRule(KerMLParser.RULE_featureSpecializationPart))
@@ -1311,7 +1316,7 @@ export class SymbolTable {
             metadataAnnotations: metadataAnnotations.length > 0 ? metadataAnnotations : undefined,
             exposeTargets: exposeTargets && exposeTargets.length > 0 ? exposeTargets : undefined,
             viewFilters: viewFilters && viewFilters.length > 0 ? viewFilters : undefined,
-            viewRendering: viewRendering || undefined,
+            viewRendering,
             importTargets: importTargets && importTargets.length > 0 ? importTargets : undefined,
             filterConditions: filterConditions && filterConditions.length > 0 ? filterConditions : undefined,
         };
@@ -2252,8 +2257,11 @@ export class SymbolTable {
         this.collectTypeNamesFromTree(ctx, names, 0);
 
         // The fallback below reads SysML's textual notation; a KerML
-        // declaration's types come from its parse tree only.
-        if (names.length > 0 || this.language.id === 'kerml') return names;
+        // declaration's types come from its parse tree only, and so do a view's
+        // rendering usage's (the text would read a qualified reference as its last
+        // name, losing its qualifier).
+        if (names.length > 0 || this.language.id === 'kerml'
+            || ctx.ruleIndex === this.language.grammar.sysmlRule(SysMLv2Parser.RULE_viewRenderingUsage)) return names;
 
         // Fallback: regex on the declaration portion only (before '{').
         // This avoids matching types from nested body content.
@@ -3007,8 +3015,12 @@ export class SymbolTable {
     }
 
     /**
-     * Extract the view rendering reference from a view body.
-     * Looks for viewRenderingMember rules containing `render QualifiedName`.
+     * A view's rendering (8.3.26.10 `referencedRendering`), from the first
+     * `render` member of its body: the rendering it names, as the reference is
+     * written, or the rendering usage it declares, by its name or short name.
+     * An anonymous declared one is the view's own rendering, with no name to
+     * report: `''`, which keeps the view from inheriting one
+     * (`inheritViewProperties`) and which `sysml/model` omits.
      */
     private extractViewRendering(ctx: ParserRuleContext): string | undefined {
         return this.findViewRendering(ctx, 0);
@@ -3021,14 +3033,13 @@ export class SymbolTable {
             if (!(child instanceof ParserRuleContext)) continue;
             const ri = child.ruleIndex;
             if (ri === this.language.grammar.sysmlRule(SysMLv2Parser.RULE_viewRenderingMember)) {
-                // viewRenderingMember → memberPrefix RENDER viewRenderingUsage
-                // Extract the rendering reference text
-                const text = this.extractFullExposeText(child);
-                if (text) {
-                    // Clean up: remove 'render' keyword prefix, semicolons, braces
-                    const cleaned = text.replace(/^render/i, '').replace(/[;{}]/g, '').trim();
-                    if (cleaned) return cleaned;
-                }
+                const usage = this.childRule(child, this.language.grammar.sysmlRule(SysMLv2Parser.RULE_viewRenderingUsage));
+                if (!usage) continue;
+                const reference = this.childRule(usage, this.language.grammar.kermlRule(KerMLParser.RULE_ownedReferenceSubsetting));
+                if (reference) return this.specializationTarget(reference)?.target;
+                const identification = this.ownIdentification(usage);
+                const name = identification?.name ?? identification?.shortName;
+                return name ? escapedName(name, this.language.reservedKeywords) : '';
             } else if (
                 ri === this.language.grammar.sysmlRule(SysMLv2Parser.RULE_viewBody) ||
                 ri === this.language.grammar.sysmlRule(SysMLv2Parser.RULE_viewBodyItem) ||
@@ -3036,7 +3047,7 @@ export class SymbolTable {
                 ri === this.language.grammar.sysmlRule(SysMLv2Parser.RULE_viewDefinitionBodyItem)
             ) {
                 const found = this.findViewRendering(child, depth + 1);
-                if (found) return found;
+                if (found !== undefined) return found;
             }
         }
         return undefined;

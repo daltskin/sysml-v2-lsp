@@ -224,6 +224,10 @@ const SYSML_RULE_KINDS: RuleKinds = {
         [SysMLv2Parser.RULE_occurrenceDefinition, SysMLElementKind.OccurrenceDef],  // 232
         [SysMLv2Parser.RULE_occurrenceUsage, SysMLElementKind.OccurrenceUsage],     // 236
         [SysMLv2Parser.RULE_renderingDefinition, SysMLElementKind.RenderingDef],    // 435
+        [SysMLv2Parser.RULE_renderingUsage, SysMLElementKind.RenderingUsage],        // 436
+        // A view's `render` member owns a rendering usage, either declared or subsetting
+        // the rendering it names: the ViewRenderingUsage production (8.2.2.26) produces a RenderingUsage.
+        [SysMLv2Parser.RULE_viewRenderingUsage, SysMLElementKind.RenderingUsage],    // 426
         [SysMLv2Parser.RULE_viewUsage, SysMLElementKind.ViewUsage],                 // 427
         [SysMLv2Parser.RULE_viewpointUsage, SysMLElementKind.ViewpointUsage],       // 434
         [SysMLv2Parser.RULE_verificationCaseDefinition, SysMLElementKind.VerificationCaseDef], // 415

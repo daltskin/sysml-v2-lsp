@@ -112,6 +112,7 @@ export function toSysMLSymbolKind(kind: SysMLElementKind | KerMLElementKind): Sy
         case SysMLElementKind.ViewpointDef:
         case SysMLElementKind.ViewpointUsage:
         case SysMLElementKind.RenderingDef:
+        case SysMLElementKind.RenderingUsage:
             return SymbolKind.Namespace;
 
         // Metadata → TypeParameter

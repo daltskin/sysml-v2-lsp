@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- A rendering usage (`rendering`, SysML 7.26.4, 8.2.2.26) is an element of kind `rendering`, in `sysml/model`, document symbols and the MCP tools, with typing, specializations, documentation and members. So is the rendering usage of a view's `render` member: declared (`render rendering r : R;`), or anonymous with a reference subsetting of the rendering it names (`render asTable;`, 8.3.26.10).
+- A view's rendering (`viewRendering` in `sysml/model`) is the rendering its `render` member references (SysML 8.3.26.10 `referencedRendering`): the one it names, as a reference is written (`render 'my r';` gives `'my r'`, `render Q :: R;` gives `Q::R`), or the rendering usage it declares, by its name or short name (`render rendering r : R;` gives `r`; an anonymous one has none, and its view inherits none). Before, it was the member's text without whitespace and quotes (`renderingr:R`).
+
 ## [0.49.0]
 
 ### Added

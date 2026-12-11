@@ -132,6 +132,7 @@ export const SysMLElementKind = {
     RefUsage: kindOf('ref', 'ReferenceUsage', 'usage'),
     MetadataDef: kindOf('metadata def', 'MetadataDefinition', 'definition'),
     RenderingDef: kindOf('rendering def', 'RenderingDefinition', 'definition'),
+    RenderingUsage: kindOf('rendering', 'RenderingUsage', 'usage'),
     AnalysisCaseDef: kindOf('analysis case def', 'AnalysisCaseDefinition', 'definition'),
     AnalysisCaseUsage: kindOf('analysis case', 'Element', 'usage'),
     VerificationCaseDef: kindOf('verification case def', 'VerificationCaseDefinition', 'definition'),
@@ -277,7 +278,10 @@ export interface SysMLSymbol {
     exposeTargets?: string[];
     /** Element filter expressions for view defs/usages (e.g., ["SysML::PartUsage"]) */
     viewFilters?: string[];
-    /** View rendering reference (e.g., "Views::asElementTable") */
+    /**
+     * View rendering reference (e.g., "Views::asElementTable"); `''` when the view declares
+     * its own rendering without a name, so it inherits none.
+     */
     viewRendering?: string;
     /** `import` statements owned directly by a package's body (see ImportTarget). */
     importTargets?: ImportTarget[];
