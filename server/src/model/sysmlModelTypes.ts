@@ -171,7 +171,8 @@ export interface SysMLElementDTO {
      *   'view', 'view def',
      *   'viewpoint', 'viewpoint def',
      *   'comment', 'doc', 'import', 'alias',
-     *   'metadata def', 'rendering def',
+     *   'metadata def',
+     *   'rendering', 'rendering def',
      *   'case', 'case def',
      *   'analysis case def', 'verification case def',
      *   'unknown'

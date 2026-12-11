@@ -8,7 +8,7 @@ import { KERML_LANGUAGE, SYSML_LANGUAGE } from '../../server/src/language/langua
 import { SysMLModelProvider } from '../../server/src/model/sysmlModelProvider.js';
 import { toSysMLSymbolKind } from '../../server/src/providers/symbolKindMapping.js';
 import {
-    isDefinition, isKerMLClassifier, isKerMLFeature, isUsage, KerMLElementKind, getKind, kindLanguage, SysMLElementKind, toMetaclassName,
+    displayName, isDefinition, isKerMLClassifier, isKerMLFeature, isUsage, KerMLElementKind, getKind, kindLanguage, SysMLElementKind, toMetaclassName,
 } from '../../server/src/symbols/sysmlElements.js';
 
 /** The symbols of `text` opened as `uri`, as kind, qualified name and owned specializations. */
@@ -429,5 +429,227 @@ describe('the language of elements and relationships', () => {
             ['P::p::f', SysMLElementKind.FlowUsage, 'sysml'],
         ]);
         for (const symbol of symbols) expect(symbol.language).toBe(kindLanguage(symbol.kind));
+    });
+});
+
+describe('rendering usages (SysML 7.26.4, 8.2.2.26)', () => {
+    type ModelElement = {
+        name: string; type: string; symbolId: string; children: ModelElement[];
+        attributes: Record<string, unknown>; relationships: { type: string; targetId?: string }[];
+    };
+    const uri = 'file:///m/renderings.sysml';
+
+    function parsed(text: string) {
+        const dm = new DocumentManager();
+        const doc = TextDocument.create(uri, 'sysml', 1, text);
+        dm.parse(doc);
+        expect(dm.get(uri)!.errors.map(error => error.message)).toEqual([]);
+        return { dm, doc };
+    }
+
+    function elementsOf(text: string): ModelElement[] {
+        const flat = (elements: ModelElement[]): ModelElement[] => elements.flatMap(e => [e, ...flat(e.children)]);
+        return flat(new SysMLModelProvider(parsed(text).dm).getModel(uri, 1, ['elements']).elements as ModelElement[]);
+    }
+
+    const text = `package Rn {
+    rendering def RD;
+    rendering r1;
+    rendering r2 : RD {
+        doc /* A rendering. */
+        attribute w;
+    }
+    part def Vd {
+        rendering r3;
+    }
+    rendering r4 :> r2;
+    metadata def M;
+    view def V {
+        render rendering r5 : RD;
+    }
+    view v1 {
+        render r2;
+    }
+    view v2 : V {
+        render #M r6 : RD;
+    }
+    view v3 {
+        render r2 { attribute h; }
+    }
+}`;
+
+    it('gives a rendering usage a symbol of its own kind, owning its members', () => {
+        const symbols = symbolsOf(uri, text);
+        const kindOf = (name: string) => symbols.find(s => s.name === name)?.kind;
+        expect(kindOf('Rn::RD')).toBe(SysMLElementKind.RenderingDef);
+        for (const name of ['Rn::r1', 'Rn::r2', 'Rn::Vd::r3', 'Rn::r4']) expect(kindOf(name), name).toBe(SysMLElementKind.RenderingUsage);
+        expect(kindOf('Rn::r2::w')).toBe(SysMLElementKind.AttributeUsage);
+        expect(symbols.map(s => s.name)).not.toContain('Rn::w');
+        expect(symbols.find(s => s.name === 'Rn::r2')?.specializations).toEqual(['typing:RD']);
+        expect(symbols.find(s => s.name === 'Rn::r4')?.specializations).toEqual(['subsetting:r2']);
+        expect(toMetaclassName(SysMLElementKind.RenderingUsage)).toBe('RenderingUsage');
+        expect(isUsage(SysMLElementKind.RenderingUsage)).toBe(true);
+    });
+
+    it('gives a view\'s `render` member a rendering usage, declared or subsetting the rendering it names', () => {
+        const symbols = symbolsOf(uri, text);
+        expect(symbols.find(s => s.name === 'Rn::V::r5')).toMatchObject({ kind: SysMLElementKind.RenderingUsage, specializations: ['typing:RD'] });
+        expect(symbols.find(s => s.name === 'Rn::v2::r6')).toMatchObject({ kind: SysMLElementKind.RenderingUsage, specializations: ['typing:RD'] });
+        // `render r2;` is an anonymous rendering usage whose reference subsetting
+        // names the rendering (8.3.26.10 `referencedRendering`).
+        const anonymous = symbols.filter(s => s.kind === SysMLElementKind.RenderingUsage && s.name === '');
+        expect(anonymous.map(s => s.specializations)).toEqual([['referenceSubsetting:r2'], ['referenceSubsetting:r2']]);
+    });
+
+    it('reports rendering usages in `sysml/model` with their typing, specialization, members, documentation and owner', () => {
+        const elements = elementsOf(text);
+        const byName = (name: string) => elements.find(e => e.name === name)!;
+        const r2 = byName('r2');
+        expect(r2.type).toBe('rendering');
+        expect(r2.attributes['documentation']).toBe('A rendering.');
+        expect(r2.children.map(c => `${c.type} ${c.name}`)).toEqual(['attribute w']);
+        expect(r2.relationships.map(r => `${r.type} ${r.targetId}`)).toEqual([`typing ${byName('RD').symbolId}`]);
+        expect(byName('r4').relationships.map(r => `${r.type} ${r.targetId}`)).toEqual([`subsetting ${r2.symbolId}`]);
+        expect(byName('Vd').children.map(c => `${c.type} ${c.name}`)).toEqual(['rendering r3']);
+        expect(byName('V').children.map(c => `${c.type} ${c.name}`)).toEqual(['rendering r5']);
+        expect(byName('v2').children.map(c => `${c.type} ${c.name}`)).toEqual(['rendering r6']);
+        const [rendered] = byName('v1').children;
+        expect(rendered.type).toBe('rendering');
+        expect(rendered.relationships.map(r => `${r.type} ${r.targetId}`)).toEqual([`referenceSubsetting ${r2.symbolId}`]);
+        expect(byName('v3').children[0].children.map(c => `${c.type} ${c.name}`)).toEqual(['attribute h']);
+        expect(byName('Rn').children.map(c => c.name)).toEqual(['RD', 'r1', 'r2', 'Vd', 'r4', 'M', 'V', 'v1', 'v2', 'v3']);
+    });
+
+    it('gives a view the rendering of its `render` member: the one it names, as written, or the one it declares (8.3.26.10)', () => {
+        const views = `package Rn {
+    rendering def RD;
+    rendering r1;
+    rendering 'my r';
+    metadata def M;
+    view def V1 { render rendering r5 : RD; }
+    view def V2 { render #M r6 : RD; }
+    view def V3 { render rendering 'r 7' : RD; }
+    view def V4 { render rendering : RD; }
+    view def V5 { render 'my r'; }
+    view def V6 { render Rn :: r1 { attribute h; } }
+    view def V8 { render rendering <s8> : RD; }
+    view def V9 { render Rn :: 'my r'; }
+    view v7 : V1;
+}`;
+        const dm = new DocumentManager();
+        dm.parse(TextDocument.create(uri, 'sysml', 1, views));
+        const symbols = dm.getSymbolTable(uri)!.getSymbolsForUri(uri);
+        expect(symbols.filter(s => s.kind === SysMLElementKind.RenderingUsage).length).toBe(10);
+        expect(Object.fromEntries(symbols
+            .filter(s => s.kind === SysMLElementKind.ViewDef || s.kind === SysMLElementKind.ViewUsage)
+            .map(s => [s.name, s.viewRendering]))).toEqual({
+            V1: 'r5',
+            V2: 'r6',
+            V3: "'r 7'",
+            V4: '',
+            V5: "'my r'",
+            V6: 'Rn::r1',
+            v7: 'r5',
+            V8: 's8',
+            V9: "Rn::'my r'",
+        });
+    });
+
+    it('keeps a view that declares an unnamed rendering from inheriting its definition\'s (7.26.2)', () => {
+        const text = `package Rn {
+    rendering def RD;
+    rendering a1;
+    metadata def M;
+    view def VA { render a1; }
+    view def VB :> VA { render rendering : RD; }
+    view def VC :> VA { render #M : RD; }
+    view def VD :> VB;
+    view def VE :> VA { render rendering : RD; render a1; }
+    view def VF :> VA;
+    view w : VB;
+    view x : VA;
+}`;
+        const dm = parsed(text).dm;
+        const symbols = dm.getSymbolTable(uri)!.getSymbolsForUri(uri);
+        const viewRendering = (name: string) => symbols.find(s => s.name === name)?.viewRendering || undefined;
+        expect(['VA', 'VB', 'VC', 'VD', 'VE', 'VF', 'w', 'x'].map(viewRendering))
+            .toEqual(['a1', undefined, undefined, undefined, undefined, 'a1', undefined, 'a1']);
+        const views = elementsOf(text);
+        expect(views.filter(e => e.type.startsWith('view')).map(e => `${e.name} ${e.attributes['viewRendering'] ?? '-'}`))
+            .toEqual(['VA a1', 'VB -', 'VC -', 'VD -', 'VE -', 'VF a1', 'w -', 'x a1']);
+    });
+
+    it('labels the anonymous rendering usage of a `render` member by its declaration, as written', () => {
+        const { dm } = parsed(`package Rn {
+    rendering def RD;
+    rendering r;
+    rendering 'my r';
+    metadata def M;
+    view a { render r; }
+    view b { render r [0..*]; }
+    view c { render r : RD; }
+    view d { render r { attribute h; } }
+    view e { render Rn::r [1] : RD; }
+    view f { render 'my r'; }
+    view g { render rendering : RD; }
+    view h { render #M : RD [2]; }
+}`);
+        const anonymous = dm.getSymbolTable(uri)!.getSymbolsForUri(uri)
+            .filter(s => s.kind === SysMLElementKind.RenderingUsage && s.name === '');
+        expect(anonymous.map(displayName)).toEqual(['r', 'r [0..*]', 'r : RD', 'r', 'Rn::r [1] : RD', "'my r'", ': RD', ': RD [2]']);
+    });
+
+    it('keeps the label of the other anonymous shorthands, such as a framed concern with a multiplicity', () => {
+        const { dm } = parsed(`package Rn {
+    concern def Cn;
+    requirement def Rq;
+    requirement r1 : Rq {
+        frame c [1];
+    }
+}`);
+        const labels = dm.getSymbolTable(uri)!.getSymbolsForUri(uri)
+            .filter(s => s.name === '' && s.kind.keyword !== 'rendering').map(displayName);
+        // Not read as the reference's shorthand: unchanged by the rendering fix.
+        expect(labels).toEqual(['[1]']);
+    });
+
+    it('gives rendering usages the document symbol kind of rendering definitions', () => {
+        expect(toSysMLSymbolKind(SysMLElementKind.RenderingUsage)).toBe(toSysMLSymbolKind(SysMLElementKind.RenderingDef));
+        expect(toSysMLSymbolKind(SysMLElementKind.RenderingUsage)).toBe(SymbolKind.Namespace);
+    });
+
+    it('reads the rendering a `render` member names as written, never as a type (8.3.26.10)', async () => {
+        const { SemanticValidator } = await import('../../server/src/providers/semanticValidator.js');
+        const { dm, doc } = parsed(`package Q {
+    rendering Asr;
+    rendering lower;
+    rendering 'Quoted R';
+    rendering def RD;
+}
+package T {
+    view def V1 { render Q::Asr; }
+    view def V2 { render Q::Asr { attribute k; } }
+    view def V3 { render Q::lower; }
+    view def V4 { render Q::'Quoted R'; }
+    view def V5 { render Q::Asr : Q::RD; }
+    view def V6 { render Asr; }
+}`);
+        const anonymous = dm.getSymbolTable(uri)!.getSymbolsForUri(uri)
+            .filter(s => s.kind === SysMLElementKind.RenderingUsage && s.name === '');
+        // The qualified reference is a relationship, not a type: no `partType`, no type name read from its text.
+        expect(anonymous.map(s => s.typeNames)).toEqual([[], [], [], [], ['Q::RD'], []]);
+        expect(new SemanticValidator(dm).validate(uri)
+            .filter(d => d.code === 'unresolved-type')
+            .map(d => `${d.code} ${d.range.start.line}:${doc.getText(d.range)}`)).toEqual([]);
+    });
+
+    it('reports an unknown type of a rendering usage', async () => {
+        const { SemanticValidator } = await import('../../server/src/providers/semanticValidator.js');
+        const { dm, doc } = parsed(`package Rn {
+    rendering r : Unknown;
+}`);
+        expect(new SemanticValidator(dm).validate(uri)
+            .filter(d => d.code === 'unresolved-type')
+            .map(d => `${d.code} ${d.range.start.line}:${doc.getText(d.range)}`)).toEqual(['unresolved-type 1:r']);
     });
 });

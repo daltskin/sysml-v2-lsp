@@ -233,6 +233,10 @@ const SYSML_RULE_KINDS: RuleKinds = {
         // usage (8.3.17.14), an EventOccurrenceUsage keeps the default naming feature (8.3.9.2).
         [SysMLv2Parser.RULE_eventOccurrenceUsage, SysMLElementKind.EventOccurrenceUsage], // 240
         [SysMLv2Parser.RULE_renderingDefinition, SysMLElementKind.RenderingDef],    // 435
+        [SysMLv2Parser.RULE_renderingUsage, SysMLElementKind.RenderingUsage],        // 436
+        // A view's `render` member owns a rendering usage, either declared or subsetting
+        // the rendering it names: the ViewRenderingUsage production (8.2.2.26) produces a RenderingUsage.
+        [SysMLv2Parser.RULE_viewRenderingUsage, SysMLElementKind.RenderingUsage],    // 426
         [SysMLv2Parser.RULE_viewUsage, SysMLElementKind.ViewUsage],                 // 427
         [SysMLv2Parser.RULE_viewpointUsage, SysMLElementKind.ViewpointUsage],       // 434
         [SysMLv2Parser.RULE_caseDefinition, SysMLElementKind.CaseDef],              // 407
