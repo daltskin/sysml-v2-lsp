@@ -2820,7 +2820,7 @@ package Demo {
         doc /* event occurrence c3; */
         event occurrence 'event';
         event occurrence <'event'> e2;
-        event occurrence language;
+        event occurrence 'language';
         private in event occurrence <s> e1[3] ordered : Ev {
             doc /* own */
             ref part q[4];
