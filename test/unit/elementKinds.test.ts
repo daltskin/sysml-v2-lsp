@@ -334,7 +334,7 @@ describe('case definitions and case usages (SysML 7.22, 8.2.2.22)', () => {
         expect(byName('Demo').children.map(c => c.name)).toEqual(['S', 'P', 'CD', 'CD2', 'c1', 'c2', 'AD', 'a1']);
     });
 
-    it('gives cases the document symbol kind of calculations, as a case is one (SysML 8.2.2.22)', () => {
+    it('gives cases the document symbol kind of calculations, as a case is one (SysML 7.22.2)', () => {
         expect(toSysMLSymbolKind(SysMLElementKind.CaseDef)).toBe(SymbolKind.Function);
         expect(toSysMLSymbolKind(SysMLElementKind.CaseUsage)).toBe(SymbolKind.Function);
     });

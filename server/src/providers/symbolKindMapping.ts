@@ -93,7 +93,7 @@ export function toSysMLSymbolKind(kind: SysMLElementKind | KerMLElementKind): Sy
         case SysMLElementKind.EnumUsage:
             return SymbolKind.EnumMember;
 
-        // Calculations → Function
+        // Calculations and cases → Function (a case is a kind of calculation, SysML 7.22.2)
         case SysMLElementKind.CalcDef:
         case SysMLElementKind.CalcUsage:
         case SysMLElementKind.CaseDef:
