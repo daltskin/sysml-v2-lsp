@@ -62,6 +62,10 @@ export function toSysMLSymbolKind(kind: SysMLElementKind | KerMLElementKind): Sy
         case SysMLElementKind.TransitionUsage:
             return SymbolKind.Event;
 
+        // Event occurrences → Event (an occurrence occurring within another, 7.9.5)
+        case SysMLElementKind.EventOccurrenceUsage:
+            return SymbolKind.Event;
+
         // Requirements → Object
         case SysMLElementKind.RequirementDef:
         case SysMLElementKind.RequirementUsage:
@@ -93,9 +97,11 @@ export function toSysMLSymbolKind(kind: SysMLElementKind | KerMLElementKind): Sy
         case SysMLElementKind.EnumUsage:
             return SymbolKind.EnumMember;
 
-        // Calculations → Function
+        // Calculations and cases → Function (a case is a kind of calculation, SysML 7.22.2)
         case SysMLElementKind.CalcDef:
         case SysMLElementKind.CalcUsage:
+        case SysMLElementKind.CaseDef:
+        case SysMLElementKind.CaseUsage:
         case SysMLElementKind.AnalysisCaseDef:
         case SysMLElementKind.VerificationCaseDef:
             return SymbolKind.Function;

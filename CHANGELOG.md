@@ -2,10 +2,20 @@
 
 ## [Unreleased]
 
+### Added
+
+- Element kind `event occurrence` (metaclass `EventOccurrenceUsage`) for `sysml/model` and document symbols.
+- `sysml/model` reports a KerML type's and feature's prefix as for a SysML element: `direction`, and in `modifier` the other words as written (`abstract`, `derived`, `composite`, `portion`, `var`, `const`, `end`; KerML 8.2.4.1.1 `TypePrefix`, 8.2.4.3.1 `BasicFeaturePrefix`, `EndFeaturePrefix`). An end feature's owned cross feature keeps its prefix to itself. A KerML connector's, binding's and succession's `ordered` and `nonunique` are reported also when it has ends.
+- A KerML connector's, binding connector's and succession's two ends are a `connection`, `binding` or `succession` relationship (KerML 8.2.5.5), and give an anonymous one its display name (`a→b`, `a-b-c`). An n-ary connector gives no relationship, as a SysML one doesn't.
+- A KerML flow and succession flow get `flowSource`, `flowTarget`, `itemType` and `flowType`, and a `flow` or `succession` relationship, as a SysML flow does (KerML 8.2.5.9.2). A KerML flow's own typing stays in `partType`. An anonymous KerML flow is shown by its ends (`a.e1→b.e2`), as a SysML one is.
+
 ### Fixed
 
 - A rendering usage (`rendering`, SysML 7.26.4, 8.2.2.26) is an element of kind `rendering`, in `sysml/model`, document symbols and the MCP tools, with typing, specializations, documentation and members. So is the rendering usage of a view's `render` member: declared (`render rendering r : R;`), or anonymous with a reference subsetting of the rendering it names (`render asTable;`, 8.3.26.10).
 - A view's rendering (`viewRendering` in `sysml/model`) is the rendering its `render` member references (SysML 8.3.26.10 `referencedRendering`): the one it names, as a reference is written (`render 'my r';` gives `'my r'`, `render Q :: R;` gives `Q::R`), or the rendering usage it declares, by its name or short name (`render rendering r : R;` gives `r`; an anonymous one has none, and its view inherits none). Before, it was the member's text without whitespace and quotes (`renderingr:R`).
+- A case definition and a case usage (`case def`, `case`, SysML 7.22, 8.2.2.22) are elements of kinds `case def` and `case`, in `sysml/model`, document symbols and the MCP tools, with typing, specializations, documentation and members. Before, they got no symbol, and their members (subject, actors) were reported as members of the case's owner.
+- An individual definition or usage declared with `individual` in place of its kind keyword (`individual def D;`, `individual u : D;`, also as a variant: `variant individual v;`, SysML 7.9.4, 8.2.2.6.1, 8.2.2.9.1, 8.2.2.9.2) has a symbol, in the outline and `sysml/model`, and owns its body members, so references to it resolve. Like `individual occurrence def` / `individual occurrence`, it is reported with type `occurrence def` / `occurrence` and `individual` in `modifier`. Diagnostics follow: an unknown type on one is `unresolved-type`.
+- An event occurrence usage (`event occurrence e;`, `event a.b;`, SysML 7.9.5, 8.2.2.9.2) has a symbol, in the outline and `sysml/model`, and owns its body members, so a message's `from`/`to` events resolve. The short form `event a.b[*];` has no name (7.9.5), is shown as `a.b[*]` and reports `a.b` as its reference subsetting. Diagnostics follow: an unknown type on one is `unresolved-type`, and a definition used as its type is no longer unused.
 
 ## [0.49.0]
 

@@ -256,6 +256,124 @@ describe('element kinds of KerML\'s declarations (KerML 8.2, 8.3)', () => {
     });
 });
 
+describe('case definitions and case usages (SysML 7.22, 8.2.2.22)', () => {
+    type ModelElement = {
+        name: string; type: string; symbolId: string; children: ModelElement[];
+        attributes: Record<string, unknown>; relationships: { type: string; targetId?: string }[];
+    };
+    const uri = 'file:///m/cases.sysml';
+
+    function parsed(text: string) {
+        const dm = new DocumentManager();
+        const doc = TextDocument.create(uri, 'sysml', 1, text);
+        dm.parse(doc);
+        expect(dm.get(uri)!.errors.map(error => error.message)).toEqual([]);
+        return { dm, doc };
+    }
+
+    function elementsOf(text: string): ModelElement[] {
+        const flat = (elements: ModelElement[]): ModelElement[] => elements.flatMap(e => [e, ...flat(e.children)]);
+        return flat(new SysMLModelProvider(parsed(text).dm).getModel(uri, 1, ['elements']).elements as ModelElement[]);
+    }
+
+    /** Each diagnostic of `text` with one of `codes`, as `code line:covered text`, sorted. */
+    async function diagnosticsOf(text: string, codes: string[]): Promise<string[]> {
+        const { SemanticValidator } = await import('../../server/src/providers/semanticValidator.js');
+        const { dm, doc } = parsed(text);
+        return new SemanticValidator(dm).validate(uri)
+            .filter(d => codes.includes(String(d.code)))
+            .map(d => `${d.code} ${d.range.start.line}:${doc.getText(d.range)}`)
+            .sort();
+    }
+
+    const text = `package Demo {
+    part def S;
+    part def P;
+    case def CD {
+        doc /* A case. */
+        subject s : S;
+        actor a : P;
+    }
+    case def CD2 :> CD;
+    case c1 : CD;
+    case c2 : CD2 { subject s2 : S; }
+    analysis def AD;
+    analysis a1 : AD;
+}`;
+
+    it('gives a case definition and a case usage symbols of their own kinds, owning their members', () => {
+        const symbols = symbolsOf(uri, text);
+        const kindOf = (name: string) => symbols.find(s => s.name === name)?.kind;
+        expect(kindOf('Demo::CD')).toBe(SysMLElementKind.CaseDef);
+        expect(kindOf('Demo::CD2')).toBe(SysMLElementKind.CaseDef);
+        expect(kindOf('Demo::c1')).toBe(SysMLElementKind.CaseUsage);
+        expect(kindOf('Demo::c2')).toBe(SysMLElementKind.CaseUsage);
+        expect(kindOf('Demo::CD::s')).toBe(SysMLElementKind.SubjectUsage);
+        expect(kindOf('Demo::CD::a')).toBe(SysMLElementKind.ActorUsage);
+        expect(kindOf('Demo::c2::s2')).toBe(SysMLElementKind.SubjectUsage);
+        expect(symbols.map(s => s.name)).not.toContain('Demo::s');
+        expect(symbols.find(s => s.name === 'Demo::CD2')?.specializations).toEqual(['specializes:CD']);
+        expect(toMetaclassName(SysMLElementKind.CaseDef)).toBe('CaseDefinition');
+        expect(toMetaclassName(SysMLElementKind.CaseUsage)).toBe('CaseUsage');
+        expect(isDefinition(SysMLElementKind.CaseDef)).toBe(true);
+        expect(isUsage(SysMLElementKind.CaseUsage)).toBe(true);
+    });
+
+    it('reports cases in `sysml/model` with their typing, specialization, members and documentation', () => {
+        const elements = elementsOf(text);
+        const byName = (name: string) => elements.find(e => e.name === name)!;
+        const cd = byName('CD');
+        expect(cd.type).toBe('case def');
+        expect(cd.attributes['documentation']).toBe('A case.');
+        expect(cd.children.map(c => `${c.type} ${c.name}`)).toEqual(['subject s', 'actor a']);
+        expect(byName('CD2').relationships.map(r => `${r.type} ${r.targetId}`)).toEqual([`specializes ${cd.symbolId}`]);
+        const c1 = byName('c1');
+        expect(c1.type).toBe('case');
+        expect(c1.relationships.map(r => `${r.type} ${r.targetId}`)).toEqual([`typing ${cd.symbolId}`]);
+        expect(byName('c2').children.map(c => c.name)).toEqual(['s2']);
+        expect(byName('Demo').children.map(c => c.name)).toEqual(['S', 'P', 'CD', 'CD2', 'c1', 'c2', 'AD', 'a1']);
+    });
+
+    it('gives cases the document symbol kind of calculations, as a case is one (SysML 7.22.2)', () => {
+        expect(toSysMLSymbolKind(SysMLElementKind.CaseDef)).toBe(SymbolKind.Function);
+        expect(toSysMLSymbolKind(SysMLElementKind.CaseUsage)).toBe(SymbolKind.Function);
+    });
+
+    it('reports an unknown type of a case usage, and two case definitions of one name', async () => {
+        expect(await diagnosticsOf(`package Demo {
+    case c : Unknown;
+    case def D;
+    case def D;
+}`, ['unresolved-type', 'ambiguous-namespace-name', 'duplicate-definition'])).toEqual([
+            'ambiguous-namespace-name 2:D',
+            'ambiguous-namespace-name 3:D',
+            'duplicate-definition 2:D',
+            'duplicate-definition 3:D',
+            'unresolved-type 1:c',
+        ]);
+    });
+
+    it('keeps the kinds of the other cases', () => {
+        const symbols = symbolsOf(uri, `package Demo {
+    analysis def AD;
+    analysis a : AD;
+    verification def VD;
+    verification v : VD;
+    use case def UD;
+    use case u : UD;
+}`);
+        expect(symbols.map(s => `${s.name} ${s.kind}`)).toEqual([
+            'Demo package',
+            'Demo::AD analysis case def',
+            'Demo::a analysis case',
+            'Demo::VD verification case def',
+            'Demo::v verification case',
+            'Demo::UD use case def',
+            'Demo::u use case',
+        ]);
+    });
+});
+
 describe('the language of elements and relationships', () => {
     type ModelElement = { name: string; type: string; symbolId: string; children: ModelElement[]; relationships: { type: string; target: string; targetId?: string }[] };
     const elementsOf = (dm: DocumentManager, uri: string): ModelElement[] => {

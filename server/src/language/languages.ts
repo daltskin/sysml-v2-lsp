@@ -223,6 +223,15 @@ const SYSML_RULE_KINDS: RuleKinds = {
         [SysMLv2Parser.RULE_transitionUsage, SysMLElementKind.TransitionUsage],     // 361
         [SysMLv2Parser.RULE_occurrenceDefinition, SysMLElementKind.OccurrenceDef],  // 232
         [SysMLv2Parser.RULE_occurrenceUsage, SysMLElementKind.OccurrenceUsage],     // 236
+        // `individual def D;`, `individual u;`: `individual` in place of the kind keyword is
+        // `individual occurrence` (7.9.4), an OccurrenceDefinition or OccurrenceUsage with
+        // `isIndividual` (8.2.2.9.1 IndividualDefinition, 8.2.2.9.2 IndividualUsage).
+        [SysMLv2Parser.RULE_individualDefinition, SysMLElementKind.OccurrenceDef],  // 233
+        [SysMLv2Parser.RULE_individualUsage, SysMLElementKind.OccurrenceUsage],     // 237
+        // `event occurrence e;`, `event a.b;` (7.9.5, 8.2.2.9.2 EventOccurrenceUsage). The
+        // short form is not named after the event it references: unlike a perform action
+        // usage (8.3.17.14), an EventOccurrenceUsage keeps the default naming feature (8.3.9.2).
+        [SysMLv2Parser.RULE_eventOccurrenceUsage, SysMLElementKind.EventOccurrenceUsage], // 240
         [SysMLv2Parser.RULE_renderingDefinition, SysMLElementKind.RenderingDef],    // 435
         [SysMLv2Parser.RULE_renderingUsage, SysMLElementKind.RenderingUsage],        // 436
         // A view's `render` member owns a rendering usage, either declared or subsetting
@@ -230,6 +239,8 @@ const SYSML_RULE_KINDS: RuleKinds = {
         [SysMLv2Parser.RULE_viewRenderingUsage, SysMLElementKind.RenderingUsage],    // 426
         [SysMLv2Parser.RULE_viewUsage, SysMLElementKind.ViewUsage],                 // 427
         [SysMLv2Parser.RULE_viewpointUsage, SysMLElementKind.ViewpointUsage],       // 434
+        [SysMLv2Parser.RULE_caseDefinition, SysMLElementKind.CaseDef],              // 407
+        [SysMLv2Parser.RULE_caseUsage, SysMLElementKind.CaseUsage],                 // 408
         [SysMLv2Parser.RULE_verificationCaseDefinition, SysMLElementKind.VerificationCaseDef], // 415
         [SysMLv2Parser.RULE_verificationCaseUsage, SysMLElementKind.VerificationCaseUsage], // 416
         [SysMLv2Parser.RULE_analysisCaseDefinition, SysMLElementKind.AnalysisCaseDef], // 413

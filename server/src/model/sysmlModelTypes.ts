@@ -173,6 +173,7 @@ export interface SysMLElementDTO {
      *   'comment', 'doc', 'import', 'alias',
      *   'metadata def',
      *   'rendering', 'rendering def',
+     *   'case', 'case def',
      *   'analysis case def', 'verification case def',
      *   'unknown'
      * KerML elements have their KerML keyword ('classifier', 'feature', 'flow', …);
