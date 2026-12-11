@@ -2111,6 +2111,48 @@ package Demo {
                 expect(d.attributes['modifier']).toBe('derived');
             });
 
+            it('reports an individual definition or usage without a kind keyword like its long form', async () => {
+                // `individual` alone is `individual occurrence` (7.9.4, 8.2.2.9.1, 8.2.2.9.2).
+                const model = await getModelForText(`
+package I {
+    occurrence def O;
+    abstract individual occurrence def L :> O;
+    abstract individual def S :> O;
+    individual occurrence l : L;
+    individual s : S :> l;
+}
+`, ['elements']);
+                const [o, longDef, shortDef, longUsage, shortUsage] = find(model.elements!, ['I']).children;
+                for (const [long, short] of [[longDef, shortDef], [longUsage, shortUsage]]) {
+                    expect(short.type).toBe(long.type);
+                    expect(modifierOf(short)).toBe(modifierOf(long));
+                }
+                expect([shortDef.type, modifierOf(shortDef)]).toEqual(['occurrence def', 'abstract, individual']);
+                expect([shortUsage.type, modifierOf(shortUsage)]).toEqual(['occurrence', 'individual']);
+                expect(shortDef.relationships.find((r: any) => r.type === 'specializes').targetId).toBe(o.symbolId);
+                expect(shortUsage.relationships.find((r: any) => r.type === 'typing').targetId).toBe(shortDef.symbolId);
+                expect(shortUsage.relationships.find((r: any) => r.type === 'subsetting').targetId).toBe(longUsage.symbolId);
+            });
+
+            it('reports a variation and its variants declared with `individual` alone like their long forms', async () => {
+                // A variant may be an IndividualUsage (8.2.2.6.1 VariantUsageElement).
+                const model = await getModelForText(`
+package I {
+    occurrence def O;
+    variation individual occurrence def L :> O { variant individual occurrence l; }
+    variation individual def S :> O { variant individual s; }
+}
+`, ['elements']);
+                const [, longDef, shortDef] = find(model.elements!, ['I']).children;
+                const [longVariant, shortVariant] = [longDef.children[0], shortDef.children[0]];
+                for (const [long, short] of [[longDef, shortDef], [longVariant, shortVariant]]) {
+                    expect(short.type).toBe(long.type);
+                    expect(modifierOf(short)).toBe(modifierOf(long));
+                }
+                expect([shortDef.type, modifierOf(shortDef)]).toEqual(['occurrence def', 'variation, individual']);
+                expect([shortVariant.name, shortVariant.type, modifierOf(shortVariant)]).toEqual(['s', 'occurrence', 'individual']);
+            });
+
             it('reports nothing for a usage without prefix keywords', async () => {
                 const model = await getModelForText(text, ['elements']);
                 const plain = find(model.elements!, ['Demo', 'p', 'plain']);

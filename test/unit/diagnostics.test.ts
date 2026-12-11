@@ -4547,3 +4547,21 @@ describe('naming convention', () => {
         expect(naming('file:///n/s.sysml')).toEqual(["Definition 'lower' should use PascalCase", "Usage 'Upper' should use camelCase"]);
     });
 });
+
+/** An IndividualUsage declared with `individual` alone (SysML 7.9.4, 8.2.2.9.2) is checked like any usage. */
+describe('individual usages without a kind keyword', () => {
+    it('reports an unknown type, and none for a reference to another individual', async () => {
+        const unresolved = (await getSemanticDiagnostics(`
+package Demo {
+    occurrence def OccurrenceDef1;
+    individual def 'OccurrenceDef1-1' :> OccurrenceDef1;
+    individual occurrence1 : OccurrenceDef1;
+    individual 'occurrence1-1' : 'OccurrenceDef1-1' :> occurrence1;
+    individual u : Unknown;
+}
+`)).filter(d => d.code === 'unresolved-type');
+        expect(unresolved.map(d => [d.range.start.line, d.message])).toEqual([
+            [6, "Type 'Unknown' is not defined in the current document or standard library"],
+        ]);
+    });
+});

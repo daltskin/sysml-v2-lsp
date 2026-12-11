@@ -11,6 +11,7 @@
 
 ### Fixed
 
+- An individual definition or usage declared with `individual` in place of its kind keyword (`individual def D;`, `individual u : D;`, also as a variant: `variant individual v;`, SysML 7.9.4, 8.2.2.6.1, 8.2.2.9.1, 8.2.2.9.2) has a symbol, in the outline and `sysml/model`, and owns its body members, so references to it resolve. Like `individual occurrence def` / `individual occurrence`, it is reported with type `occurrence def` / `occurrence` and `individual` in `modifier`. Diagnostics follow: an unknown type on one is `unresolved-type`.
 - An event occurrence usage (`event occurrence e;`, `event a.b;`, SysML 7.9.5, 8.2.2.9.2) has a symbol, in the outline and `sysml/model`, and owns its body members, so a message's `from`/`to` events resolve. The short form `event a.b[*];` has no name (7.9.5), is shown as `a.b[*]` and reports `a.b` as its reference subsetting. Diagnostics follow: an unknown type on one is `unresolved-type`, and a definition used as its type is no longer unused.
 
 ## [0.49.0]
