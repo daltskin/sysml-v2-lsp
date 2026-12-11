@@ -844,6 +844,12 @@ package Test {
         ['end in cross : C [0..1] ordered ref e : T [2..5];', 'ref'],
         ['end out cross : C [0..1] ordered part e : T [2..5];', 'part'],
         ['end ref part e : T [2..5];', 'part'],
+        ['end event occurrence e : T [2..5];', 'event occurrence'],
+        ['end case e : T [2..5];', 'case'],
+        ['end rendering e : T [2..5];', 'rendering'],
+        ['end cross : C [0..1] ordered event occurrence e : T [2..5];', 'event occurrence'],
+        ['end cross : C [0..1] ordered case e : T [2..5];', 'case'],
+        ['end cross : C [0..1] ordered rendering e : T [2..5];', 'rendering'],
     ])('reads only the end\'s own declaration in `%s` (SysML 7.13.2)', async (declaration, keyword) => {
         const text = `package N { part def T; part def C; connection def Link { ${declaration} } }`;
         const { st, result } = await buildST(text);
