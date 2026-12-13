@@ -266,7 +266,7 @@ export interface SysMLSymbol {
      * The requirement a satisfy requirement usage satisfies, and its `by` subject, as written
      * (SysML 8.2.2.20, 7.21.4): the typing of its declaration, or its shorthand reference.
      */
-    satisfaction?: { requirement?: string; subject?: string };
+    satisfaction?: { requirement?: string; subject?: string; subjectPath?: string[]; subjectChain?: ReferenceChain; negated?: boolean; asserted?: boolean };
     /**
      * For an assumed or required constraint usage of a requirement (SysML 8.3.21.6, 8.3.21.7): whether
      * the membership is an `assumption` (`assume`) or a `requirement` (`require`).

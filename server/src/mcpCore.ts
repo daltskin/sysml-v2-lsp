@@ -234,6 +234,7 @@ export function handlePreview(
     const allNames = new Set(ctx.symbolTable.getAllSymbols().flatMap(memberNamesOf));
     const semanticDiags = SemanticValidator.validateSymbols(allSymbols, allNames, {
         allSymbols: ctx.symbolTable.getAllSymbols(),
+        symbolTable: ctx.symbolTable,
         text: opts.code,
         uri: docUri,
     });
@@ -361,6 +362,7 @@ export function handleValidate(
     const allNames = new Set(ctx.symbolTable.getAllSymbols().flatMap(memberNamesOf));
     const semanticDiags = SemanticValidator.validateSymbols(symbols, allNames, {
         allSymbols: ctx.symbolTable.getAllSymbols(),
+        symbolTable: ctx.symbolTable,
         text: code,
         uri: docUri,
     });
@@ -392,6 +394,7 @@ export function handleGetDiagnostics(
     const allNames = new Set(ctx.symbolTable.getAllSymbols().flatMap(memberNamesOf));
     const diags = SemanticValidator.validateSymbols(symbols, allNames, {
         allSymbols: ctx.symbolTable.getAllSymbols(),
+        symbolTable: ctx.symbolTable,
         text: code ?? ctx.loadedDocuments.get(docUri),
         uri: docUri,
     });

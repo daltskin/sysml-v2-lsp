@@ -168,6 +168,10 @@ interface ModelContext {
     targetIdOf(specialization: OwnedSpecialization): string | undefined;
     /** For a relationship declared on its own, the `symbolId` of the element its specific resolves to, if any. */
     specificIdOf(specialization: OwnedSpecialization): string | undefined;
+    /** The `symbolId` of the element a satisfy usage's `by` subject names (`SymbolTable.satisfyingFeatureIdOf`), if any. */
+    subjectIdOf(symbol: SysMLSymbol): string | undefined;
+    /** The `symbolId` of the requirement a satisfy requirement usage satisfies (`SymbolTable.satisfiedRequirementIdOf`). */
+    satisfiedRequirementIdOf(symbol: SysMLSymbol): string | undefined;
     /** The declarations of the element `symbol` is a declaration of, when it has more than one. */
     declarationsOf(symbol: SysMLSymbol): readonly Declaration[] | undefined;
 }
@@ -497,6 +501,8 @@ export class SysMLModelProvider {
                 const relationship = registry.relationshipOf(specialization);
                 return relationship && resolver.resolveSpecific(relationship, indexes).targetId;
             },
+            subjectIdOf: symbol => symbolTable.satisfyingFeatureIdOf(symbol),
+            satisfiedRequirementIdOf: symbol => symbolTable.satisfiedRequirementIdOf(symbol),
             declarationsOf: symbol => {
                 const declarations = registry.elementOf(symbol)?.declarations;
                 return declarations && declarations.length > 1 ? declarations : undefined;
@@ -1415,14 +1421,17 @@ export class SysMLModelProvider {
     private satisfyRelationship(symbol: SysMLSymbol, symbolsById: Map<string, SysMLSymbol>, context: ModelContext): RelationshipDTO | undefined {
         const requirement = symbol.satisfaction?.requirement;
         if (!requirement) return undefined;
-        // The requirement is one of the usage's own specializations (its typing, or its shorthand
-        // reference subsetting), so its target resolves as theirs does.
-        const requirementSpecialization = symbol.ownedSpecializations?.find(s => s.kind === 'typing' || s.kind === 'referenceSubsetting');
-        const targetId = requirementSpecialization ? context.targetIdOf(requirementSpecialization) : undefined;
+        // A negated satisfy asserts that the requirement is not satisfied, so it is no satisfy relationship (7.21.4).
+        if (symbol.satisfaction?.negated) return undefined;
+        // The requirement resolves as the usage's typing, or its shorthand reference, resolves (7.21.4).
+        const targetId = context.satisfiedRequirementIdOf(symbol);
         const target = { target: requirement, ...(targetId !== undefined ? { targetId } : {}) };
         const subject = symbol.satisfaction?.subject;
         const owner = symbol.parentId ? symbolsById.get(symbol.parentId) : undefined;
-        if (subject) return { type: 'satisfy', language: 'sysml', source: subject, ...target };
+        if (subject) {
+            const sourceId = context.subjectIdOf(symbol);
+            return { type: 'satisfy', language: 'sysml', source: subject, ...(sourceId !== undefined ? { sourceId } : {}), ...target };
+        }
         if (owner) return { type: 'satisfy', language: 'sysml', source: nameText(owner), sourceId: owner.symbolId, ...target };
         return { type: 'satisfy', language: 'sysml', ...target };
     }

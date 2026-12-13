@@ -138,6 +138,64 @@ describe('MCP Server Core', () => {
             );
             expect(unresolved.length).toBeGreaterThanOrEqual(1);
         });
+
+        it('reports a requirement that no satisfy names, and not one a satisfy names (SysML 7.21.4)', () => {
+            const code = `package P {
+    requirement r;
+    requirement q;
+    part p {
+        satisfy q by p;
+    }
+}`;
+            const unsatisfied = handleValidate(ctx, code).semanticIssues.filter(
+                (i: Record<string, unknown>) => i.code === 'unsatisfied-requirement'
+            );
+            expect(unsatisfied.map((i: Record<string, unknown>) => i.message)).toEqual([
+                "Requirement 'r' is not satisfied by any element",
+            ]);
+        });
+
+        it('does not take a satisfy block of another document as a block of the validated one (SysML 7.21.4)', () => {
+            handleParse(ctx, `package A {
+    requirement def RD;
+    part p {
+        satisfy RD by p {
+        }
+    }
+}`, 'a-satisfy.sysml');
+            const unsatisfied = handleValidate(ctx, `package B {
+    part def Q;
+    part q : Q;
+    requirement r;
+}`, 'b-requirement.sysml').semanticIssues.filter(
+                (i: Record<string, unknown>) => i.code === 'unsatisfied-requirement'
+            );
+            // `r` is on line 3, inside the satisfy block's lines of the other document only.
+            expect(unsatisfied.map((i: Record<string, unknown>) => i.message)).toEqual([
+                "Requirement 'r' is not satisfied by any element",
+            ]);
+        });
+
+        it('reports only the requirements of the validated document, whatever other documents were validated before', () => {
+            handleParse(ctx, `package A {
+    requirement r;
+}`, 'a-leak.sysml');
+            const other = handleValidate(ctx, `package B {
+    part p;
+}`, 'b-leak.sysml').semanticIssues.filter(
+                (i: Record<string, unknown>) => i.code === 'unsatisfied-requirement' || i.code === 'unverified-requirement'
+            );
+            expect(other).toEqual([]);
+            const own = handleValidate(ctx, `package A {
+    requirement r;
+}`, 'a-leak.sysml').semanticIssues.filter(
+                (i: Record<string, unknown>) => i.code === 'unsatisfied-requirement'
+            );
+            expect(own.map((i: Record<string, unknown>) => i.message)).toEqual([
+                "Requirement 'r' is not satisfied by any element",
+            ]);
+        });
+
     });
 
     // -----------------------------------------------------------------------

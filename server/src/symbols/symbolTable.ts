@@ -8,8 +8,8 @@ import { RuleSet, TokenSet } from '../language/grammarBinding.js';
 import { type LanguageDefinition } from '../language/languages.js';
 import { ParseResult } from '../parser/parseDocument.js';
 import { contextToRange, tokenToRange } from '../parser/positionUtils.js';
-import { joinQualifiedName, joinReference, scanQualifiedNames, splitQualifiedName, unquoteName as decodeName } from '../utils/identUtils.js';
-import { ElementRegistry, type RegistryElement } from './elementRegistry.js';
+import { joinQualifiedName, joinReference, scanQualifiedNames, splitFeatureChain, splitQualifiedName, unquoteName as decodeName } from '../utils/identUtils.js';
+import { ElementRegistry, type RegistryElement, type RegistryRelationship } from './elementRegistry.js';
 import { buildSymbolIndexes, NamespaceResolver, type SymbolIndexes } from './namespaceResolver.js';
 import { FilterExpr, ImportTarget, OwnedSpecialization, ReferenceChain, KerMLElementKind, SysMLSymbol, displayName, isAnonymous, isDefinition, isFlowUsage, isUsage as isUsageKind, memberNamesOf, SysMLElementKind, isKerMLClassifier, isKerMLFeature, isType, kindLanguage } from './sysmlElements.js';
 
@@ -767,6 +767,43 @@ export class SymbolTable {
     }
 
     /**
+     * The ID of the element the requirement of a satisfy requirement usage resolves to (SysML 7.21.4): its
+     * typing, or its shorthand reference. Undefined for a usage with no requirement, a negated one (it
+     * satisfies nothing), and a requirement that resolves to no element.
+     */
+    satisfiedRequirementIdOf(symbol: SysMLSymbol): string | undefined {
+        if (!symbol.satisfaction?.requirement || symbol.satisfaction.negated) return undefined;
+        // A named satisfy with a typing is satisfied through its typing, whatever the order of its `references` clause (SysML 7.21.4).
+        const specializations = symbol.ownedSpecializations ?? [];
+        const specialization = specializations.find(s => s.kind === 'typing') ?? specializations.find(s => s.kind === 'referenceSubsetting');
+        const relationship = specialization ? this.registry.relationshipOf(specialization) : undefined;
+        const requirementId = relationship ? this.resolver.resolveTarget(relationship, this.getIndexes()).targetId : undefined;
+        // A `by` subject that names no element is no satisfying feature, so the usage satisfies nothing (SysML 7.21.4).
+        if (requirementId === undefined || (symbol.satisfaction.subjectChain && this.satisfyingFeatureIdOf(symbol) === undefined)) return undefined;
+        return requirementId;
+    }
+
+    /**
+     * The ID of the element the `by` subject of a satisfy requirement usage names (SysML 7.21.4): a feature
+     * chain resolved from the usage's namespace, each segment after the first as a feature of the one before
+     * (SysML 7.6.1). Undefined without a subject, or when the subject names no element.
+     */
+    satisfyingFeatureIdOf(symbol: SysMLSymbol): string | undefined {
+        const chain = symbol.satisfaction?.subjectChain;
+        if (!chain || chain.length === 0) return undefined;
+        const relationship: RegistryRelationship = {
+            symbolId: `${symbol.symbolId}#satisfying-feature`,
+            kind: 'referenceSubsetting',
+            ownerId: symbol.symbolId,
+            sourceId: symbol.symbolId,
+            target: symbol.satisfaction?.subject ?? '',
+            chain,
+            declarations: [{ uri: symbol.uri, range: symbol.range }],
+        };
+        return this.resolver.resolveTarget(relationship, this.getIndexes()).targetId;
+    }
+
+    /**
      * The declaration `symbol` is written in, in its document: its owner in the
      * parse tree, not a package's merged view; none for a top-level declaration.
      */
@@ -1426,16 +1463,32 @@ export class SymbolTable {
      */
     private extractSatisfaction(ctx: ParserRuleContext): SysMLSymbol['satisfaction'] {
         const declaration = this.findOwnHeaderRule(ctx, this.language.grammar.sysmlRule(SysMLv2Parser.RULE_usageDeclaration));
-        const reference = this.findOwnHeaderRule(ctx, this.language.grammar.kermlRule(KerMLParser.RULE_ownedReferenceSubsetting));
-        const requirement = declaration
-            ? this.extractTypeNames(declaration)[0]
-            : reference ? this.cleanTransitionText(reference.getText()) : undefined;
+        // The requirement: the typing of a named usage, else its reference (`satisfy requirement r references q`, 7.21.4).
+        const reference = this.findOwnHeaderRule(declaration ?? ctx, this.language.grammar.kermlRule(KerMLParser.RULE_ownedReferenceSubsetting));
+        // The typing comes from the parse tree only: the text fallback of `extractTypeNames` would read a `:` in the declaration's text as a typing.
+        const typingNames: string[] = [];
+        if (declaration) this.collectTypeNamesFromTree(declaration, typingNames, 0);
+        const typing = typingNames[0];
+        const requirement = typing ?? (reference ? this.cleanTransitionText(reference.getText()) : undefined);
         const subjectMember = this.findOwnHeaderRule(ctx, this.language.grammar.sysmlRule(SysMLv2Parser.RULE_satisfactionSubjectMember));
         const subjectExpression = subjectMember
             ? this.findRuleContext(subjectMember, this.language.grammar.sysmlRule(SysMLv2Parser.RULE_satisfactionReferenceExpression))
             : undefined;
         const subject = subjectExpression ? this.cleanTransitionText(subjectExpression.getText()) : undefined;
-        return { requirement, subject };
+        // The segments of the feature chain, split on the dots outside quotes, each cleaned on its own, so a
+        // quoted name holding a dot stays one segment (SysML 7.6.1).
+        const rawSegments = subjectExpression ? splitFeatureChain(subjectExpression.getText()) : undefined;
+        const subjectPath = rawSegments?.map(segment => this.cleanTransitionText(segment) ?? '');
+        // The same segments as a feature chain, resolved by ID (`satisfyingFeatureIdOf`); `$::` makes the first one global.
+        const subjectChain: ReferenceChain | undefined = rawSegments?.map(segment => {
+            const global = segment.startsWith('$::');
+            return { global, names: splitQualifiedName(global ? segment.slice(3) : segment).map(decodeName) };
+        });
+        // A negated satisfy (`not satisfy`, `assert not satisfy`) asserts that the requirement is not satisfied (7.21.4, 7.20.3).
+        const negated = this.language.grammar.token(ctx, this.language.grammar.kermlToken(KerMLLexer.NOT)) !== null;
+        // The textual notation declares a satisfy with `assert` before `satisfy` (SysML 8.2.2.21.2).
+        const asserted = this.language.grammar.token(ctx, this.language.grammar.sysmlToken(SysMLv2Lexer.ASSERT)) !== null;
+        return { requirement, subject, subjectPath, subjectChain, negated, asserted };
     }
 
     /**
