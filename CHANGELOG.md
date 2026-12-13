@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- A portion usage (`timeslice p;`, `snapshot s;`, also with `individual`, SysML 7.9.3, 8.2.2.9.2) has a symbol of kind `occurrence`, in the outline and `sysml/model`, and owns its body members, so references to it and its members resolve. A usage without a name is named after the feature it redefines (KerML 8.3.3.3.4).
+- `sysml/model` reports a portion kind written in an element's own prefix (`timeslice`, `snapshot`) in `modifier`, in written order and with `individual` (SysML 8.2.2.9 PortionKind), and the KerML-only prefixes of a SysML feature (`composite`, `portion`, `var`, `const`; KerML 8.2.4.3.1). A keyword spelled as a name is not reported.
+
 ## [0.50.0]
 
 ### Added

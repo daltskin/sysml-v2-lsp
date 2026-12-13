@@ -269,6 +269,11 @@ export function ownerOf(symbol: SysMLSymbol, indexes: SymbolIndexes): SysMLSymbo
     return symbol.parentId ? indexes.byId.get(symbol.parentId) : undefined;
 }
 
+/** Whether `symbol` is a portion usage: its own prefix has a portion kind (SysML 8.2.2.9.2, 8.3.9.4). */
+function isPortion(symbol: SysMLSymbol): boolean {
+    return symbol.prefixKeywords?.some(keyword => keyword === 'snapshot' || keyword === 'timeslice') ?? false;
+}
+
 /** AND together zero or more (possibly undefined) filter expressions; `undefined` means "no filter". */
 function combineFilters(exprs: Array<FilterExpr | undefined> | undefined): FilterExpr | undefined {
     const defined = (exprs ?? []).filter((e): e is FilterExpr => e !== undefined);
@@ -1166,14 +1171,24 @@ export class NamespaceResolver {
      * redefines (KerML 8.2.3.5.1): the basic resolution of `name` with each
      * type `owningType` specializes in turn as the local namespace, until one
      * resolves -- not `owningType` itself, whose inherited members leave out
-     * the features its own features redefine.
+     * the features its own features redefine. A portion (SysML 8.3.9.4: it
+     * represents portions of the featuring instance of its owningType) that
+     * resolves nothing through its generals resolves through those of that
+     * featuring instance, then from its members, as a nested portion's
+     * redefinitions do in the release examples (`snapshot :>> start { :>> elapseTime = 0 [s]; }`
+     * in a timeslice of a part def that declares `elapseTime`).
      */
     resolveRedefinedFeature(owningType: SysMLSymbol, name: string, indexes: SymbolIndexes): NameResolution {
         for (const general of this.generalsOf(owningType, indexes)) {
             const resolution = this.resolveFrom(this.scopeOf(general, indexes), name, indexes);
             if (resolution.symbol || resolution.ambiguous) return resolution;
         }
-        return { ambiguous: false };
+        const featuring = isPortion(owningType) ? ownerOf(owningType, indexes) : undefined;
+        if (!featuring) return { ambiguous: false };
+        // Through the featuring instance's generals first (as its own redefinitions do), then its own members.
+        const inherited = this.resolveRedefinedFeature(featuring, name, indexes);
+        if (inherited.symbol || inherited.ambiguous) return inherited;
+        return this.resolveReferenceIn(featuring, name, indexes, owningType);
     }
 
     /**

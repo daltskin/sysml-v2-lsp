@@ -668,3 +668,86 @@ describe('features a redefinition declared on its own removes from inherited mem
             .toEqual([JSON.stringify(['P::B::g', 'P::C::h', 'P::A::f', 'P::A::f'])]);
     });
 });
+
+describe('a redefinition in a portion resolves from the featuring instance it portions (SysML 8.3.9.4, 8.2.2.9.2)', () => {
+    it('resolves a feature a snapshot redefines in a timeslice of an individual to the feature the individual inherits', async () => {
+        const text = `package Demo {
+    part def Context { attribute time; }
+    individual def HomeContext :> Context;
+    individual a : HomeContext {
+        attribute t0 redefines time;
+        timeslice m {
+            snapshot s {
+                attribute t1 redefines time;
+            }
+        }
+    }
+}
+`;
+        expect(await redefinedFeature(text, 'Demo::a::m::s', 'time')).toBe('Demo::Context::time');
+        expect(await redefinedFeature(text, 'Demo::a', 'time')).toBe('Demo::Context::time');
+    });
+
+    it('resolves a feature a portion redefines to a feature declared in the enclosing part (the release example\'s `elapseTime`)', async () => {
+        const text = `package Demo {
+    part def Transport {
+        attribute elapseTime;
+        timeslice life {
+            snapshot start {
+                attribute e redefines elapseTime;
+            }
+        }
+    }
+}
+`;
+        expect(await redefinedFeature(text, 'Demo::Transport::life::start', 'elapseTime')).toBe('Demo::Transport::elapseTime');
+    });
+
+    it('resolves through several nested portions to the featuring instance of the outermost one, in either document order', async () => {
+        const inOrder = (contextFirst: boolean) => {
+            const context = 'part def Context { attribute time; }';
+            const individual = `individual def HomeContext :> Context;
+individual a : HomeContext {
+    timeslice m {
+        timeslice n {
+            snapshot s {
+                attribute t1 redefines time;
+            }
+        }
+    }
+}`;
+            return `package Demo {\n    ${contextFirst ? `${context}\n    ${individual}` : `${individual}\n    ${context}`}\n}\n`;
+        };
+        for (const text of [inOrder(true), inOrder(false)]) {
+            expect(await redefinedFeature(text, 'Demo::a::m::n::s', 'time')).toBe('Demo::Context::time');
+        }
+    });
+
+    it('prefers a feature of the portion\'s own general to one of the featuring instance', async () => {
+        const text = `package Demo {
+    part def Context { attribute time; }
+    part def Other { attribute time; }
+    individual def HomeContext :> Context;
+    individual a : HomeContext {
+        timeslice m :> Other {
+            attribute t1 redefines time;
+        }
+    }
+}
+`;
+        expect(await redefinedFeature(text, 'Demo::a::m', 'time')).toBe('Demo::Other::time');
+    });
+
+    it('does not resolve a feature through a nested usage that is not a portion to the enclosing part\'s members', async () => {
+        const text = `package Demo {
+    part def Context { attribute time; }
+    part def P :> Context {
+        part q {
+            attribute t redefines time;
+        }
+    }
+}
+`;
+        expect(await redefinedFeature(text, 'Demo::P::q', 'time')).toBeUndefined();
+    });
+});
