@@ -8,10 +8,10 @@ import { RuleSet, TokenSet } from '../language/grammarBinding.js';
 import { type LanguageDefinition } from '../language/languages.js';
 import { ParseResult } from '../parser/parseDocument.js';
 import { contextToRange, tokenToRange } from '../parser/positionUtils.js';
-import { joinQualifiedName, joinReference, scanQualifiedNames, splitFeatureChain, splitQualifiedName, unquoteName as decodeName } from '../utils/identUtils.js';
+import { escapedName, joinQualifiedName, joinReference, scanQualifiedNames, splitFeatureChain, splitQualifiedName, unquoteName as decodeName } from '../utils/identUtils.js';
 import { ElementRegistry, type RegistryElement, type RegistryRelationship } from './elementRegistry.js';
 import { buildSymbolIndexes, NamespaceResolver, type SymbolIndexes } from './namespaceResolver.js';
-import { FilterExpr, ImportTarget, OwnedSpecialization, ReferenceChain, KerMLElementKind, SysMLSymbol, displayName, isAnonymous, isDefinition, isFlowUsage, isUsage as isUsageKind, memberNamesOf, SysMLElementKind, isKerMLClassifier, isKerMLFeature, isType, kindLanguage } from './sysmlElements.js';
+import { FilterExpr, ImportTarget, OwnedSpecialization, ReferenceChain, KerMLElementKind, SysMLSymbol, displayName, isAnonymous, isDefinition, isFlow, isUsage as isUsageKind, memberNamesOf, SysMLElementKind, isKerMLClassifier, isKerMLFeature, isType, kindLanguage } from './sysmlElements.js';
 
 // ── ruleIndex-based lookup tables ───────────────────────────────────
 // These replace the toLowerCase() + string-comparison chains with O(1)
@@ -32,8 +32,8 @@ const NAMESPACE_BODY_ITEM_RULES = new RuleSet({
         KerMLParser.RULE_typeBodyElement,                                           // 63
     ],
     sysml: [
-        SysMLv2Parser.RULE_packageBodyElement,                                      // 186
-        SysMLv2Parser.RULE_definitionBodyItem,                                      // 196
+        SysMLv2Parser.RULE_packageBodyElement,                                      // 178
+        SysMLv2Parser.RULE_definitionBodyItem,                                      // 188
     ],
 });
 
@@ -49,13 +49,13 @@ const VALUE_DECLARATION_RULES = new RuleSet({
         KerMLParser.RULE_flowDeclaration,                 // 156
     ],
     sysml: [
-        SysMLv2Parser.RULE_usage,                         // 209
-        SysMLv2Parser.RULE_usageCompletion,               // 211
-        SysMLv2Parser.RULE_actionUsageDeclaration,        // 298
-        SysMLv2Parser.RULE_performActionUsageDeclaration, // 300
-        SysMLv2Parser.RULE_constraintUsageDeclaration,    // 384
-        SysMLv2Parser.RULE_interfaceUsageDeclaration,     // 270
-        SysMLv2Parser.RULE_messageDeclaration,            // 281
+        SysMLv2Parser.RULE_usage,                         // 201
+        SysMLv2Parser.RULE_usageCompletion,               // 203
+        SysMLv2Parser.RULE_actionUsageDeclaration,        // 288
+        SysMLv2Parser.RULE_performActionUsageDeclaration, // 290
+        SysMLv2Parser.RULE_constraintUsageDeclaration,    // 374
+        SysMLv2Parser.RULE_interfaceUsageDeclaration,     // 260
+        SysMLv2Parser.RULE_messageDeclaration,            // 271
     ],
 });
 
@@ -69,8 +69,8 @@ const FLOW_PART_RULES = new RuleSet({
         KerMLParser.RULE_flowEndMember,              // 160
     ],
     sysml: [
-        SysMLv2Parser.RULE_flowPayloadFeatureMember, // 286
-        SysMLv2Parser.RULE_messageEventMember,       // 282
+        SysMLv2Parser.RULE_flowPayloadFeatureMember, // 276
+        SysMLv2Parser.RULE_messageEventMember,       // 272
     ],
 });
 
@@ -100,36 +100,39 @@ const SPECIALIZATION_DECLARATION_RULES = new RuleSet({
         KerMLParser.RULE_flowDeclaration,           // 156
     ],
     sysml: [
-        SysMLv2Parser.RULE_definition,                    // 193
-        SysMLv2Parser.RULE_definitionDeclaration,         // 194
-        SysMLv2Parser.RULE_usage,                         // 209
-        SysMLv2Parser.RULE_usageDeclaration,              // 210
-        SysMLv2Parser.RULE_actionUsageDeclaration,        // 298
-        SysMLv2Parser.RULE_performActionUsageDeclaration, // 300
-        SysMLv2Parser.RULE_constraintUsageDeclaration,    // 384
-        SysMLv2Parser.RULE_interfaceUsageDeclaration,     // 270
-        SysMLv2Parser.RULE_allocationUsageDeclaration,    // 278
-        SysMLv2Parser.RULE_messageDeclaration,            // 281
+        SysMLv2Parser.RULE_definition,                    // 185
+        SysMLv2Parser.RULE_definitionDeclaration,         // 186
+        SysMLv2Parser.RULE_usage,                         // 201
+        SysMLv2Parser.RULE_usageDeclaration,              // 202
+        SysMLv2Parser.RULE_actionUsageDeclaration,        // 288
+        SysMLv2Parser.RULE_performActionUsageDeclaration, // 290
+        SysMLv2Parser.RULE_constraintUsageDeclaration,    // 374
+        SysMLv2Parser.RULE_interfaceUsageDeclaration,     // 260
+        SysMLv2Parser.RULE_allocationUsageDeclaration,    // 268
+        SysMLv2Parser.RULE_messageDeclaration,            // 271
     ],
 });
 
 /**
  * The rules whose own `OwnedReferenceSubsetting` is the reference subsetting of
  * the usage they declare: the shorthands `perform a`, `exhibit s`, `include uc`,
- * `frame c`, `variant v` (SysML v2 8.2.2.6.3 `VariantReference`, 8.2.2.17.2
- * `PerformActionUsageDeclaration`, 8.2.2.18.2 `ExhibitStateUsage`, 8.2.2.21.1
- * `FramedConcernUsage`, 8.2.2.25 `IncludeUseCaseUsage`).
+ * `frame c`, `variant v`, `event a.b`, `render r` (SysML v2 8.2.2.6.3 `VariantReference`,
+ * 8.2.2.9.2 `EventOccurrenceUsage`, 8.2.2.17.2 `PerformActionUsageDeclaration`,
+ * 8.2.2.18.2 `ExhibitStateUsage`, 8.2.2.21.1 `FramedConcernUsage`, 8.2.2.25
+ * `IncludeUseCaseUsage`, 8.2.2.26 `ViewRenderingUsage`).
  */
 const REFERENCE_SHORTHAND_RULES = new RuleSet({
     sysml: [
-        SysMLv2Parser.RULE_variantReference,              // 216
-        SysMLv2Parser.RULE_performActionUsageDeclaration, // 300
-        SysMLv2Parser.RULE_exhibitStateUsage,             // 360
-        SysMLv2Parser.RULE_framedConcernUsage,            // 394
-        SysMLv2Parser.RULE_includeUseCaseUsage,           // 421
-        SysMLv2Parser.RULE_assertConstraintUsage,         // 383 (7.20.3)
-        SysMLv2Parser.RULE_requirementConstraintUsage,    // 392 (7.21.2, 8.2.2.21.2)
-        SysMLv2Parser.RULE_satisfyRequirementUsage,       // 400 (7.21.4, 8.2.2.20)
+        SysMLv2Parser.RULE_variantReference,              // 207
+        SysMLv2Parser.RULE_eventOccurrenceUsage,          // 230
+        SysMLv2Parser.RULE_performActionUsageDeclaration, // 290
+        SysMLv2Parser.RULE_exhibitStateUsage,             // 350
+        SysMLv2Parser.RULE_framedConcernUsage,            // 384
+        SysMLv2Parser.RULE_includeUseCaseUsage,           // 411
+        SysMLv2Parser.RULE_viewRenderingUsage,            // 416
+        SysMLv2Parser.RULE_assertConstraintUsage,         // 373 (7.20.3)
+        SysMLv2Parser.RULE_requirementConstraintUsage,    // 382 (7.21.2, 8.2.2.21.2)
+        SysMLv2Parser.RULE_satisfyRequirementUsage,       // 390 (7.21.4, 8.2.2.20)
     ],
 });
 
@@ -140,9 +143,9 @@ const REFERENCE_SHORTHAND_RULES = new RuleSet({
  */
 const SHORTHAND_REFERENCE_TYPE_RULES = new RuleSet({
     sysml: [
-        SysMLv2Parser.RULE_assertConstraintUsage,         // 383 (7.20.3)
-        SysMLv2Parser.RULE_requirementConstraintUsage,    // 392 (7.21.2, 8.2.2.21.2)
-        SysMLv2Parser.RULE_satisfyRequirementUsage,       // 400 (7.21.4, 8.2.2.20)
+        SysMLv2Parser.RULE_assertConstraintUsage,         // 373 (7.20.3)
+        SysMLv2Parser.RULE_requirementConstraintUsage,    // 382 (7.21.2, 8.2.2.21.2)
+        SysMLv2Parser.RULE_satisfyRequirementUsage,       // 390 (7.21.4, 8.2.2.20)
     ],
 });
 
@@ -284,20 +287,24 @@ const PREFIX_EXTENSION_RULES = new RuleSet({
         KerMLParser.RULE_endFeaturePrefix,         // 84
     ],
     sysml: [
-        SysMLv2Parser.RULE_prefixMetadataUsage,        // 438
-        SysMLv2Parser.RULE_definitionExtensionKeyword, // 191
-        SysMLv2Parser.RULE_usageExtensionKeyword,      // 206
-        SysMLv2Parser.RULE_occurrenceDefinitionPrefix, // 231
-        SysMLv2Parser.RULE_occurrenceUsagePrefix,      // 235
-        SysMLv2Parser.RULE_definitionPrefix,           // 192
-        SysMLv2Parser.RULE_basicDefinitionPrefix,      // 190
+        // EndUsagePrefix owns the cross feature, not the end's identification
+        // or specialization (SysML 8.2.2.6.2, 7.13.2).
+        SysMLv2Parser.RULE_endUsagePrefix,
+        SysMLv2Parser.RULE_prefixMetadataUsage,        // 428
+        SysMLv2Parser.RULE_definitionExtensionKeyword, // 183
+        SysMLv2Parser.RULE_usageExtensionKeyword,      // 198
+        SysMLv2Parser.RULE_occurrenceDefinitionPrefix, // 221
+        SysMLv2Parser.RULE_occurrenceUsagePrefix,      // 225
+        SysMLv2Parser.RULE_definitionPrefix,           // 184
+        SysMLv2Parser.RULE_basicDefinitionPrefix,      // 182
     ],
 });
 
 /**
  * Keywords of an element's own prefix and multiplicity part (SysML 8.2.2.6.1
  * `BasicDefinitionPrefix`, 8.2.2.6.2 `RefPrefix`/`BasicUsagePrefix`/`EndUsagePrefix`,
- * 8.2.2.6.3 `ReferenceUsage`, 8.2.2.6.6 `MultiplicityPart`, 8.2.2.9 `isIndividual`).
+ * 8.2.2.6.3 `ReferenceUsage`, 8.2.2.6.6 `MultiplicityPart`, 8.2.2.9 `isIndividual`;
+ * KerML 8.2.4.1.1 `TypePrefix`, 8.2.4.3.1 `BasicFeaturePrefix`/`EndFeaturePrefix`).
  */
 const PREFIX_KEYWORD_TOKENS = new TokenSet({
     kerml: [
@@ -307,6 +314,8 @@ const PREFIX_KEYWORD_TOKENS = new TokenSet({
         KerMLLexer.ABSTRACT,
         KerMLLexer.DERIVED,
         KerMLLexer.END,
+        KerMLLexer.COMPOSITE, KerMLLexer.PORTION,
+        KerMLLexer.VAR, KerMLLexer.CONST,
         KerMLLexer.ORDERED, KerMLLexer.NONUNIQUE,
     ],
     sysml: [
@@ -322,46 +331,57 @@ const PREFIX_KEYWORD_TOKENS = new TokenSet({
  * its prefix, declaration and multiplicity productions. Names, references,
  * values, bodies and owned members are never among them, and none of these
  * rules has a `PREFIX_KEYWORD_TOKENS` token in a role other than a prefix keyword.
+ * An end feature's `OwnedCrossFeature`, which has a prefix of its own (KerML
+ * 8.2.4.3.1), and prefix metadata are not entered.
  */
 const PREFIX_PATH_RULES = new RuleSet({
     kerml: [
+        KerMLParser.RULE_typePrefix,                   // 53
+        KerMLParser.RULE_endFeaturePrefix,             // 84
+        KerMLParser.RULE_basicFeaturePrefix,           // 85
+        KerMLParser.RULE_featurePrefix,                // 86
         KerMLParser.RULE_featureDirection,             // 89
         KerMLParser.RULE_featureDeclaration,           // 90
         KerMLParser.RULE_featureSpecializationPart,    // 96
         KerMLParser.RULE_multiplicityPart,             // 97
+        // A connector's, binding's and succession's own `FeatureDeclaration`
+        // (KerML 8.2.5.5.1 to 8.2.5.5.3) sits under its declaration rule; its
+        // `connectorEndMember`s are not entered.
+        KerMLParser.RULE_connectorDeclaration,         // 127
+        KerMLParser.RULE_binaryConnectorDeclaration,   // 128
+        KerMLParser.RULE_naryConnectorDeclaration,     // 129
+        KerMLParser.RULE_bindingConnectorDeclaration,  // 135
+        KerMLParser.RULE_successionDeclaration,        // 137
         KerMLParser.RULE_flowDeclaration,              // 156
     ],
     sysml: [
-        SysMLv2Parser.RULE_usagePrefix,                // 208
-        SysMLv2Parser.RULE_unextendedUsagePrefix,      // 207
-        SysMLv2Parser.RULE_basicUsagePrefix,           // 204
-        SysMLv2Parser.RULE_endUsagePrefix,             // 205
-        SysMLv2Parser.RULE_refPrefix,                  // 203
-        SysMLv2Parser.RULE_occurrenceUsagePrefix,      // 235
-        SysMLv2Parser.RULE_controlNodePrefix,          // 305
-        SysMLv2Parser.RULE_definitionPrefix,           // 192
-        SysMLv2Parser.RULE_basicDefinitionPrefix,      // 190
-        SysMLv2Parser.RULE_occurrenceDefinitionPrefix, // 231
-        SysMLv2Parser.RULE_usage,                      // 209
-        SysMLv2Parser.RULE_usageDeclaration,           // 210
-        SysMLv2Parser.RULE_actionUsageDeclaration,     // 298
-        SysMLv2Parser.RULE_performActionUsageDeclaration, // 300
-        SysMLv2Parser.RULE_constraintUsageDeclaration, // 384
-        SysMLv2Parser.RULE_interfaceUsageDeclaration,  // 270
-        SysMLv2Parser.RULE_allocationUsageDeclaration, // 278
-        SysMLv2Parser.RULE_messageDeclaration,         // 281
+        SysMLv2Parser.RULE_usagePrefix,                // 200
+        SysMLv2Parser.RULE_unextendedUsagePrefix,      // 199
+        SysMLv2Parser.RULE_basicUsagePrefix,           // 196
+        SysMLv2Parser.RULE_endUsagePrefix,             // 197
+        SysMLv2Parser.RULE_refPrefix,                  // 195
+        SysMLv2Parser.RULE_occurrenceUsagePrefix,      // 225
+        SysMLv2Parser.RULE_controlNodePrefix,          // 295
+        SysMLv2Parser.RULE_definitionPrefix,           // 184
+        SysMLv2Parser.RULE_basicDefinitionPrefix,      // 182
+        SysMLv2Parser.RULE_occurrenceDefinitionPrefix, // 221
+        SysMLv2Parser.RULE_usage,                      // 201
+        SysMLv2Parser.RULE_usageDeclaration,           // 202
+        SysMLv2Parser.RULE_actionUsageDeclaration,     // 288
+        SysMLv2Parser.RULE_performActionUsageDeclaration, // 290
+        SysMLv2Parser.RULE_constraintUsageDeclaration, // 374
+        SysMLv2Parser.RULE_interfaceUsageDeclaration,  // 260
+        SysMLv2Parser.RULE_allocationUsageDeclaration, // 268
+        SysMLv2Parser.RULE_messageDeclaration,         // 271
     ],
 });
 
-/**
- * The rules between an `endOccurrenceUsageElement`, whose `end` is its
- * occurrence usage's own `EndUsagePrefix` (8.2.2.6.2), and that usage's rule.
- */
+/** The alternatives through which an occurrence usage element selects its usage. */
 const OCCURRENCE_USAGE_ELEMENT_RULES = new RuleSet({
     sysml: [
-        SysMLv2Parser.RULE_occurrenceUsageElement, // 219
-        SysMLv2Parser.RULE_structureUsageElement,  // 220
-        SysMLv2Parser.RULE_behaviorUsageElement,   // 221
+        SysMLv2Parser.RULE_occurrenceUsageElement, // 209
+        SysMLv2Parser.RULE_structureUsageElement,  // 210
+        SysMLv2Parser.RULE_behaviorUsageElement,   // 211
     ],
 });
 
@@ -374,8 +394,8 @@ const USAGE_ELEMENT_RULES = new RuleSet({
         ...OCCURRENCE_USAGE_ELEMENT_RULES.kerml,
     ],
     sysml: [
-        SysMLv2Parser.RULE_usageElement,              // 189
-        SysMLv2Parser.RULE_nonOccurrenceUsageElement, // 217
+        SysMLv2Parser.RULE_usageElement,              // 181
+        SysMLv2Parser.RULE_nonOccurrenceUsageElement, // 208
         ...OCCURRENCE_USAGE_ELEMENT_RULES.sysml,
     ],
 });
@@ -436,9 +456,9 @@ const TYPE_RECURSE_RULES = new RuleSet({
         KerMLParser.RULE_superclassingPart,                // 80
     ],
     sysml: [
-        SysMLv2Parser.RULE_usageCompletion,       // 211
-        SysMLv2Parser.RULE_definition,            // 193
-        SysMLv2Parser.RULE_usage,                 // 209
+        SysMLv2Parser.RULE_usageCompletion,       // 203
+        SysMLv2Parser.RULE_definition,            // 185
+        SysMLv2Parser.RULE_usage,                 // 201
     ],
 });
 
@@ -469,18 +489,18 @@ const PREFIX_METADATA_RECURSE_RULES = new RuleSet({
         KerMLParser.RULE_featurePrefix,                // 86
     ],
     sysml: [
-        SysMLv2Parser.RULE_prefixMetadataUsage,        // 438
-        SysMLv2Parser.RULE_definitionExtensionKeyword, // 191
-        SysMLv2Parser.RULE_usageExtensionKeyword,      // 206
-        SysMLv2Parser.RULE_definitionPrefix,           // 192
-        SysMLv2Parser.RULE_basicDefinitionPrefix,      // 190
-        SysMLv2Parser.RULE_definition,                 // 193
-        SysMLv2Parser.RULE_usage,                      // 209
-        SysMLv2Parser.RULE_occurrenceDefinitionPrefix, // 231
-        SysMLv2Parser.RULE_occurrenceUsagePrefix,      // 235
-        SysMLv2Parser.RULE_usagePrefix,                // 208
-        SysMLv2Parser.RULE_unextendedUsagePrefix,      // 207
-        SysMLv2Parser.RULE_basicUsagePrefix,           // 204
+        SysMLv2Parser.RULE_prefixMetadataUsage,        // 428
+        SysMLv2Parser.RULE_definitionExtensionKeyword, // 183
+        SysMLv2Parser.RULE_usageExtensionKeyword,      // 198
+        SysMLv2Parser.RULE_definitionPrefix,           // 184
+        SysMLv2Parser.RULE_basicDefinitionPrefix,      // 182
+        SysMLv2Parser.RULE_definition,                 // 185
+        SysMLv2Parser.RULE_usage,                      // 201
+        SysMLv2Parser.RULE_occurrenceDefinitionPrefix, // 221
+        SysMLv2Parser.RULE_occurrenceUsagePrefix,      // 225
+        SysMLv2Parser.RULE_usagePrefix,                // 200
+        SysMLv2Parser.RULE_unextendedUsagePrefix,      // 199
+        SysMLv2Parser.RULE_basicUsagePrefix,           // 196
     ],
 });
 
@@ -1235,7 +1255,7 @@ export class SymbolTable {
         const transition = kind === SysMLElementKind.TransitionUsage
             ? this.extractTransitionDetails(ctx)
             : undefined;
-        const flowDetails = isFlowUsage(kind)
+        const flowDetails = isFlow(kind)
             ? this.extractFlowDetails(ctx)
             : undefined;
         const satisfaction = kind === SysMLElementKind.SatisfyRequirementUsage
@@ -1260,7 +1280,11 @@ export class SymbolTable {
         // symbol, with an empty name and its declaration (`anonymousDeclaration`); without a
         // name or short name, only an element with a declaration to identify it by gets one.
         const declaration = identifier ? undefined : this.anonymousDeclaration(ctx, kind, transition);
-        const specializationPart = declaration === undefined ? undefined
+        // The rendering usage of a view's `render` member written as a reference is labelled by its
+        // declaration: the specialization part holds only what follows the reference.
+        const namesReference = ctx.ruleIndex === this.language.grammar.sysmlRule(SysMLv2Parser.RULE_viewRenderingUsage)
+            && this.childRule(ctx, this.language.grammar.kermlRule(KerMLParser.RULE_ownedReferenceSubsetting)) !== undefined;
+        const specializationPart = declaration === undefined || namesReference ? undefined
             // The specialization part of its own production: a feature's, a SysML definition's, a
             // KerML classifier's or a KerML type's (KerML 8.2.4.3, 8.2.4.2, 8.2.4.1.1).
             : this.findOwnHeaderRule(ctx, this.language.grammar.kermlRule(KerMLParser.RULE_featureSpecializationPart))
@@ -1282,7 +1306,7 @@ export class SymbolTable {
         // stands for it, never a name in its declaration that refers to another element.
         const selectionRange = anonymous
             ? (ctx.start ? tokenToRange(ctx.start) : range)
-            : this.extractNameRange(ctx) ?? range;
+            : this.eventNamingRange(ctx, kind) ?? this.extractNameRange(ctx) ?? range;
         // Only a short name the declaration writes; an effective one (`effectiveNames`) has no range here.
         const shortNameContext = effectiveName ? undefined : this.ownShortNameContext(ctx, kind);
         const shortNameRange = shortNameContext && contextToRange(shortNameContext);
@@ -1296,7 +1320,7 @@ export class SymbolTable {
         const declaresFeatures = kind !== KerMLElementKind.TextualRepresentation;
         // Extract type names for both usages (typing) and definitions (specialization)
         const typeNames = !declaresFeatures ? []
-            : isFlowUsage(kind)
+            : isFlow(kind)
                 ? this.extractFlowTypeNames(ctx)
                 : transition
                     ? this.extractTransitionTypeNames(ctx)
@@ -1333,7 +1357,7 @@ export class SymbolTable {
         return {
             name,
             declaration,
-            specialization: specializationPart && this.declarationText(specializationPart),
+            specialization: declaration === undefined ? undefined : this.anonymousSpecialization(ctx, specializationPart),
             ends: this.extractConnectorEnds(ctx, kind),
             // A placeholder: the document's symbol IDs are assigned at the end of `build` (`ElementRegistry`).
             symbolId: '',
@@ -1372,7 +1396,7 @@ export class SymbolTable {
             metadataAnnotations: metadataAnnotations.length > 0 ? metadataAnnotations : undefined,
             exposeTargets: exposeTargets && exposeTargets.length > 0 ? exposeTargets : undefined,
             viewFilters: viewFilters && viewFilters.length > 0 ? viewFilters : undefined,
-            viewRendering: viewRendering || undefined,
+            viewRendering,
             importTargets: importTargets && importTargets.length > 0 ? importTargets : undefined,
             filterConditions: filterConditions && filterConditions.length > 0 ? filterConditions : undefined,
         };
@@ -1611,6 +1635,28 @@ export class SymbolTable {
         return undefined;
     }
 
+    /** `ctx`'s last direct child of rule `ruleIndex`, if any. */
+    private lastChildRule(ctx: ParserRuleContext, ruleIndex: number): ParserRuleContext | undefined {
+        for (let i = ctx.getChildCount() - 1; i >= 0; i--) {
+            const child = ctx.getChild(i);
+            if (child instanceof ParserRuleContext && child.ruleIndex === ruleIndex) return child;
+        }
+        return undefined;
+    }
+
+    /**
+     * For an event occurrence usage without an identification, named after the feature it
+     * redefines (KerML 8.3.3.3.4): the range of that name, the last `name` of its first owned
+     * redefinition (`sent` in `event a.b :>> P::sent;`), never of the event it references (7.9.5).
+     */
+    private eventNamingRange(ctx: ParserRuleContext, kind: SysMLElementKind | KerMLElementKind): Range | undefined {
+        if (kind !== SysMLElementKind.EventOccurrenceUsage) return undefined;
+        const naming = this.namingReference(ctx, kind);
+        const qualifiedName = naming && this.lastChildRule(naming.reference, this.language.grammar.kermlRule(KerMLParser.RULE_qualifiedName));
+        const name = qualifiedName && this.lastChildRule(qualifiedName, this.language.grammar.kermlRule(KerMLParser.RULE_name));
+        return name && contextToRange(name);
+    }
+
     /** Find and clean the text of the first descendant with a given rule. */
     private findRuleText(ctx: ParserRuleContext, ruleIndex: number): string | undefined {
         if (ctx.ruleIndex === ruleIndex) {
@@ -1774,6 +1820,21 @@ export class SymbolTable {
     }
 
     /**
+     * An anonymous element's specialization part as written (`SysMLSymbol.specialization`).
+     * For an event occurrence usage declared by the event it references (`event a.b[*];`,
+     * 8.2.2.9.2 EventOccurrenceUsage), that reference before it (`a.b[*]`), since it has no
+     * name (7.9.5) and the reference is what identifies it; never its value.
+     */
+    private anonymousSpecialization(ctx: ParserRuleContext, specializationPart: ParserRuleContext | undefined): string | undefined {
+        const grammar = this.language.grammar;
+        const reference = ctx.ruleIndex === grammar.sysmlRule(SysMLv2Parser.RULE_eventOccurrenceUsage)
+            ? this.childRule(ctx, grammar.kermlRule(KerMLParser.RULE_ownedReferenceSubsetting))
+            : undefined;
+        const parts = [reference, specializationPart].filter((part): part is ParserRuleContext => part !== undefined);
+        return this.tokensText(parts.flatMap(part => this.declarationTokens(part)));
+    }
+
+    /**
      * Whether a KerML element of `kind` may be anonymous and is identified by its
      * declaration: a type (KerML 8.2.4.1.1), a classifier, a feature (KerML
      * 8.3.3.2, 8.3.3.3), a relationship declared on its own (KerML 8.2.4) or a
@@ -1902,20 +1963,54 @@ export class SymbolTable {
     }
 
     /**
-     * A connection, interface or allocation usage's end reference paths, in
-     * declaration order, read from its own end part. Undefined for any other
-     * element, or one without ends.
+     * A connection, interface or allocation usage's, or a KerML connector's,
+     * binding connector's or succession's end reference paths, in declaration
+     * order, read from its own end part. Undefined for any other element, one
+     * without ends, or one with an end member that has a syntax error or lacks
+     * its reference.
      */
     private extractConnectorEnds(ctx: ParserRuleContext, kind: SysMLElementKind | KerMLElementKind): string[] | undefined {
-        const endPart = kind === SysMLElementKind.ConnectionUsage || kind === SysMLElementKind.AllocationUsage
-            ? this.findOwnHeaderRule(ctx, this.language.grammar.sysmlRule(SysMLv2Parser.RULE_connectorPart))
+        const g = this.language.grammar;
+        const endPartRule = kind === SysMLElementKind.ConnectionUsage || kind === SysMLElementKind.AllocationUsage
+            ? g.sysmlRule(SysMLv2Parser.RULE_connectorPart)
             : kind === SysMLElementKind.InterfaceUsage
-                ? this.findOwnHeaderRule(ctx, this.language.grammar.sysmlRule(SysMLv2Parser.RULE_interfacePart))
-                : undefined;
+                ? g.sysmlRule(SysMLv2Parser.RULE_interfacePart)
+                // KerML 8.2.5.5.1 `ConnectorDeclaration`, 8.2.5.5.2 `BindingConnectorDeclaration`,
+                // 8.2.5.5.3 `SuccessionDeclaration`.
+                : kind === KerMLElementKind.Connector
+                    ? g.kermlRule(KerMLParser.RULE_connectorDeclaration)
+                    : kind === KerMLElementKind.BindingConnector
+                        ? g.kermlRule(KerMLParser.RULE_bindingConnectorDeclaration)
+                        : kind === KerMLElementKind.Succession
+                            ? g.kermlRule(KerMLParser.RULE_successionDeclaration)
+                            : undefined;
+        const endPart = endPartRule === undefined ? undefined : this.findOwnHeaderRule(ctx, endPartRule);
         if (!endPart) return undefined;
-        const references: ParserRuleContext[] = [];
-        this.collectDescendantRules(endPart, this.language.grammar.kermlRule(KerMLParser.RULE_ownedReferenceSubsetting), references);
-        return references.length > 0 ? references.map((reference) => reference.getText()) : undefined;
+        // Each end member's own reference, never one of the feature declaration a
+        // KerML declaration starts with, which can hold a reference subsetting of its own.
+        const members: ParserRuleContext[] = [];
+        this.collectDescendantRules(endPart, g.kermlRule(KerMLParser.RULE_connectorEndMember), members);
+        this.collectDescendantRules(endPart, g.sysmlRule(SysMLv2Parser.RULE_interfaceEndMember), members);
+        // An end member with a syntax error, or without its reference, leaves the
+        // element without ends, so no end takes the place of one written wrongly.
+        const ends: string[] = [];
+        for (const member of members) {
+            const references: ParserRuleContext[] = [];
+            this.collectDescendantRules(member, g.kermlRule(KerMLParser.RULE_ownedReferenceSubsetting), references);
+            if (references.length === 0 || this.hasErrorNode(member)) return undefined;
+            ends.push(references[0].getText());
+        }
+        return ends.length > 0 ? ends : undefined;
+    }
+
+    /** Whether the parser's error recovery left an error node anywhere below `ctx`. */
+    private hasErrorNode(ctx: ParserRuleContext): boolean {
+        for (let i = 0; i < ctx.getChildCount(); i++) {
+            const child = ctx.getChild(i);
+            if (child instanceof ErrorNode) return true;
+            if (child instanceof ParserRuleContext && this.hasErrorNode(child)) return true;
+        }
+        return false;
     }
 
     /** Every outermost node of rule `ruleIndex` below `ctx`, in source order, into `out`. */
@@ -1933,7 +2028,7 @@ export class SymbolTable {
         return lastSegmentName(reference.getText());
     }
 
-    private declarationTokens(ctx: ParserRuleContext): Token[] {
+    private declarationTokens(ctx: ParserRuleContext, skipPrefixes = false): Token[] {
         const tokens: Token[] = [];
         // A textual representation's body, its production's last part (KerML 8.2.3.3.3,
         // SysML 8.2.2.4.3), is text in another language: the declaration ends before it.
@@ -1946,6 +2041,7 @@ export class SymbolTable {
                     if (node.ruleIndex === textualRepresentation && child.symbol.type === this.language.grammar.kermlToken(KerMLLexer.REGULAR_COMMENT)) return true;
                     tokens.push(child.symbol);
                 } else if (child instanceof ParserRuleContext) {
+                    if (skipPrefixes && this.isPrefixOrExtensionContext(child)) continue;
                     if (BODY_RULES.has(this.language.grammar, child.ruleIndex) || visit(child)) return true;
                 }
             }
@@ -2272,20 +2368,7 @@ export class SymbolTable {
             }
         };
         visit(ctx);
-        return this.isEndOccurrence(ctx) ? ['end', ...keywords] : keywords;
-    }
-
-    /**
-     * Whether `ctx` is the occurrence usage of an `endOccurrenceUsageElement`
-     * (`end part a`), whose `end` precedes the usage's own rule.
-     */
-    private isEndOccurrence(ctx: ParserRuleContext): boolean {
-        let current = ctx.parent;
-        while (current instanceof ParserRuleContext && OCCURRENCE_USAGE_ELEMENT_RULES.has(this.language.grammar, current.ruleIndex)) {
-            current = current.parent;
-        }
-        return current !== ctx.parent && current instanceof ParserRuleContext
-            && current.ruleIndex === this.language.grammar.sysmlRule(SysMLv2Parser.RULE_endOccurrenceUsageElement);
+        return keywords;
     }
 
     /**
@@ -2363,8 +2446,11 @@ export class SymbolTable {
         this.collectTypeNamesFromTree(ctx, names, 0);
 
         // The fallback below reads SysML's textual notation; a KerML
-        // declaration's types come from its parse tree only.
-        if (names.length > 0 || this.language.id === 'kerml') return names;
+        // declaration's types come from its parse tree only, and so do a view's
+        // rendering usage's (the text would read a qualified reference as its last
+        // name, losing its qualifier).
+        if (names.length > 0 || this.language.id === 'kerml'
+            || ctx.ruleIndex === this.language.grammar.sysmlRule(SysMLv2Parser.RULE_viewRenderingUsage)) return names;
         // A shorthand reference is the usage's type, read as a reference subsetting (see
         // SHORTHAND_REFERENCE_TYPE_RULES); the text below would read its `by` clause as a name.
         if (SHORTHAND_REFERENCE_TYPE_RULES.has(this.language.grammar, ctx.ruleIndex)
@@ -2425,7 +2511,7 @@ export class SymbolTable {
     }
 
     /**
-     * The declaration tokens before the value or body, with each lexer STRING token
+     * The declaration tokens after prefixes and before the value or body, with each lexer STRING token
      * replaced by a numbered placeholder (`'0'`, `'1'`, ...), and
      * `quotedName`, which turns a placeholder in a part of that text back into
      * the name, when it ends the qualified name the part starts with. SysML
@@ -2437,7 +2523,7 @@ export class SymbolTable {
         const quoted: string[] = [];
         // ValuePart follows FeatureSpecializationPart; its expressions are not type names.
         const valueStart = this.findOwnHeaderRule(ctx, this.language.grammar.kermlRule(KerMLParser.RULE_valuePart))?.start?.tokenIndex;
-        const masked = this.declarationTokens(ctx)
+        const masked = this.declarationTokens(ctx, true)
             .filter(token => valueStart === undefined || token.tokenIndex < valueStart)
             .map(token => {
                 const text = token.text ?? '';
@@ -2598,7 +2684,10 @@ export class SymbolTable {
      * Returns { multiplicity: "1..5", multiplicityRange: { lower: 1, upper: 5 } }
      */
     private extractMultiplicity(ctx: ParserRuleContext): { multiplicity?: string; multiplicityRange?: { lower: number; upper: number | '*' } } {
-        const multCtx = this.findOwnHeaderRule(ctx, this.language.grammar.kermlRule(KerMLParser.RULE_multiplicityBounds));
+        // SysML's MultiplicityRange is the bracketed expressions (8.2.2.6.6);
+        // KerML's named MultiplicityRange wraps MultiplicityBounds (8.2.5.11).
+        const multCtx = this.findOwnHeaderRule(ctx, this.language.grammar.kermlRule(KerMLParser.RULE_multiplicityBounds))
+            ?? this.findOwnHeaderRule(ctx, this.language.grammar.kermlRule(KerMLParser.RULE_multiplicityRange));
         if (!multCtx) {
             return {};
         }
@@ -3122,8 +3211,12 @@ export class SymbolTable {
     }
 
     /**
-     * Extract the view rendering reference from a view body.
-     * Looks for viewRenderingMember rules containing `render QualifiedName`.
+     * A view's rendering (8.3.26.10 `referencedRendering`), from the first
+     * `render` member of its body: the rendering it names, as the reference is
+     * written, or the rendering usage it declares, by its name or short name.
+     * An anonymous declared one is the view's own rendering, with no name to
+     * report: `''`, which keeps the view from inheriting one
+     * (`inheritViewProperties`) and which `sysml/model` omits.
      */
     private extractViewRendering(ctx: ParserRuleContext): string | undefined {
         return this.findViewRendering(ctx, 0);
@@ -3136,14 +3229,13 @@ export class SymbolTable {
             if (!(child instanceof ParserRuleContext)) continue;
             const ri = child.ruleIndex;
             if (ri === this.language.grammar.sysmlRule(SysMLv2Parser.RULE_viewRenderingMember)) {
-                // viewRenderingMember → memberPrefix RENDER viewRenderingUsage
-                // Extract the rendering reference text
-                const text = this.extractFullExposeText(child);
-                if (text) {
-                    // Clean up: remove 'render' keyword prefix, semicolons, braces
-                    const cleaned = text.replace(/^render/i, '').replace(/[;{}]/g, '').trim();
-                    if (cleaned) return cleaned;
-                }
+                const usage = this.childRule(child, this.language.grammar.sysmlRule(SysMLv2Parser.RULE_viewRenderingUsage));
+                if (!usage) continue;
+                const reference = this.childRule(usage, this.language.grammar.kermlRule(KerMLParser.RULE_ownedReferenceSubsetting));
+                if (reference) return this.specializationTarget(reference)?.target;
+                const identification = this.ownIdentification(usage);
+                const name = identification?.name ?? identification?.shortName;
+                return name ? escapedName(name, this.language.reservedKeywords) : '';
             } else if (
                 ri === this.language.grammar.sysmlRule(SysMLv2Parser.RULE_viewBody) ||
                 ri === this.language.grammar.sysmlRule(SysMLv2Parser.RULE_viewBodyItem) ||
@@ -3151,7 +3243,7 @@ export class SymbolTable {
                 ri === this.language.grammar.sysmlRule(SysMLv2Parser.RULE_viewDefinitionBodyItem)
             ) {
                 const found = this.findViewRendering(child, depth + 1);
-                if (found) return found;
+                if (found !== undefined) return found;
             }
         }
         return undefined;

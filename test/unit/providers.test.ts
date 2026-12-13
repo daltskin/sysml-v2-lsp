@@ -1765,6 +1765,29 @@ describe('Hover on an anonymous typed usage', () => {
     });
 });
 
+describe('nested alias navigation', () => {
+    it.each(['part def', 'action def', 'state def', 'calc def', 'metadata def'])(
+        'navigates the target and a use of an alias in %s',
+        async (keyword) => {
+            const { DefinitionProvider } = await import('../../server/src/providers/definitionProvider.js');
+            const uri = 'test://test.sysml';
+            const { dm } = await setup(`package N {
+    part def T;
+    ${keyword} Holder {
+        alias Local for T;
+        ref x : Local;
+    }
+}
+`, uri);
+            const provider = new DefinitionProvider(dm);
+            expect(provider.provideDefinition({ textDocument: { uri }, position: { line: 3, character: 24 } })?.range.start)
+                .toEqual({ line: 1, character: 13 });
+            expect(provider.provideDefinition({ textDocument: { uri }, position: { line: 4, character: 18 } })?.range.start)
+                .toEqual({ line: 3, character: 14 });
+        },
+    );
+});
+
 describe('parameters without a kind keyword', () => {
     const uri = 'test://test.sysml';
     const text = `package Demo {
@@ -1869,6 +1892,45 @@ describe('usages named after the feature they reference', () => {
 `, uri);
         const location = new DefinitionProvider(dm).provideDefinition({ textDocument: { uri }, position: { line: 4, character: 17 } });
         expect(location?.range.start).toEqual({ line: 2, character: 14 });
+    });
+});
+
+describe('event occurrence usages as message ends (SysML 7.16.1, 8.2.2.16)', () => {
+    const uri = 'test://test.sysml';
+    const text = `package Demo {
+    item def Fuel;
+    part def Vehicle {
+        part tank { event occurrence fuelSent; }
+        part engine { event occurrence fuelReceived; }
+        message m of Fuel from tank.fuelSent to engine.fuelReceived;
+    }
+}
+`;
+
+    it.each([
+        ['the source event', { line: 5, character: 36 }, { line: 3, character: 37 }],
+        ['the target event', { line: 5, character: 56 }, { line: 4, character: 39 }],
+    ])('goes from a message to %s', async (_, position, start) => {
+        const { DefinitionProvider } = await import('../../server/src/providers/definitionProvider.js');
+        const { dm } = await setup(text, uri);
+        const location = new DefinitionProvider(dm).provideDefinition({ textDocument: { uri }, position });
+        expect(location?.range.start).toEqual(start);
+    });
+
+    it('goes from the event a short form references to that event, never to the short form itself', async () => {
+        const { DefinitionProvider } = await import('../../server/src/providers/definitionProvider.js');
+        const { dm } = await setup(`package Demo {
+    part def Base { event occurrence sent; event occurrence recv; }
+    part def Client :> Base {
+        action beh { action act; }
+        event beh.act :>> sent;
+        event unknown.act :>> recv;
+    }
+}
+`, uri);
+        const provider = new DefinitionProvider(dm);
+        expect(provider.provideDefinition({ textDocument: { uri }, position: { line: 4, character: 15 } })?.range.start).toEqual({ line: 3, character: 15 });
+        expect(provider.provideDefinition({ textDocument: { uri }, position: { line: 5, character: 15 } })).toBeNull();
     });
 });
 

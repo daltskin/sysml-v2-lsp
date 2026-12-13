@@ -16,11 +16,11 @@ const SYSML = SYSML_RESERVED_KEYWORDS;
 
 describe('escapedName', () => {
     it('keeps a basic name, including one spelled like an unreserved keyword of the grammar', () => {
-        for (const name of ['Vehicle', '_x1', 'type', 'feature', 'var', 'language']) expect(escapedName(name, SYSML)).toBe(name);
+        for (const name of ['Vehicle', '_x1', 'type', 'feature', 'var', 'class', 'datatype', 'bool']) expect(escapedName(name, SYSML)).toBe(name);
     });
 
     it('quotes a name spelled like a reserved keyword (SysML v2 7.2.2, 8.2.2.1.2)', () => {
-        for (const name of ['part', 'specializes', 'true', 'class', 'datatype', 'bool']) expect(escapedName(name, SYSML)).toBe(`'${name}'`);
+        for (const name of ['part', 'specializes', 'true', 'language', 'locale', 'crosses']) expect(escapedName(name, SYSML)).toBe(`'${name}'`);
     });
 
     it('quotes a name that has not the form of a basic name', () => {
@@ -48,8 +48,12 @@ describe('escapedName', () => {
     });
 
     it("takes the reserved keywords from the grammar: every lexer keyword its `name` rule doesn't accept", () => {
-        const unreserved = ['type', 'multiplicity', 'var', 'language', 'locale', 'crosses', 'step', 'feature',
-            'behavior', 'function', 'member', 'predicate', 'interaction', 'metaclass'];
+        const unreserved = ['assoc', 'behavior', 'bool', 'chains', 'class', 'classifier', 'composite',
+            'conjugate', 'conjugates', 'conjugation', 'connector', 'const', 'datatype', 'differences',
+            'disjoining', 'disjoint', 'expr', 'feature', 'featured', 'featuring', 'function', 'interaction',
+            'intersects', 'inv', 'inverse', 'inverting', 'member', 'metaclass', 'multiplicity', 'namespace',
+            'portion', 'predicate', 'redefinition', 'specialization', 'step', 'struct', 'subclassifier',
+            'subset', 'subtype', 'type', 'typed', 'typing', 'unions', 'var'];
         expect([...SYSML_KEYWORDS].filter(keyword => !SYSML_RESERVED_KEYWORDS.has(keyword)).sort()).toEqual(unreserved.sort());
         for (const keyword of SYSML_RESERVED_KEYWORDS) expect(SYSML_KEYWORDS.has(keyword)).toBe(true);
     });
@@ -81,7 +85,8 @@ describe('joinReference', () => {
         expect(joinReference([{ global: false, names: ['tank a'] }, { global: false, names: ['out-1'] }], false, SYSML)).toBe("'tank a'.'out-1'");
         expect(joinReference([{ global: true, names: ['Q', 'part'] }], false, SYSML)).toBe("$::Q::'part'");
         expect(joinReference([{ global: false, names: ['Q', 'type'] }], false, SYSML)).toBe('Q::type');
-        expect(joinReference([{ global: false, names: ['Q', 'class'] }], false, SYSML)).toBe("Q::'class'");
+        expect(joinReference([{ global: false, names: ['Q', 'class'] }], false, SYSML)).toBe('Q::class');
+        expect(joinReference([{ global: false, names: ['Q', 'language'] }], false, SYSML)).toBe("Q::'language'");
     });
 });
 
@@ -96,6 +101,7 @@ describe('parseQualifiedName', () => {
         expect(parseQualifiedName("'Vehicle'", SYSML_ONLY)).toEqual(local('Vehicle'));
         expect(parseQualifiedName('Q::type', SYSML_ONLY)).toEqual(local('Q', 'type'));
         expect(parseQualifiedName("Q::'class'", SYSML_ONLY)).toEqual(local('Q', 'class'));
+        expect(parseQualifiedName('Q::class', SYSML_ONLY)).toEqual(local('Q', 'class'));
         expect(parseQualifiedName("'a::b'::c", SYSML_ONLY)).toEqual(local('a::b', 'c'));
         expect(parseQualifiedName("'it\\'s'::'a\\\\b'", SYSML_ONLY)).toEqual(local("it's", 'a\\b'));
         expect(parseQualifiedName("''", SYSML_ONLY)).toEqual(local(''));
@@ -122,7 +128,7 @@ describe('parseQualifiedName', () => {
     });
 
     it('reads nothing from text that is not one qualified name', () => {
-        for (const text of ['', ' ', 'Q::P-1', 'Q::part', 'Q::class', 'part', 'Part Def', 'Q::', '::Q', 'Q:::R',
+        for (const text of ['', ' ', 'Q::P-1', 'Q::part', 'Q::language', 'part', 'Part Def', 'Q::', '::Q', 'Q:::R',
             "Q::'open", '$Q', '$::', 'Q::$::R', 'a.b', '~P', 'Q::Vehicle;', 'Q Vehicle',
             'Q::/* c */Vehicle', "Q::'a\\'"]) {
             expect(parseQualifiedName(text, SYSML_ONLY), text).toBeUndefined();

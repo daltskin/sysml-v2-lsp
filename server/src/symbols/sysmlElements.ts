@@ -132,9 +132,13 @@ export const SysMLElementKind = {
     ViewpointUsage: kindOf('viewpoint', 'ViewpointUsage', 'usage'),
     OccurrenceDef: kindOf('occurrence def', 'OccurrenceDefinition', 'definition'),
     OccurrenceUsage: kindOf('occurrence', 'OccurrenceUsage', 'usage'),
+    EventOccurrenceUsage: kindOf('event occurrence', 'EventOccurrenceUsage', 'usage'),
     RefUsage: kindOf('ref', 'ReferenceUsage', 'usage'),
     MetadataDef: kindOf('metadata def', 'MetadataDefinition', 'definition'),
     RenderingDef: kindOf('rendering def', 'RenderingDefinition', 'definition'),
+    RenderingUsage: kindOf('rendering', 'RenderingUsage', 'usage'),
+    CaseDef: kindOf('case def', 'CaseDefinition', 'definition'),
+    CaseUsage: kindOf('case', 'CaseUsage', 'usage'),
     AnalysisCaseDef: kindOf('analysis case def', 'AnalysisCaseDefinition', 'definition'),
     AnalysisCaseUsage: kindOf('analysis case', 'Element', 'usage'),
     VerificationCaseDef: kindOf('verification case def', 'VerificationCaseDefinition', 'definition'),
@@ -165,9 +169,10 @@ export interface SysMLSymbol {
      */
     specialization?: string;
     /**
-     * For a connection, interface or allocation usage: the reference paths of
-     * its ends, in declaration order (`['a.p', 'b.p']` for `connect a.p to b.p;`;
-     * an end with its own name, `e ::> d.p`, gives `d.p`).
+     * For a connection, interface or allocation usage, and a KerML connector,
+     * binding connector or succession: the reference paths of its ends, in
+     * declaration order (`['a.p', 'b.p']` for `connect a.p to b.p;`; an end
+     * with its own name, `e ::> d.p`, gives `d.p`).
      */
     ends?: string[];
     /**
@@ -290,7 +295,10 @@ export interface SysMLSymbol {
     exposeTargets?: string[];
     /** Element filter expressions for view defs/usages (e.g., ["SysML::PartUsage"]) */
     viewFilters?: string[];
-    /** View rendering reference (e.g., "Views::asElementTable") */
+    /**
+     * View rendering reference (e.g., "Views::asElementTable"); `''` when the view declares
+     * its own rendering without a name, so it inherits none.
+     */
     viewRendering?: string;
     /** `import` statements owned directly by a package's body (see ImportTarget). */
     importTargets?: ImportTarget[];
@@ -507,6 +515,14 @@ export function isType(kind: SysMLElementKind | KerMLElementKind): boolean {
 /** Whether an element is a regular or succession flow usage. */
 export function isFlowUsage(kind: SysMLElementKind | KerMLElementKind): boolean {
     return kind === SysMLElementKind.FlowUsage || kind === SysMLElementKind.SuccessionFlowUsage;
+}
+
+/**
+ * Whether an element is a flow of either language: a regular or succession
+ * flow usage (SysML 8.3.16), or a KerML flow or succession flow (KerML 8.3.4.9).
+ */
+export function isFlow(kind: SysMLElementKind | KerMLElementKind): boolean {
+    return isFlowUsage(kind) || kind === KerMLElementKind.Flow || kind === KerMLElementKind.SuccessionFlow;
 }
 
 const KERML_KINDS: ReadonlySet<SysMLElementKind | KerMLElementKind> = new Set(Object.values(KerMLElementKind));
