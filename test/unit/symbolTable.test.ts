@@ -2988,6 +2988,92 @@ package Demo {
         const { st } = await buildST(text);
         expect(st.getSymbol('Demo::Flight2::preflight')).toMatchObject({ kind: SysMLElementKind.OccurrenceUsage, namingReference: 'preflight' });
     });
+
+    it('extracts an individual portion usage as an individual occurrence usage that owns its members', async () => {
+        const { st, result } = await buildST(`
+package Demo {
+    occurrence def Flight {
+        individual timeslice preflight { ref part crew; }
+        individual snapshot takeoff;
+    }
+}
+`);
+        expect(result.errors).toHaveLength(0);
+        expect(st.getSymbol('Demo::Flight::preflight')).toMatchObject({ kind: SysMLElementKind.OccurrenceUsage, prefixKeywords: ['individual', 'timeslice'] });
+        expect(st.getSymbol('Demo::Flight::takeoff')).toMatchObject({ kind: SysMLElementKind.OccurrenceUsage, prefixKeywords: ['individual', 'snapshot'] });
+        expect(st.getSymbol('Demo::Flight::preflight::crew')?.parentId).toBe(st.getSymbol('Demo::Flight::preflight')!.symbolId);
+    });
+
+    it('extracts individual portion usages that redefine features, named after them', async () => {
+        const { st, result } = await buildST(`
+package Demo {
+    part def Flight_248;
+    part def TestPlane_1;
+    part def Preflight;
+    part def Inflight;
+    part def Postflight;
+    part def Flight_1 {
+        part aircraft : TestPlane_1;
+        timeslice preflight : Preflight;
+        timeslice inflight : Inflight;
+        timeslice postflight : Postflight;
+    }
+    individual flightRecord : Flight_248 {
+        individual part redefines aircraft : TestPlane_1;
+        individual timeslice redefines preflight;
+        individual timeslice redefines inflight;
+        individual timeslice redefines postflight;
+    }
+}
+`);
+        expect(result.errors).toHaveLength(0);
+        expect(st.getSymbol('Demo::flightRecord::aircraft')).toMatchObject({ kind: SysMLElementKind.PartUsage, prefixKeywords: ['individual'], namingReference: 'aircraft' });
+        for (const name of ['preflight', 'inflight', 'postflight']) {
+            expect(st.getSymbol(`Demo::flightRecord::${name}`)).toMatchObject({ kind: SysMLElementKind.OccurrenceUsage, prefixKeywords: ['individual', 'timeslice'], namingReference: name });
+        }
+    });
+
+    it('reports the portion kind of an action usage, a performed action and control nodes in their own prefix', async () => {
+        const { st, result } = await buildST(`
+package Demo {
+    action def A {
+        timeslice action act1;
+        snapshot perform action perf1 : P;
+        timeslice merge m1;
+        snapshot decide d1;
+        timeslice join j1;
+        snapshot fork f1;
+        timeslice action act2 { action inner; }
+    }
+}
+`);
+        expect(result.errors).toHaveLength(0);
+        expect(st.getSymbol('Demo::A::act1')).toMatchObject({ kind: SysMLElementKind.ActionUsage, prefixKeywords: ['timeslice'] });
+        expect(st.getSymbol('Demo::A::perf1')).toMatchObject({ kind: SysMLElementKind.PerformActionUsage, prefixKeywords: ['snapshot'] });
+        expect(st.getSymbol('Demo::A::m1')).toMatchObject({ kind: SysMLElementKind.MergeNode, prefixKeywords: ['timeslice'] });
+        expect(st.getSymbol('Demo::A::d1')).toMatchObject({ kind: SysMLElementKind.DecisionNode, prefixKeywords: ['snapshot'] });
+        expect(st.getSymbol('Demo::A::j1')).toMatchObject({ kind: SysMLElementKind.JoinNode, prefixKeywords: ['timeslice'] });
+        expect(st.getSymbol('Demo::A::f1')).toMatchObject({ kind: SysMLElementKind.ForkNode, prefixKeywords: ['snapshot'] });
+        expect(st.getSymbol('Demo::A::act2::inner')?.prefixKeywords).toBeUndefined();
+    });
+
+    it('extracts a portion usage declared as a variant of a state, with its portion kind and members', async () => {
+        const { st, result } = await buildST(`
+package Demo {
+    part def P;
+    state def S {
+        variant timeslice part v1 : P;
+        variant individual timeslice v2 { part c : P; }
+        variant snapshot v3 : P;
+    }
+}
+`);
+        expect(result.errors).toHaveLength(0);
+        expect(st.getSymbol('Demo::S::v1')).toMatchObject({ kind: SysMLElementKind.PartUsage, prefixKeywords: ['timeslice'] });
+        expect(st.getSymbol('Demo::S::v2')).toMatchObject({ kind: SysMLElementKind.OccurrenceUsage, prefixKeywords: ['individual', 'timeslice'] });
+        expect(st.getSymbol('Demo::S::v3')).toMatchObject({ kind: SysMLElementKind.OccurrenceUsage, prefixKeywords: ['snapshot'] });
+        expect(st.getSymbol('Demo::S::v2::c')?.parentId).toBe(st.getSymbol('Demo::S::v2')!.symbolId);
+    });
 });
 
 /**

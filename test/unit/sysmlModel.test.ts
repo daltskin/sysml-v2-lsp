@@ -2264,14 +2264,67 @@ package Demo {
         timeslice occurrence s3;
         snapshot s4;
         timeslice s5;
+        individual timeslice part s6;
     }
 }
 `, ['elements']);
+                expect(modifierOf(find(model.elements!, ['Demo', 'p', 's6']))).toBe('individual, timeslice');
                 expect(modifierOf(find(model.elements!, ['Demo', 'p', 's1']))).toBe('individual, snapshot');
                 expect(modifierOf(find(model.elements!, ['Demo', 'p', 's2']))).toBe('timeslice');
                 expect(modifierOf(find(model.elements!, ['Demo', 'p', 's3']))).toBe('timeslice');
                 expect([find(model.elements!, ['Demo', 'p', 's4']).type, modifierOf(find(model.elements!, ['Demo', 'p', 's4']))]).toEqual(['occurrence', 'snapshot']);
                 expect([find(model.elements!, ['Demo', 'p', 's5']).type, modifierOf(find(model.elements!, ['Demo', 'p', 's5']))]).toEqual(['occurrence', 'timeslice']);
+            });
+
+            it('reports the portion kind of an action usage, a performed action and control nodes in modifier (SysML 8.2.2.9.2 PortionKind)', async () => {
+                const model = await getModelForText(`
+package Demo {
+    action def A {
+        timeslice action act1;
+        snapshot perform action perf1 : P;
+        timeslice merge m1;
+        snapshot decide d1;
+        timeslice join j1;
+        snapshot fork f1;
+        timeslice perform action perf2 : P;
+    }
+}
+`, ['elements']);
+                expect([find(model.elements!, ['Demo', 'A', 'act1']).type, modifierOf(find(model.elements!, ['Demo', 'A', 'act1']))]).toEqual(['action', 'timeslice']);
+                expect([find(model.elements!, ['Demo', 'A', 'perf2']).type, modifierOf(find(model.elements!, ['Demo', 'A', 'perf2']))]).toEqual(['perform action', 'timeslice']);
+                expect([find(model.elements!, ['Demo', 'A', 'perf1']).type, modifierOf(find(model.elements!, ['Demo', 'A', 'perf1']))]).toEqual(['perform action', 'snapshot']);
+                expect([find(model.elements!, ['Demo', 'A', 'm1']).type, modifierOf(find(model.elements!, ['Demo', 'A', 'm1']))]).toEqual(['merge', 'timeslice']);
+                expect([find(model.elements!, ['Demo', 'A', 'd1']).type, modifierOf(find(model.elements!, ['Demo', 'A', 'd1']))]).toEqual(['decide', 'snapshot']);
+                expect([find(model.elements!, ['Demo', 'A', 'j1']).type, modifierOf(find(model.elements!, ['Demo', 'A', 'j1']))]).toEqual(['join', 'timeslice']);
+                expect([find(model.elements!, ['Demo', 'A', 'f1']).type, modifierOf(find(model.elements!, ['Demo', 'A', 'f1']))]).toEqual(['fork', 'snapshot']);
+            });
+
+            it('reports individual timeslice and individual snapshot usages in an individual usage body, and keeps the owner\'s modifier (SysML 8.2.2.9.2 PortionKind)', async () => {
+                const model = await getModelForText(`
+package Demo {
+    individual part a : D {
+        individual timeslice p1;
+        individual snapshot part p2;
+    }
+}
+`, ['elements']);
+                expect([find(model.elements!, ['Demo', 'a']).type, modifierOf(find(model.elements!, ['Demo', 'a']))]).toEqual(['part', 'individual']);
+                expect([find(model.elements!, ['Demo', 'a', 'p1']).type, modifierOf(find(model.elements!, ['Demo', 'a', 'p1']))]).toEqual(['occurrence', 'individual, timeslice']);
+                expect([find(model.elements!, ['Demo', 'a', 'p2']).type, modifierOf(find(model.elements!, ['Demo', 'a', 'p2']))]).toEqual(['part', 'individual, snapshot']);
+            });
+
+            it('does not give an enclosing element the portion kind of an element it owns (SysML 8.2.2.9.2 PortionKind)', async () => {
+                const model = await getModelForText(`
+package Demo {
+    part def A;
+    part p { timeslice s; }
+    timeslice part outer { snapshot inner; }
+    action x { snapshot fork f; }
+}
+`, ['elements']);
+                expect(modifierOf(find(model.elements!, ['Demo', 'p']))).toBeUndefined();
+                expect(modifierOf(find(model.elements!, ['Demo', 'outer']))).toBe('timeslice');
+                expect(modifierOf(find(model.elements!, ['Demo', 'x']))).toBeUndefined();
             });
 
             it('reports a conjugated port\'s own direction (SysML 8.2.2.12)', async () => {
