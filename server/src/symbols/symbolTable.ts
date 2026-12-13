@@ -307,6 +307,8 @@ const PREFIX_KEYWORD_TOKENS = new TokenSet({
         SysMLv2Lexer.INDIVIDUAL,
         SysMLv2Lexer.CONSTANT,
         SysMLv2Lexer.REF,
+        SysMLv2Lexer.TIMESLICE,
+        SysMLv2Lexer.SNAPSHOT,
     ],
 });
 
@@ -345,6 +347,7 @@ const PREFIX_PATH_RULES = new RuleSet({
         SysMLv2Parser.RULE_endUsagePrefix,             // 197
         SysMLv2Parser.RULE_refPrefix,                  // 195
         SysMLv2Parser.RULE_occurrenceUsagePrefix,      // 225
+        SysMLv2Parser.RULE_portionKind,                // 229
         SysMLv2Parser.RULE_controlNodePrefix,          // 295
         SysMLv2Parser.RULE_definitionPrefix,           // 184
         SysMLv2Parser.RULE_basicDefinitionPrefix,      // 182

@@ -228,6 +228,9 @@ const SYSML_RULE_KINDS: RuleKinds = {
         // `isIndividual` (8.2.2.9.1 IndividualDefinition, 8.2.2.9.2 IndividualUsage).
         [SysMLv2Parser.RULE_individualDefinition, SysMLElementKind.OccurrenceDef],  // 223
         [SysMLv2Parser.RULE_individualUsage, SysMLElementKind.OccurrenceUsage],     // 227
+        // `timeslice` or `snapshot` in place of the kind keyword is `timeslice occurrence` or
+        // `snapshot occurrence` (7.9.3): a PortionUsage (8.2.2.9), an OccurrenceUsage with `isPortion`.
+        [SysMLv2Parser.RULE_portionUsage, SysMLElementKind.OccurrenceUsage],        // 228
         // `event occurrence e;`, `event a.b;` (7.9.5, 8.2.2.9.2 EventOccurrenceUsage). The
         // short form is not named after the event it references: unlike a perform action
         // usage (8.3.17.14), an EventOccurrenceUsage keeps the default naming feature (8.3.9.2).

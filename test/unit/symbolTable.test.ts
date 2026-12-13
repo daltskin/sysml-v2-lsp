@@ -2953,6 +2953,44 @@ describe('type names from a declaration\'s own specializations', () => {
 });
 
 /**
+ * `timeslice` or `snapshot` in place of the kind keyword is `timeslice occurrence` or
+ * `snapshot occurrence` (SysML 7.9.3): a PortionUsage (8.2.2.9), an occurrence usage with `isPortion`.
+ */
+describe('portion usages without a kind keyword', () => {
+    const text = `
+package Demo {
+    occurrence def Flight {
+        timeslice preflight { ref part crew; }
+        individual snapshot takeoff;
+        timeslice part flightDeck;
+    }
+    occurrence def Flight2 :> Flight {
+        timeslice :>> preflight { ref part pilot; }
+    }
+}
+`;
+
+    it('extracts each as an occurrence usage, like its long form', async () => {
+        const { st, result } = await buildST(text);
+        expect(result.errors).toHaveLength(0);
+        expect(st.getSymbol('Demo::Flight::preflight')).toMatchObject({ kind: SysMLElementKind.OccurrenceUsage });
+        expect(st.getSymbol('Demo::Flight::takeoff')).toMatchObject({ kind: SysMLElementKind.OccurrenceUsage, prefixKeywords: ['individual', 'snapshot'] });
+        expect(st.getSymbol('Demo::Flight::flightDeck')).toMatchObject({ kind: SysMLElementKind.PartUsage });
+    });
+
+    it('makes them own the members of their body', async () => {
+        const { st } = await buildST(text);
+        expect(st.getSymbol('Demo::Flight::preflight::crew')?.parentId).toBe(st.getSymbol('Demo::Flight::preflight')!.symbolId);
+        expect(st.getSymbol('Demo::Flight2::preflight::pilot')?.parentId).toBe(st.getSymbol('Demo::Flight2::preflight')!.symbolId);
+    });
+
+    it('names an unnamed one after the feature it redefines (KerML 8.3.3.3.4)', async () => {
+        const { st } = await buildST(text);
+        expect(st.getSymbol('Demo::Flight2::preflight')).toMatchObject({ kind: SysMLElementKind.OccurrenceUsage, namingReference: 'preflight' });
+    });
+});
+
+/**
  * `individual` in place of the kind keyword is `individual occurrence` (SysML 7.9.4): an
  * IndividualDefinition (8.2.2.9.1) or IndividualUsage (8.2.2.9.2), an occurrence definition
  * or usage with `isIndividual`.

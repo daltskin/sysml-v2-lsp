@@ -2255,17 +2255,23 @@ package Demo {
                 expect(prefixOf(find(model.elements!, ['Demo', 'p', 'member']))).toEqual({ ...NO_PREFIX, ordered: true });
             });
 
-            it('does not report a portion kind (SysML 8.2.2.9.2 PortionKind is not a prefix keyword here)', async () => {
+            it('reports a portion kind in an element\'s own prefix, in written order and with individual (SysML 8.2.2.9.2 PortionKind)', async () => {
                 const model = await getModelForText(`
 package Demo {
     part p {
         individual snapshot part s1;
         timeslice part s2;
+        timeslice occurrence s3;
+        snapshot s4;
+        timeslice s5;
     }
 }
 `, ['elements']);
-                expect(modifierOf(find(model.elements!, ['Demo', 'p', 's1']))).toBe('individual');
-                expect(modifierOf(find(model.elements!, ['Demo', 'p', 's2']))).toBeUndefined();
+                expect(modifierOf(find(model.elements!, ['Demo', 'p', 's1']))).toBe('individual, snapshot');
+                expect(modifierOf(find(model.elements!, ['Demo', 'p', 's2']))).toBe('timeslice');
+                expect(modifierOf(find(model.elements!, ['Demo', 'p', 's3']))).toBe('timeslice');
+                expect([find(model.elements!, ['Demo', 'p', 's4']).type, modifierOf(find(model.elements!, ['Demo', 'p', 's4']))]).toEqual(['occurrence', 'snapshot']);
+                expect([find(model.elements!, ['Demo', 'p', 's5']).type, modifierOf(find(model.elements!, ['Demo', 'p', 's5']))]).toEqual(['occurrence', 'timeslice']);
             });
 
             it('reports a conjugated port\'s own direction (SysML 8.2.2.12)', async () => {
