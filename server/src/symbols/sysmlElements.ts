@@ -92,6 +92,8 @@ export const SysMLElementKind = {
     FlowDef: kindOf('flow def', 'FlowDefinition', 'definition'),
     FlowUsage: kindOf('flow', 'FlowUsage', 'usage'),
     SuccessionFlowUsage: kindOf('succession flow', 'SuccessionFlowUsage', 'usage'),
+    // A succession usage (`succession s first a then b;`), a connector usage between its two ends (SysML 8.3.13.6).
+    SuccessionAsUsage: kindOf('succession', 'SuccessionAsUsage', 'usage'),
     ActionDef: kindOf('action def', 'ActionDefinition', 'definition'),
     ActionUsage: kindOf('action', 'ActionUsage', 'usage'),
     PerformActionUsage: kindOf('perform action', 'PerformActionUsage', 'usage'),

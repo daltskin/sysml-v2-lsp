@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- A succession usage (`succession s first a then b;`, or anonymous `first a then b;`, SysML 8.2.2.13.3) has a symbol, in the outline and `sysml/model`, of element kind `succession` (metaclass `SuccessionAsUsage`), named by its declaration or, when anonymous, by its ends (`a→b`). Its two ends are a `succession` relationship with language `sysml` (SysML 8.3.13.6), in `sysml/model`'s relationships and its element's. Before, it had no symbol and no relationship; `activityDiagrams` is unchanged. KerML's succession (KerML 8.2.5.5.3) is unchanged: it keeps its own kind and relationship. Both are reported with type `succession`, told apart by `language` (`sysml` or `kerml`).
+
 ## [0.50.0]
 
 ### Added

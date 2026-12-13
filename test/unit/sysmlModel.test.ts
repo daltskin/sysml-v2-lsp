@@ -3972,6 +3972,84 @@ package Test {
             expect(specs.length).toBeGreaterThanOrEqual(2);
         });
 
+        describe('SysML succession usages (SysML 8.2.2.13.3, 8.3.13.6)', () => {
+            /** The succession usages of action definition `A` in package `M`, by name, else display name. */
+            const successionsOf = async (body: string) => {
+                const model = await getModelForText(`
+package M {
+    action def A {
+        action a; action b; action c;
+${body}
+    }
+}
+`, ['elements', 'relationships']);
+                const owner = model.elements![0].children.find((e: any) => e.name === 'A')!;
+                return new Map<string, any>(owner.children
+                    .filter((e: any) => e.type === 'succession')
+                    .map((e: any) => [e.name || e.displayName, e]));
+            };
+            /** The succession relationships of the model, as their ends and language. */
+            const successionRelationships = async (body: string) => {
+                const model = await getModelForText(`
+package M {
+    action def A {
+        action a; action b; action c;
+${body}
+    }
+}
+`, ['relationships']);
+                return model.relationships!.filter(r => r.type === 'succession')
+                    .map(r => ({ source: r.source, target: r.target, language: r.language }));
+            };
+
+            it('gives a named and an anonymous succession usage a symbol, named by its ends when anonymous', async () => {
+                const successions = await successionsOf(`
+        succession s1 first a then b;
+        first b then c;
+`);
+                expect([...successions.keys()]).toEqual(['s1', 'b→c']);
+                expect(successions.get('s1')).toMatchObject({ type: 'succession', language: 'sysml' });
+                expect(successions.get('b→c')).toMatchObject({ type: 'succession', language: 'sysml' });
+            });
+
+            it('relates a succession usage\'s two ends, named or anonymous, with the language sysml', async () => {
+                expect(await successionRelationships(`
+        succession s1 first a then b;
+        first b then c;
+        succession sc :> s1 first a then c;
+`)).toEqual([
+                    { source: 'a', target: 'b', language: 'sysml' },
+                    { source: 'b', target: 'c', language: 'sysml' },
+                    { source: 'a', target: 'c', language: 'sysml' },
+                ]);
+            });
+
+            it('relates a succession usage\'s ends written with cross multiplicities, by their references', async () => {
+                expect(await successionRelationships(`
+        succession first [0..1] a then [0..1] b;
+`)).toEqual([{ source: 'a', target: 'b', language: 'sysml' }]);
+            });
+
+            it('takes the ends from the usage\'s own header, never from its body', async () => {
+                expect(await successionRelationships(`
+        succession s2 first a then b {
+            connect c to a;
+        }
+`)).toEqual([{ source: 'a', target: 'b', language: 'sysml' }]);
+            });
+
+            it('lists the succession usage\'s relationship with the element, too', async () => {
+                const successions = await successionsOf(`
+        succession s1 first a then b;
+`);
+                const s1 = successions.get('s1');
+                expect(s1.relationships
+                    .filter((r: any) => r.type === 'succession')
+                    .map((r: any) => ({ source: r.source, target: r.target, symbolId: r.symbolId })))
+                    .toEqual([{ source: 'a', target: 'b', symbolId: s1.symbolId }]);
+            });
+        });
+
         describe('KerML connectors, bindings, successions and flows (KerML 8.2.5.5, 8.2.5.9.2)', () => {
             const KERML_URI = 'test://model-test.kerml';
             const head = `

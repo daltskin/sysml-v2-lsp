@@ -1852,8 +1852,8 @@ export class SymbolTable {
     }
 
     /**
-     * A connection, interface or allocation usage's, or a KerML connector's,
-     * binding connector's or succession's end reference paths, in declaration
+     * A connection, interface or allocation usage's, a SysML succession usage's, or a
+     * KerML connector's, binding connector's or succession's end reference paths, in declaration
      * order, read from its own end part. Undefined for any other element, one
      * without ends, or one with an end member that has a syntax error or lacks
      * its reference.
@@ -1873,13 +1873,19 @@ export class SymbolTable {
                         : kind === KerMLElementKind.Succession
                             ? g.kermlRule(KerMLParser.RULE_successionDeclaration)
                             : undefined;
-        const endPart = endPartRule === undefined ? undefined : this.findOwnHeaderRule(ctx, endPartRule);
-        if (!endPart) return undefined;
         // Each end member's own reference, never one of the feature declaration a
         // KerML declaration starts with, which can hold a reference subsetting of its own.
         const members: ParserRuleContext[] = [];
-        this.collectDescendantRules(endPart, g.kermlRule(KerMLParser.RULE_connectorEndMember), members);
-        this.collectDescendantRules(endPart, g.sysmlRule(SysMLv2Parser.RULE_interfaceEndMember), members);
+        if (kind === SysMLElementKind.SuccessionAsUsage) {
+            // SysML 8.2.2.13.3: the two ends are the usage's own `first` and `then` members,
+            // in its header, not in its body.
+            this.findOwnHeaderRules(ctx, g.kermlRule(KerMLParser.RULE_connectorEndMember), members);
+        } else {
+            const endPart = endPartRule === undefined ? undefined : this.findOwnHeaderRule(ctx, endPartRule);
+            if (!endPart) return undefined;
+            this.collectDescendantRules(endPart, g.kermlRule(KerMLParser.RULE_connectorEndMember), members);
+            this.collectDescendantRules(endPart, g.sysmlRule(SysMLv2Parser.RULE_interfaceEndMember), members);
+        }
         // An end member with a syntax error, or without its reference, leaves the
         // element without ends, so no end takes the place of one written wrongly.
         const ends: string[] = [];

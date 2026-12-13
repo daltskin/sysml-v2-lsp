@@ -507,14 +507,14 @@ export class SysMLModelProvider {
     }
 
     /**
-     * A KerML connector's, binding connector's or succession's relationship
-     * between its two ends, as written (KerML 8.2.5.5). None for one with
-     * another number of ends: a relationship has one source and one target.
+     * A KerML connector's, binding connector's or succession's, or a SysML succession
+     * usage's, relationship between its two ends, as written (KerML 8.2.5.5, SysML 8.3.13.6).
+     * None for one with another number of ends: a relationship has one source and one target.
      */
     private kermlConnectorRelationship(symbol: SysMLSymbol): RelationshipDTO | undefined {
         const type = symbol.kind === KerMLElementKind.Connector ? 'connection'
             : symbol.kind === KerMLElementKind.BindingConnector ? 'binding'
-                : symbol.kind === KerMLElementKind.Succession ? 'succession'
+                : symbol.kind === KerMLElementKind.Succession || symbol.kind === SysMLElementKind.SuccessionAsUsage ? 'succession'
                     : undefined;
         if (!type || symbol.ends?.length !== 2) return undefined;
         return {

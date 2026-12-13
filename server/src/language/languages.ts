@@ -192,6 +192,8 @@ const SYSML_RULE_KINDS: RuleKinds = {
         [SysMLv2Parser.RULE_message, SysMLElementKind.FlowUsage],                   // 270
         [SysMLv2Parser.RULE_flowUsage, SysMLElementKind.FlowUsage],                 // 274
         [SysMLv2Parser.RULE_successionFlowUsage, SysMLElementKind.SuccessionFlowUsage], // 275
+        // A succession usage (SysML 8.2.2.13.3 SuccessionAsUsage), whose two ends are its `first` and `then` members.
+        [SysMLv2Parser.RULE_successionAsUsage, SysMLElementKind.SuccessionAsUsage],  // 250
         [SysMLv2Parser.RULE_actionUsage, SysMLElementKind.ActionUsage],             // 287
         [SysMLv2Parser.RULE_mergeNode, SysMLElementKind.MergeNode],                 // 296
         [SysMLv2Parser.RULE_decisionNode, SysMLElementKind.DecisionNode],           // 297
