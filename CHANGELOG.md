@@ -23,6 +23,7 @@
 
 ### Changed
 
+- Pin grammar v2026.10.0, regenerated from OMG release 2026-10, and refresh both parser DFA caches. The four grammar files are unchanged from v2026.09.3, so this refresh introduces no language or model API changes.
 - The unsatisfied-requirement check reads its satisfy usages from the parse tree on the MCP `validate` path, as it does in the workspace. A requirement satisfied in another document is therefore no longer reported by `validate`, and a satisfy block in another document no longer hides a requirement there (SysML 7.21.4).
 - The body members of an assert constraint, an assumed or required constraint and a satisfy requirement have that element as their `parentId` in `sysml/model`, not the element around it (SysML 7.20.3, 7.21.2, 7.21.4). Consumers that rebuilt the tree from `parentId` see them under the constraint or satisfy usage.
 
