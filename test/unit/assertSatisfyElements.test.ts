@@ -1,9 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { TextDocument } from 'vscode-languageserver-textdocument';
 import { DocumentManager } from '../../server/src/documentManager.js';
 import { SysMLModelProvider } from '../../server/src/model/sysmlModelProvider.js';
 import { SemanticValidator } from '../../server/src/providers/semanticValidator.js';
 import { SysMLElementKind, SysMLSymbol } from '../../server/src/symbols/sysmlElements.js';
+import { setFolderProjectIds, setProjectId } from '../../server/src/utils/uuid.js';
 
 const uri = 'test://assert-satisfy.sysml';
 
@@ -655,5 +656,25 @@ package A {
         const expected = ["Requirement 'r' is not satisfied by any element"];
         expect(documentPathUnsatisfied(text)).toEqual(expected);
         expect(staticPathUnsatisfied(text)).toEqual(expected);
+    });
+});
+
+describe('satisfied requirements after a projectId change (SysML 7.21.4)', () => {
+    afterEach(() => {
+        setProjectId(undefined);
+        setFolderProjectIds([]);
+    });
+
+    it('keeps a requirement satisfied on the same validator after its symbols are rebuilt with a new projectId, without a text change', () => {
+        const fileUri = 'file:///review-workspace/model.sysml';
+        const dm = new DocumentManager();
+        dm.parse(TextDocument.create(fileUri, 'sysml', 1, 'package P { requirement r; part p { assert satisfy r by p; } }'));
+        const validator = new SemanticValidator(dm);
+        const unsatisfied = () => validator.validate(fileUri).filter(d => /is not satisfied by any element/.test(d.message)).map(d => d.message);
+        expect(unsatisfied()).toEqual([]);
+
+        setFolderProjectIds([{ folderUri: 'file:///review-workspace', projectId: '01234567-89ab-4cde-8f01-23456789abcd' }]);
+        dm.invalidateSymbols([fileUri]);
+        expect(unsatisfied()).toEqual([]);
     });
 });

@@ -63,15 +63,14 @@ function isKerMLSpecializingType(kind: SysMLElementKind | KerMLElementKind): boo
 export class SemanticValidator {
     private readonly modelProvider: SysMLModelProvider;
 
-    /** Cached workspace-wide satisfy data, invalidated when any document text changes (`DocumentManager.getRevision`). */
-    private satisfyCache?: {
+    /**
+     * The satisfied IDs and verified names of the workspace, from one scan. Invalidated when any document text changes
+     * (`DocumentManager.getRevision`) or its symbols are rebuilt (`DocumentManager.getSymbolGeneration`), since the
+     * symbol IDs it holds then change.
+     */
+    private workspaceCache?: {
         revisionKey: string;
         satisfiedIds: Set<string>;
-    };
-
-    /** Cached workspace-wide verify data, invalidated when any document text changes (`DocumentManager.getRevision`). */
-    private verifyCache?: {
-        revisionKey: string;
         verifiedNames: Set<string>;
     };
 
@@ -135,25 +134,36 @@ export class SemanticValidator {
     }
 
     /**
+     * A fingerprint of the workspace the workspace caches were built from: every cached document's text revision,
+     * and the symbol generation, which changes when symbols are rebuilt without a text change (e.g. a projectId change).
+     */
+    private workspaceRevisionKey(documentManager: DocumentManager): string {
+        const revisions = documentManager.getUris().map(u => u + ':' + documentManager.getRevision(u)).join('|');
+        return revisions + '#' + documentManager.getSymbolGeneration();
+    }
+
+    /**
+     * The satisfied IDs and verified names of the workspace, from the workspace cache, which one scan fills and
+     * which is rebuilt once its revision key changes.
+     */
+    private workspaceRelationshipNames(documentManager: DocumentManager): { satisfiedIds: Set<string>; verifiedNames: Set<string> } {
+        const revisionKey = this.workspaceRevisionKey(documentManager);
+        const cached = this.workspaceCache;
+        if (cached && cached.revisionKey === revisionKey) return cached;
+        const fresh = { revisionKey, ...this.collectWorkspaceRequirementRelationshipNames() };
+        this.workspaceCache = fresh;
+        return fresh;
+    }
+
+    /**
      * The IDs of the requirements the satisfy requirement usages of the workspace satisfy (SysML 7.21.4). The static
      * path resolves them through its symbol table; the document path reads the satisfy relationships of the
-     * workspace, cached by document revision (it also fills the verify cache from the same scan).
+     * workspace, from the workspace cache.
      */
     private satisfiedIds(allSymbols: SysMLSymbol[], staticContext?: StaticRequirementContext): Set<string> {
         if (staticContext) return this.satisfiedIdsFromSymbols(allSymbols, staticContext.symbolTable);
         if (!this.documentManager) return new Set<string>();
-
-        // A fingerprint of every cached document's text revision.
-        const uris = this.documentManager.getUris();
-        const revisionKey = uris.map(u => u + ':' + this.documentManager.getRevision(u)).join('|');
-        if (this.satisfyCache && this.satisfyCache.revisionKey === revisionKey) return this.satisfyCache.satisfiedIds;
-
-        const relNames = this.collectWorkspaceRequirementRelationshipNames();
-        this.satisfyCache = { revisionKey, satisfiedIds: relNames.satisfiedIds };
-        if (!this.verifyCache || this.verifyCache.revisionKey !== revisionKey) {
-            this.verifyCache = { revisionKey, verifiedNames: relNames.verifiedNames };
-        }
-        return relNames.satisfiedIds;
+        return this.workspaceRelationshipNames(this.documentManager).satisfiedIds;
     }
 
     /** The IDs of the requirements that the satisfy requirement usages in `symbols` satisfy, each resolved by `symbolTable`. */
@@ -713,13 +723,7 @@ export class SemanticValidator {
                 this.extractVerifyReferences(stripComments(text), verifiedNames);
             }
         } else if (this.documentManager) {
-            const uris = this.documentManager.getUris();
-            const revisionKey = uris.map(u => u + ':' + this.documentManager.getRevision(u)).join('|');
-            // `satisfiedIds` has just filled the verify cache for this revision, unless it was already valid.
-            if (!this.verifyCache || this.verifyCache.revisionKey !== revisionKey) {
-                this.verifyCache = { revisionKey, verifiedNames: this.collectWorkspaceRequirementRelationshipNames().verifiedNames };
-            }
-            verifiedNames = this.verifyCache.verifiedNames;
+            verifiedNames = this.workspaceRelationshipNames(this.documentManager).verifiedNames;
         } else {
             verifiedNames = new Set<string>();
         }
