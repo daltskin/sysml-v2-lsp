@@ -200,6 +200,9 @@ const SYSML_RULE_KINDS: RuleKinds = {
         [SysMLv2Parser.RULE_stateUsage, SysMLElementKind.StateUsage],               // 348
         [SysMLv2Parser.RULE_requirementUsage, SysMLElementKind.RequirementUsage],   // 389
         [SysMLv2Parser.RULE_constraintUsage, SysMLElementKind.ConstraintUsage],     // 372
+        [SysMLv2Parser.RULE_assertConstraintUsage, SysMLElementKind.AssertConstraintUsage], // 373
+        [SysMLv2Parser.RULE_requirementConstraintUsage, SysMLElementKind.RequirementConstraintUsage], // 382
+        [SysMLv2Parser.RULE_satisfyRequirementUsage, SysMLElementKind.SatisfyRequirementUsage], // 390
         [SysMLv2Parser.RULE_itemUsage, SysMLElementKind.ItemUsage],                 // 236
         [SysMLv2Parser.RULE_allocationUsage, SysMLElementKind.AllocationUsage],     // 267
         [SysMLv2Parser.RULE_useCaseUsage, SysMLElementKind.UseCaseUsage],           // 410

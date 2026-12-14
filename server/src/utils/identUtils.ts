@@ -180,6 +180,33 @@ export function splitQualifiedName(text: string): string[] {
 }
 
 /**
+ * Split a feature chain's text (SysML 7.6.1, KerML 7.3.4.6) on its dots, not those inside a quoted
+ * name, so `'my.part'.engine` gives `'my.part'` and `engine`. Each segment keeps its quotes and escapes.
+ */
+export function splitFeatureChain(text: string): string[] {
+    const segments: string[] = [];
+    let current = '';
+    let quoted = false;
+    for (let i = 0; i < text.length; i++) {
+        const ch = text[i];
+        if (quoted && ch === '\\') {
+            current += ch + (text[i + 1] ?? '');
+            i++;
+            continue;
+        }
+        if (ch === "'") quoted = !quoted;
+        if (ch === '.' && !quoted) {
+            segments.push(current);
+            current = '';
+            continue;
+        }
+        current += ch;
+    }
+    segments.push(current);
+    return segments;
+}
+
+/**
  * Keep internal names readable, quoting only segments that would be ambiguous when joined or split
  * again: one holding `::`, a quote, a backslash or a control character, starting or ending with
  * `:` or whitespace, spelled `$` (the global qualifier, KerML 7.2.5.1), or empty.

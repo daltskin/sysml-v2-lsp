@@ -1658,7 +1658,7 @@ package Test {
             expect(unsatisfied.length).toBe(0);
         });
 
-        it('should not warn for nested sub-requirements inside a parent requirement', async () => {
+        it('should warn for a nested sub-requirement that no satisfy names, even when its parent is satisfied (SysML 7.21.1)', async () => {
             const text = `
 package Test {
     part def Vehicle { }
@@ -1674,8 +1674,8 @@ package Test {
 `;
             const diags = await getSemanticDiagnostics(text);
             const unsatisfied = diags.filter(d => d.code === 'unsatisfied-requirement');
-            // massReq is nested inside vehicleSpec and should not be independently flagged
-            expect(unsatisfied.length).toBe(0);
+            // massReq is nested inside vehicleSpec: the parent is satisfied, but massReq needs its own satisfy (7.21.1).
+            expect(unsatisfied.map(d => d.message)).toEqual(["Requirement 'massReq' is not satisfied by any element"]);
         });
 
         it('should detect satisfy across files in the workspace', async () => {
@@ -1729,7 +1729,7 @@ package Design {
             expect(unsatisfied.length).toBe(0);
         });
 
-        it('should not warn for requirement redefinitions inside satisfy blocks', async () => {
+        it('should warn for sub-requirements and for requirement usages inside a satisfy block (SysML 7.21.1, 7.21.4)', async () => {
             const text = `
 package Requirements {
     requirement engineSpec {
@@ -1757,8 +1757,15 @@ package Design {
 `;
             const diags = await getSemanticDiagnostics(text);
             const unsatisfied = diags.filter(d => d.code === 'unsatisfied-requirement');
-            // torqueReq and powerReq inside the satisfy block should not be flagged
-            expect(unsatisfied.length).toBe(0);
+            // torqueReq and powerReq are sub-requirements of engineSpec (7.21.1), and each needs its own satisfy.
+            // The satisfy block of engineSpec redefines them with requirement usages, which are not satisfy
+            // requirement usages (7.21.4), so those are checked too.
+            expect(unsatisfied.map(d => d.message).sort()).toEqual([
+                "Requirement 'powerReq' is not satisfied by any element",
+                "Requirement 'powerReq' is not satisfied by any element",
+                "Requirement 'torqueReq' is not satisfied by any element",
+                "Requirement 'torqueReq' is not satisfied by any element",
+            ]);
         });
 
         it('should warn when a satisfy statement is commented out with //', async () => {
@@ -1838,7 +1845,7 @@ package Test {
 }
 `;
 
-        it('warns for requirements on the lines of a satisfy block of the earlier text', async () => {
+        it('warns for the requirements of the later text, whatever satisfy block the earlier text had', async () => {
             const [, after] = await reopened([withBlock, without]);
             expect(after.unsatisfied).toEqual(['3 r', '5 a', '6 b']);
             expect(after.unverified).toEqual(['3 r', '5 a', '6 b']);
@@ -1847,7 +1854,9 @@ package Test {
         it('gives the same text the same warnings when opened again', async () => {
             const [first, second, third] = await reopened([without, withBlock, without]);
             expect(third).toEqual(first);
-            expect(second).toEqual({ unsatisfied: [], unverified: [] });
+            // `r` is satisfied and verified; `a` and `b` inside the satisfy block are requirement usages that
+            // nothing satisfies or verifies, so they are reported (SysML 7.21.1, 7.21.4, 7.24.2).
+            expect(second).toEqual({ unsatisfied: ['5 a', '6 b'], unverified: ['5 a', '6 b'] });
         });
     });
 
@@ -1994,7 +2003,7 @@ package Design {
             expect(unverified[0].message).toContain('engineSpec');
         });
 
-        it('should not flag nested sub-requirements for verification', async () => {
+        it('should flag a nested sub-requirement that has no verify, even when its parent is verified (SysML 7.21.1, 7.24.2)', async () => {
             const text = `
 package Test {
     part def Vehicle { }
@@ -2012,8 +2021,9 @@ package Test {
 `;
             const diags = await getSemanticDiagnostics(text);
             const unverified = diags.filter(d => d.code === 'unverified-requirement');
-            // massReq is nested — should not be independently flagged
-            expect(unverified.length).toBe(0);
+            // massReq is nested in vehicleSpec, which is verified. massReq needs its own verify (7.21.1, 7.24.2).
+            expect(unverified.length).toBe(1);
+            expect(unverified[0].message).toContain('massReq');
         });
 
         it('should warn when a verify statement is commented out', async () => {
@@ -4545,6 +4555,102 @@ describe('naming convention', () => {
         const naming = (uri: string) => new SemanticValidator(dm).validate(uri).filter(d => d.code === 'naming-convention').map(d => d.message);
         expect(naming('file:///n/k.kerml')).toEqual([]);
         expect(naming('file:///n/s.sysml')).toEqual(["Definition 'lower' should use PascalCase", "Usage 'Upper' should use camelCase"]);
+    });
+});
+
+describe('requirements, their subrequirements and constraint bodies (SysML 7.21.1, 7.21.2, 7.21.4)', () => {
+    it('does not scan the documentation of a constraint, an assumed or a required constraint for references (SysML 7.20.2, 7.21.1)', async () => {
+        const diags = await getSemanticDiagnostics(`package P {
+    requirement def RD {
+        assume constraint { doc /* The environment conditions are poor. */ }
+        require constraint { doc /* The vehicle shall brake. */ }
+    }
+    part def Plain {
+        constraint { doc /* An ordinary constraint. */ }
+        constraint { noSuchName > 0 }
+    }
+}`);
+        const unresolved = diags.filter(d => d.code === 'unresolved-constraint-reference').map(d => d.message);
+        // Control: a name that does not exist is reported, so the check runs on these bodies.
+        expect(unresolved.filter(message => /noSuchName/.test(message))).toHaveLength(1);
+        expect(unresolved.filter(message => /environment|conditions|vehicle|shall|brake|ordinary/.test(message))).toEqual([]);
+    });
+
+    it('resolves an assumed constraint\'s reference through the requirement subject, also when the subject is redefined by its usage (SysML 7.21.2)', async () => {
+        const diags = await getSemanticDiagnostics(`package P {
+    attribute def Mass;
+    part def Vehicle { attribute mass : Mass; }
+    requirement def RD {
+        subject vehicle : Vehicle;
+        assume constraint { vehicle.mass < 900 }
+        assume constraint { vehicle.noSuchMass < 900 }
+    }
+    part vehicle_compact : Vehicle;
+    part smallRange {
+        requirement smallRequirement : RD {
+            subject :>> vehicle = vehicle_compact;
+        }
+    }
+}`);
+        const unresolved = diags.filter(d => d.code === 'unresolved-constraint-reference').map(d => d.message);
+        // Control: a name the subject does not have is reported, so the check runs on this body.
+        expect(unresolved.filter(message => /noSuchMass/.test(message))).toHaveLength(1);
+        expect(unresolved.filter(message => /vehicle\.mass/.test(message))).toEqual([]);
+    });
+
+    it('does not report a subrequirement satisfied by a qualified satisfy, and still reports a sibling subrequirement that nothing satisfies (SysML 7.21.1)', async () => {
+        const diags = await getSemanticDiagnostics(`package P {
+    part def Vehicle;
+    requirement def RD2;
+    requirement def Group {
+        subject vehicle : Vehicle;
+        requirement braking : RD2;
+        requirement other : RD2;
+    }
+    part vehicle4 : Vehicle {
+        satisfy Group::braking;
+    }
+}`);
+        const notSatisfied = diags.filter(d => /is not satisfied by any element/.test(d.message)).map(d => d.message);
+        expect(notSatisfied).toEqual(["Requirement 'other' is not satisfied by any element"]);
+    });
+
+    it('reports a constraint definition from a sibling package as not defined in an assert constraint, since it is not visible without an import', async () => {
+        const diags = await getSemanticDiagnostics(`package P {
+    package S1 {
+        constraint def Cst;
+    }
+    package S2 {
+        assert constraint ast1 : Cst;
+    }
+}`);
+        expect(diags.filter(d => /Type 'Cst' is not defined/.test(d.message))).toHaveLength(1);
+    });
+});
+
+describe('negated satisfy (SysML 7.21.4, 7.20.3)', () => {
+    it('reports a requirement that only a negated satisfy names as not satisfied, and not one a positive satisfy names', async () => {
+        const diags = await getSemanticDiagnostics(`package P {
+    requirement r;
+    requirement s;
+    part p {
+        not satisfy r by p;
+        satisfy s by p;
+    }
+}`);
+        const notSatisfied = diags.filter(d => /is not satisfied by any element/.test(d.message)).map(d => d.message);
+        expect(notSatisfied).toEqual(["Requirement 'r' is not satisfied by any element"]);
+    });
+
+    it('reports a requirement that an assert not satisfy names as not satisfied (SysML 7.20.3)', async () => {
+        const diags = await getSemanticDiagnostics(`package P {
+    requirement r;
+    part p {
+        assert not satisfy r by p;
+    }
+}`);
+        const notSatisfied = diags.filter(d => /is not satisfied by any element/.test(d.message)).map(d => d.message);
+        expect(notSatisfied).toEqual(["Requirement 'r' is not satisfied by any element"]);
     });
 });
 

@@ -2,10 +2,29 @@
 
 ## [Unreleased]
 
+### Added
+
+- An assert constraint usage, a requirement's assumed or required constraint, and a satisfy requirement usage are elements of their own kinds in `sysml/model` (`assert constraint`, `constraint`, `satisfy requirement`), with their names, typings and body members (SysML 7.20.3, 7.21.2, 7.21.4).
+- An assumed or required constraint of a requirement has a `requirementKind` attribute in `sysml/model`: `assumption` (`assume`) or `requirement` (`require`) (SysML 8.3.21.6, 8.3.21.7).
+- A satisfy requirement usage declared without `assert` (`satisfy r by p;`) gets a `satisfy-without-assert` warning (SysML 8.2.2.21.2).
+
 ### Fixed
 
+- The body members of an assert constraint, an assumed or required constraint and a satisfy requirement are members of that element, not of the element around it: a redefinition there no longer makes its owner ambiguous (SysML 7.20.3, 7.21.2).
+- A satisfy requirement usage is a `satisfy` relationship from its parse tree: its requirement is the typing of its declaration (`satisfy requirement x : R`) or its shorthand reference, its source the `by` subject, else its owner (SysML 7.21.4, 7.26.2). It is reported once, and never for a usage without a requirement.
+- A negated satisfy requirement usage (`not satisfy`, `assert not satisfy`) is no `satisfy` relationship, and satisfies nothing: its requirement is reported as not satisfied (SysML 7.21.4, 7.20.3).
+- A `by` subject that names an element gives its `satisfy` relationship that element's `sourceId`, as the owner does (SysML 7.21.4).
+- A requirement usage nested in another requirement usage, or inside a satisfy block, is reported as `unsatisfied-requirement` when no satisfy names it, and as `unverified-requirement` when no verify names it (SysML 7.21.1, 7.21.4, 7.24.2).
+- The MCP `validate` tool reports unsatisfied and unverified requirements of the validated document only. Satisfy statements in other documents still count.
+- A requirement is satisfied when a satisfy requirement usage resolves to it, by element ID (SysML 7.21.4). A satisfy by a feature chain (`top.child`, `p.'r.x'`) satisfies the element the chain ends in, and a satisfy of a same-named requirement in another package no longer satisfies this one.
+- A satisfy requirement usage whose `by` subject names no element satisfies nothing, so its requirement is reported as not satisfied (SysML 7.21.4). The `by` subject's source is resolved by element ID, as the requirement is.
 - A portion usage (`timeslice p;`, `snapshot s;`, also with `individual`, SysML 7.9.3, 8.2.2.9.2) has a symbol of kind `occurrence`, in the outline and `sysml/model`, and owns its body members, so references to it and its members resolve. A usage without a name is named after the feature it redefines (KerML 8.3.3.3.4).
 - `sysml/model` reports a portion kind written in an element's own prefix (`timeslice`, `snapshot`) in `modifier`, in written order and with `individual` (SysML 8.2.2.9 PortionKind), and the KerML-only prefixes of a SysML feature (`composite`, `portion`, `var`, `const`; KerML 8.2.4.3.1). A keyword spelled as a name is not reported.
+
+### Changed
+
+- The unsatisfied-requirement check reads its satisfy usages from the parse tree on the MCP `validate` path, as it does in the workspace. A requirement satisfied in another document is therefore no longer reported by `validate`, and a satisfy block in another document no longer hides a requirement there (SysML 7.21.4).
+- The body members of an assert constraint, an assumed or required constraint and a satisfy requirement have that element as their `parentId` in `sysml/model`, not the element around it (SysML 7.20.3, 7.21.2, 7.21.4). Consumers that rebuilt the tree from `parentId` see them under the constraint or satisfy usage.
 
 ## [0.50.0]
 

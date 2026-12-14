@@ -109,6 +109,9 @@ export const SysMLElementKind = {
     ConcernUsage: kindOf('concern', 'ConcernUsage', 'usage'),
     ConstraintDef: kindOf('constraint def', 'ConstraintDefinition', 'definition'),
     ConstraintUsage: kindOf('constraint', 'ConstraintUsage', 'usage'),
+    AssertConstraintUsage: kindOf('assert constraint', 'AssertConstraintUsage', 'usage'),
+    RequirementConstraintUsage: kindOf('requirement constraint', 'RequirementConstraintUsage', 'usage'),
+    SatisfyRequirementUsage: kindOf('satisfy requirement', 'SatisfyRequirementUsage', 'usage'),
     ItemDef: kindOf('item def', 'ItemDefinition', 'definition'),
     ItemUsage: kindOf('item', 'ItemUsage', 'usage'),
     AllocationDef: kindOf('allocation def', 'AllocationDefinition', 'definition'),
@@ -264,6 +267,16 @@ export interface SysMLSymbol {
      * message (SysML 8.2.2.16 `Message`), not as a flow.
      */
     flowDetails?: { itemType?: string; payloadDeclared?: boolean; source?: string; target?: string; isMessage?: boolean };
+    /**
+     * The requirement a satisfy requirement usage satisfies, and its `by` subject, as written
+     * (SysML 8.2.2.20, 7.21.4): the typing of its declaration, or its shorthand reference.
+     */
+    satisfaction?: { requirement?: string; subject?: string; subjectPath?: string[]; subjectChain?: ReferenceChain; negated?: boolean; asserted?: boolean };
+    /**
+     * For an assumed or required constraint usage of a requirement (SysML 8.3.21.6, 8.3.21.7): whether
+     * the membership is an `assumption` (`assume`) or a `requirement` (`require`).
+     */
+    requirementKind?: 'assumption' | 'requirement';
     /** Accepter text used to trigger a transition usage. */
     transitionTrigger?: string;
     /** Explicit succession edges owned by an action definition or usage. */

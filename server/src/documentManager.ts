@@ -36,6 +36,11 @@ export class DocumentManager {
     private temporaryVersion = 2 ** 31 - 1;
     /** Last revision given to a cached text (`getRevision`); never reused. */
     private lastRevision = 0;
+    /**
+     * Counts the calls to `invalidateSymbols`: a symbol rebuild that is not caused by a text
+     * change, so a cache of resolved symbol IDs can tell it apart from its text revisions.
+     */
+    private symbolGeneration = 0;
 
     /**
      * Parse a document and cache the result.
@@ -255,11 +260,20 @@ export class DocumentManager {
      * changed, which changes their symbol IDs (see `setFolderProjectIds`).
      */
     invalidateSymbols(uris: readonly string[]): void {
+        this.symbolGeneration++;
         for (const uri of uris) {
             const cached = this.cache.get(uri);
             if (cached) cached.symbolTable = undefined;
             this.wsBuiltRevisions.delete(uri);
         }
+    }
+
+    /**
+     * The number of `invalidateSymbols` calls so far: it changes when symbols are rebuilt
+     * without a text change, which `getRevision` does not show.
+     */
+    getSymbolGeneration(): number {
+        return this.symbolGeneration;
     }
 
     /**
