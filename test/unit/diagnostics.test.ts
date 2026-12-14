@@ -4654,6 +4654,22 @@ describe('negated satisfy (SysML 7.21.4, 7.20.3)', () => {
     });
 });
 
+/** A PortionUsage declared with `timeslice` or `snapshot` alone (SysML 7.9.3, 8.2.2.9) is checked like any usage. */
+describe('portion usages without a kind keyword', () => {
+    it('reports no unresolved type and no ambiguous name for members of two portions declaring the same name', async () => {
+        const diagnostics = await getSemanticDiagnostics(`
+package Demo {
+    part def Crew;
+    occurrence def Flight {
+        timeslice preflight { ref part crew : Crew; }
+        snapshot takeoff { ref part crew : Crew; }
+    }
+}
+`);
+        expect(diagnostics.filter(d => d.code === 'unresolved-type' || d.code === 'ambiguous-namespace-name')).toEqual([]);
+    });
+});
+
 /** An IndividualUsage declared with `individual` alone (SysML 7.9.4, 8.2.2.9.2) is checked like any usage. */
 describe('individual usages without a kind keyword', () => {
     it('reports an unknown type, and none for a reference to another individual', async () => {
