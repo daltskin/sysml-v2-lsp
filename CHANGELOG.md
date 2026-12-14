@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.51.0]
+
 ### Added
 
 - An assert constraint usage, a requirement's assumed or required constraint, and a satisfy requirement usage are elements of their own kinds in `sysml/model` (`assert constraint`, `constraint`, `satisfy requirement`), with their names, typings and body members (SysML 7.20.3, 7.21.2, 7.21.4).
