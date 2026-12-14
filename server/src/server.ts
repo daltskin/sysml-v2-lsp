@@ -576,7 +576,11 @@ const pullFolderProjectIds = latestWins(async isSuperseded => {
     for (const entry of rejected) {
         connection.console.warn(`projectId of ${entry.folderUri} is not a UUID: ${entry.projectId}; ignored, so its documents use the projectId of an enclosing folder, else initializationOptions.projectId, else the default prefix`);
     }
-    documentManager.invalidateSymbols(uris.filter(uri => getUrlPrefix(uri) !== prefixBefore.get(uri)));
+    const stale = uris.filter(uri => getUrlPrefix(uri) !== prefixBefore.get(uri));
+    documentManager.invalidateSymbols(stale);
+    if (stale.length > 0) {
+        connection.console.debug(`Rebuilding the symbols of ${stale.length} document(s) after a projectId change (symbol generation ${documentManager.getSymbolGeneration()}); satisfy and verify caches are recomputed on the next validation`);
+    }
     logFolderPrefixes(new Set(projectIds.filter(p => !rejected.includes(p)).map(p => p.folderUri)));
 });
 

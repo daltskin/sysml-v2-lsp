@@ -5,7 +5,7 @@ import { getLibraryPackageNames, resolveLibraryType } from '../library/libraryIn
 import { SysMLModelProvider } from '../model/sysmlModelProvider.js';
 import { NamespaceResolver, SymbolIndexes, buildSymbolIndexes, describeConflictingDeclarations, findConflicts, otherDeclarations, ownerOf } from '../symbols/namespaceResolver.js';
 import { KerMLElementKind, SysMLSymbol, ambiguityLabel, clashLabel, clashRange, displayName, isAnonymous, isDefinition, isKerMLClassifier, isKerMLFeature, isUsage, memberNamesOf, nameText, SysMLElementKind } from '../symbols/sysmlElements.js';
-import { describeNamingIssue, NamingIssue } from '../symbols/symbolTable.js';
+import { describeNamingIssue, NamingIssue, SymbolTable } from '../symbols/symbolTable.js';
 import { resolveTypeName } from '../symbols/typeResolution.js';
 import { escapedName, scanFeaturePaths, splitQualifiedName, stripComments } from '../utils/identUtils.js';
 import { SYSML_RESERVED_KEYWORDS } from '../utils/sysmlKeywords.js';
@@ -25,6 +25,17 @@ const CONNECTOR_KINDS: ReadonlySet<SysMLElementKind | KerMLElementKind> = new Se
     SysMLElementKind.SuccessionAsUsage,
 ]);
 
+
+/**
+ * What the static path (`SemanticValidator.validateSymbols`, used by the MCP tools) has beyond the symbols
+ * it checks: the source texts, for verify references; the symbol table, to resolve each satisfy usage's
+ * requirement to its element (SysML 7.21.4); and the one document whose requirements are reported.
+ */
+interface StaticRequirementContext {
+    texts: string[];
+    symbolTable?: SymbolTable;
+    reportUri?: string;
+}
 
 /** A SysML definition or a KerML classifier, which a definition is one of (SysML 8.3.6). */
 function isClassifierKind(kind: SysMLElementKind | KerMLElementKind): boolean {
@@ -53,21 +64,17 @@ function isKerMLSpecializingType(kind: SysMLElementKind | KerMLElementKind): boo
 export class SemanticValidator {
     private readonly modelProvider: SysMLModelProvider;
 
-    /** Cached workspace-wide satisfy data, invalidated when any document text changes (`DocumentManager.getRevision`). */
-    private satisfyCache?: {
+    /**
+     * The satisfied IDs and verified names of the workspace, from one scan. Invalidated when any document text changes
+     * (`DocumentManager.getRevision`) or its symbols are rebuilt (`DocumentManager.getSymbolGeneration`), since the
+     * symbol IDs it holds then change.
+     */
+    private workspaceCache?: {
         revisionKey: string;
-        satisfiedNames: Set<string>;
-        satisfyBlockRanges: Map<string, Array<{ startLine: number; endLine: number }>>;
-    };
-
-    /** Cached workspace-wide verify data, invalidated when any document text changes (`DocumentManager.getRevision`). */
-    private verifyCache?: {
-        revisionKey: string;
+        satisfiedIds: Set<string>;
         verifiedNames: Set<string>;
     };
 
-    /** Each document's satisfy block ranges, by URI, for the text revision they were taken from. */
-    private satisfyBlockRangesByUri = new Map<string, { revision: number; ranges: Array<{ startLine: number; endLine: number }> }>();
 
     /** Cached library package names — never changes after init. */
     private libraryNamesCache?: Set<string>;
@@ -94,15 +101,18 @@ export class SemanticValidator {
         const trimmed = ref.trim();
         if (!trimmed) return;
         out.add(trimmed);
-        const lastSeg = trimmed.includes('::') ? trimmed.split('::').pop()! : trimmed;
-        out.add(lastSeg);
+        out.add(splitQualifiedName(trimmed).pop()!);
     }
 
+    /**
+     * The requirements the satisfy relationships of the workspace satisfy, by element ID (`targetId`, SysML 7.21.4),
+     * and the requirement names the verify relationships name.
+     */
     private collectWorkspaceRequirementRelationshipNames(): {
-        satisfiedNames: Set<string>;
+        satisfiedIds: Set<string>;
         verifiedNames: Set<string>;
     } {
-        const satisfiedNames = new Set<string>();
+        const satisfiedIds = new Set<string>();
         const verifiedNames = new Set<string>();
         const uris = this.documentManager.getUris();
 
@@ -114,14 +124,58 @@ export class SemanticValidator {
             const rels = model.relationships ?? [];
             for (const rel of rels) {
                 if (rel.type === 'satisfy') {
-                    this.addRequirementNameVariants(satisfiedNames, rel.target);
+                    if (rel.targetId !== undefined) satisfiedIds.add(rel.targetId);
                 } else if (rel.type === 'verify') {
                     this.addRequirementNameVariants(verifiedNames, rel.target);
                 }
             }
         }
 
-        return { satisfiedNames, verifiedNames };
+        return { satisfiedIds, verifiedNames };
+    }
+
+    /**
+     * A fingerprint of the workspace the workspace caches were built from: every cached document's text revision,
+     * and the symbol generation, which changes when symbols are rebuilt without a text change (e.g. a projectId change).
+     */
+    private workspaceRevisionKey(documentManager: DocumentManager): string {
+        const revisions = documentManager.getUris().map(u => u + ':' + documentManager.getRevision(u)).join('|');
+        return revisions + '#' + documentManager.getSymbolGeneration();
+    }
+
+    /**
+     * The satisfied IDs and verified names of the workspace, from the workspace cache, which one scan fills and
+     * which is rebuilt once its revision key changes.
+     */
+    private workspaceRelationshipNames(documentManager: DocumentManager): { satisfiedIds: Set<string>; verifiedNames: Set<string> } {
+        const revisionKey = this.workspaceRevisionKey(documentManager);
+        const cached = this.workspaceCache;
+        if (cached && cached.revisionKey === revisionKey) return cached;
+        const fresh = { revisionKey, ...this.collectWorkspaceRequirementRelationshipNames() };
+        this.workspaceCache = fresh;
+        return fresh;
+    }
+
+    /**
+     * The IDs of the requirements the satisfy requirement usages of the workspace satisfy (SysML 7.21.4). The static
+     * path resolves them through its symbol table; the document path reads the satisfy relationships of the
+     * workspace, from the workspace cache.
+     */
+    private satisfiedIds(allSymbols: SysMLSymbol[], staticContext?: StaticRequirementContext): Set<string> {
+        if (staticContext) return this.satisfiedIdsFromSymbols(allSymbols, staticContext.symbolTable);
+        if (!this.documentManager) return new Set<string>();
+        return this.workspaceRelationshipNames(this.documentManager).satisfiedIds;
+    }
+
+    /** The IDs of the requirements that the satisfy requirement usages in `symbols` satisfy, each resolved by `symbolTable`. */
+    private satisfiedIdsFromSymbols(symbols: SysMLSymbol[], symbolTable: SymbolTable | undefined): Set<string> {
+        const ids = new Set<string>();
+        for (const symbol of symbols) {
+            if (symbol.kind !== SysMLElementKind.SatisfyRequirementUsage) continue;
+            const id = symbolTable?.satisfiedRequirementIdOf(symbol);
+            if (id !== undefined) ids.add(id);
+        }
+        return ids;
     }
 
     /**
@@ -167,6 +221,7 @@ export class SemanticValidator {
         diagnostics.push(...this.checkNamingIssues(symbolTable.getNamingIssues(uri)));
         diagnostics.push(...this.checkUnsatisfiedRequirements(symbols, indexes));
         diagnostics.push(...this.checkUnverifiedRequirements(symbols, indexes));
+        diagnostics.push(...this.checkSatisfyWithoutAssert(symbols));
         diagnostics.push(...this.checkViewpointSatisfaction(symbols, indexes));
 
         return this.dedupeDiagnostics(diagnostics);
@@ -424,6 +479,8 @@ export class SemanticValidator {
             text?: string;
             uri?: string;
             includeStyleRules?: boolean;
+            /** The table `allSymbols` belong to: resolves each satisfy usage's requirement to its element (SysML 7.21.4). */
+            symbolTable?: SymbolTable;
         },
     ): Diagnostic[] {
         const diagnostics: Diagnostic[] = [];
@@ -451,12 +508,14 @@ export class SemanticValidator {
         diagnostics.push(...instance.checkUnusedDefinitions(allSymbols, indexes));
         diagnostics.push(...instance.checkRedefinitionMultiplicity(symbolsInUri, indexes, opts?.text));
         diagnostics.push(...instance.checkCircularSpecialization(symbolsInUri, indexes));
-        diagnostics.push(...instance.checkUnsatisfiedRequirements(
-            allSymbols, indexes, opts?.text ? [opts.text] : [],
-        ));
-        diagnostics.push(...instance.checkUnverifiedRequirements(
-            allSymbols, indexes, opts?.text ? [opts.text] : [],
-        ));
+        const staticContext: StaticRequirementContext = {
+            texts: opts?.text ? [opts.text] : [],
+            symbolTable: opts?.symbolTable,
+            reportUri: opts?.uri,
+        };
+        diagnostics.push(...instance.checkUnsatisfiedRequirements(allSymbols, indexes, staticContext));
+        diagnostics.push(...instance.checkUnverifiedRequirements(allSymbols, indexes, staticContext));
+        diagnostics.push(...instance.checkSatisfyWithoutAssert(symbolsInUri));
 
         if (opts?.text && opts.uri) {
             diagnostics.push(...instance.checkPortCompatibility(opts.text, opts.uri, symbolsInUri, indexes));
@@ -580,80 +639,27 @@ export class SemanticValidator {
     /**
      * Rule: unsatisfied requirements.
      *
-     * Requirement usages that are not referenced by any `satisfy` statement
-     * anywhere in the workspace receive a warning. Only top-level requirement
-     * usages are checked — nested requirements inside a satisfy block or
-     * requirement definitions are skipped.
+     * Requirement usages that no satisfy requirement usage of the workspace resolves to receive a warning. Nested
+     * requirement usages and those inside satisfy blocks are checked too (SysML 7.21.1); requirement definitions are not.
      */
     private checkUnsatisfiedRequirements(
         allSymbols: SysMLSymbol[],
         indexes: SymbolIndexes,
-        workspaceTexts?: string[],
+        staticContext?: StaticRequirementContext,
     ): Diagnostic[] {
         const diagnostics: Diagnostic[] = [];
+        const satisfiedIds = this.satisfiedIds(allSymbols, staticContext);
 
-        // Collect all satisfied requirement names and satisfy block line ranges.
-        // Use a cache keyed by workspace version to avoid rescanning on every keystroke.
-        let satisfiedNames: Set<string>;
-        let satisfyBlockRanges: Map<string, Array<{ startLine: number; endLine: number }>>;
-
-        if (workspaceTexts) {
-            // Static/MCP path — no caching.
-            satisfiedNames = new Set<string>();
-            satisfyBlockRanges = new Map();
-            for (const text of workspaceTexts) {
-                const stripped = stripComments(text);
-                this.extractSatisfyReferences(stripped, satisfiedNames);
-                satisfyBlockRanges.set('__static__', this.extractSatisfyBlockRanges(stripped));
-            }
-        } else if (this.documentManager) {
-            // A fingerprint of every cached document's text revision.
-            const uris = this.documentManager.getUris();
-            const revisionKey = uris.map(u => u + ':' + this.documentManager.getRevision(u)).join('|');
-
-            if (this.satisfyCache && this.satisfyCache.revisionKey === revisionKey) {
-                satisfiedNames = this.satisfyCache.satisfiedNames;
-                satisfyBlockRanges = this.satisfyCache.satisfyBlockRanges;
-            } else {
-                const relNames = this.collectWorkspaceRequirementRelationshipNames();
-                satisfiedNames = relNames.satisfiedNames;
-                satisfyBlockRanges = new Map();
-                for (const uri of uris) {
-                    const ranges = this.satisfyBlockRangesOf(uri);
-                    if (ranges) satisfyBlockRanges.set(uri, ranges);
-                }
-                this.satisfyCache = { revisionKey, satisfiedNames, satisfyBlockRanges };
-                // Pre-populate verify cache from the same scan.
-                if (!this.verifyCache || this.verifyCache.revisionKey !== revisionKey) {
-                    this.verifyCache = { revisionKey, verifiedNames: relNames.verifiedNames };
-                }
-            }
-        } else {
-            satisfiedNames = new Set<string>();
-            satisfyBlockRanges = new Map();
-        }
-
-        // Find all top-level requirement usages (not defs, not nested inside satisfy blocks).
+        // Find all requirement usages, nested ones and those inside satisfy blocks included (not defs; SysML 7.21.1).
+        // With `reportUri`, only those of that document are reported; the satisfied IDs above come from all of them.
         const requirementUsages = allSymbols.filter(s =>
             // An anonymous one can't be named in a `satisfy` or `verify`, so it isn't reported.
-            s.kind === SysMLElementKind.RequirementUsage && !isAnonymous(s),
+            s.kind === SysMLElementKind.RequirementUsage && !isAnonymous(s) && (staticContext?.reportUri === undefined || s.uri === staticContext.reportUri),
         );
 
         for (const req of requirementUsages) {
-            // Skip requirements whose parent is also a requirement usage —
-            // they are nested sub-requirements, not independently satisfiable.
-            if (ownerOf(req, indexes)?.kind === SysMLElementKind.RequirementUsage) continue;
-
-            // Skip requirements that appear inside a satisfy block — they are
-            // redefinitions of sub-requirements, not independent requirements.
-            const uriRanges = satisfyBlockRanges.get(req.uri) ?? satisfyBlockRanges.get('__static__') ?? [];
-            const reqLine = req.selectionRange.start.line;
-            if (uriRanges.some(r => reqLine >= r.startLine && reqLine <= r.endLine)) continue;
-
-            // Check if this requirement is satisfied by name (simple or qualified).
-            const isSatisfied =
-                memberNamesOf(req).some(name => satisfiedNames.has(name)) ||
-                (req.qualifiedName !== undefined && satisfiedNames.has(req.qualifiedName));
+            // A requirement is satisfied when a satisfy requirement usage resolves to it (SysML 7.21.4), by element ID.
+            const isSatisfied = satisfiedIds.has(req.symbolId);
 
             if (!isSatisfied) {
                 diagnostics.push({
@@ -671,84 +677,20 @@ export class SemanticValidator {
     }
 
     /**
-     * Extract requirement references from `satisfy` statements in a text, its comments stripped.
-     * Adds both the full qualified name and the simple (last segment) name.
-     *
-     * Patterns matched:
-     *   satisfy QualifiedName by ...
-     *   satisfy QualifiedName;
+     * A satisfy requirement usage written without `assert` (SysML 8.2.2.21.2 declares `assert` before
+     * `satisfy`; 7.21.4 also shows the bare form, which parses). It is reported as a warning.
      */
-    private extractSatisfyReferences(stripped: string, out: Set<string>): void {
-        // Match: satisfy QualifiedName by ...
-        //        satisfy QualifiedName;
-        //        satisfy requirement X : Y;
-        const re = /\bsatisfy\s+(?:requirement\s+)?([\w]+(?:::[\w]+)*)\s+(?:by\b|;|:)/g;
-        let m: RegExpExecArray | null;
-        while ((m = re.exec(stripped)) !== null) {
-            const ref = m[1];
-            out.add(ref);
-            // Also add the simple (last-segment) name for matching
-            const lastSeg = ref.includes('::') ? ref.split('::').pop()! : ref;
-            out.add(lastSeg);
-        }
-    }
-
-    /**
-     * The satisfy block ranges of document `uri`, taken from its text once per
-     * revision of that text (`DocumentManager.getRevision`), so a document
-     * opened again isn't given the ranges of its earlier text; undefined for a
-     * document without text.
-     */
-    private satisfyBlockRangesOf(uri: string): Array<{ startLine: number; endLine: number }> | undefined {
-        const revision = this.documentManager.getRevision(uri);
-        const cached = this.satisfyBlockRangesByUri.get(uri);
-        if (cached && cached.revision === revision) return cached.ranges;
-        const stripped = this.documentManager.getStrippedText(uri);
-        if (!stripped) return undefined;
-        const ranges = this.extractSatisfyBlockRanges(stripped);
-        this.satisfyBlockRangesByUri.set(uri, { revision, ranges });
-        return ranges;
-    }
-
-    /**
-     * Extract the line ranges of satisfy block bodies from text, its comments stripped.
-     * Returns an array of { startLine, endLine } for each satisfy { ... } block.
-     */
-    private extractSatisfyBlockRanges(stripped: string): Array<{ startLine: number; endLine: number }> {
-        const ranges: Array<{ startLine: number; endLine: number }> = [];
-        const re = /\bsatisfy\b[^;{]*\{/g;
-        let m: RegExpExecArray | null;
-
-        // Pre-build a line-offset table so offset→line lookups are O(log n)
-        // instead of the previous O(n) slice+split per match.
-        let lineOffsets: number[] | undefined;
-
-        while ((m = re.exec(stripped)) !== null) {
-            const open = m.index + m[0].length - 1;
-            let depth = 1;
-            let i = open + 1;
-            while (i < stripped.length && depth > 0) {
-                if (stripped[i] === '{') depth++;
-                if (stripped[i] === '}') depth--;
-                i++;
-            }
-            if (depth !== 0) continue;
-
-            // Lazily build the line-offset table on the first real match; stripping comments
-            // keeps every newline and offset, so the stripped text's are the text's.
-            if (!lineOffsets) {
-                lineOffsets = [0];
-                for (let j = 0; j < stripped.length; j++) {
-                    if (stripped[j] === '\n') lineOffsets.push(j + 1);
-                }
-            }
-
-            ranges.push({
-                startLine: this.offsetToLine(lineOffsets, open),
-                endLine: this.offsetToLine(lineOffsets, i - 1),
-            });
-        }
-        return ranges;
+    private checkSatisfyWithoutAssert(symbolsInUri: SysMLSymbol[]): Diagnostic[] {
+        return symbolsInUri
+            .filter(s => s.kind === SysMLElementKind.SatisfyRequirementUsage && s.satisfaction?.asserted === false)
+            .map(s => ({
+                severity: DiagnosticSeverity.Warning,
+                range: s.selectionRange,
+                message: "A satisfy requirement usage should be declared with 'assert' before 'satisfy' (SysML 8.2.2.21.2)",
+                source: 'sysml',
+                code: 'satisfy-without-assert',
+                data: { uri: s.uri },
+            }));
     }
 
     /**
@@ -769,77 +711,33 @@ export class SemanticValidator {
     private checkUnverifiedRequirements(
         allSymbols: SysMLSymbol[],
         indexes: SymbolIndexes,
-        workspaceTexts?: string[],
+        staticContext?: StaticRequirementContext,
     ): Diagnostic[] {
         const diagnostics: Diagnostic[] = [];
+        const satisfiedIds = this.satisfiedIds(allSymbols, staticContext);
 
-        // Collect all satisfied and verified requirement names across workspace.
-        let satisfiedNames: Set<string>;
+        // The verified names: from the verify references of the static texts, or from the workspace's verify relationships.
         let verifiedNames: Set<string>;
-        let satisfyBlockRanges: Map<string, Array<{ startLine: number; endLine: number }>>;
-
-        if (workspaceTexts) {
-            // Static/MCP path — no caching.
-            satisfiedNames = new Set<string>();
+        if (staticContext) {
             verifiedNames = new Set<string>();
-            satisfyBlockRanges = new Map();
-            for (const text of workspaceTexts) {
-                const stripped = stripComments(text);
-                this.extractSatisfyReferences(stripped, satisfiedNames);
-                this.extractVerifyReferences(stripped, verifiedNames);
-                satisfyBlockRanges.set('__static__', this.extractSatisfyBlockRanges(stripped));
+            for (const text of staticContext.texts) {
+                this.extractVerifyReferences(stripComments(text), verifiedNames);
             }
         } else if (this.documentManager) {
-            const uris = this.documentManager.getUris();
-            const revisionKey = uris.map(u => u + ':' + this.documentManager.getRevision(u)).join('|');
-
-            const satisfyCacheValid = this.satisfyCache && this.satisfyCache.revisionKey === revisionKey;
-            const verifyCacheValid = this.verifyCache && this.verifyCache.revisionKey === revisionKey;
-
-            // Collect from model once if either cache is stale.
-            if (!satisfyCacheValid || !verifyCacheValid) {
-                const relNames = this.collectWorkspaceRequirementRelationshipNames();
-
-                if (!satisfyCacheValid) {
-                    satisfyBlockRanges = new Map();
-                    for (const uri of uris) {
-                        const ranges = this.satisfyBlockRangesOf(uri);
-                        if (ranges) satisfyBlockRanges.set(uri, ranges);
-                    }
-                    this.satisfyCache = { revisionKey, satisfiedNames: relNames.satisfiedNames, satisfyBlockRanges };
-                }
-                if (!verifyCacheValid) {
-                    this.verifyCache = { revisionKey, verifiedNames: relNames.verifiedNames };
-                }
-            }
-
-            satisfiedNames = this.satisfyCache!.satisfiedNames;
-            satisfyBlockRanges = this.satisfyCache!.satisfyBlockRanges;
-            verifiedNames = this.verifyCache!.verifiedNames;
+            verifiedNames = this.workspaceRelationshipNames(this.documentManager).verifiedNames;
         } else {
-            satisfiedNames = new Set<string>();
             verifiedNames = new Set<string>();
-            satisfyBlockRanges = new Map();
         }
 
-        // Check top-level requirement usages that ARE satisfied but NOT verified.
+        // Check requirement usages, nested ones and those inside satisfy blocks included, that are not verified (SysML 7.21.1, 7.24.2).
+        // With `reportUri`, only those of that document are reported; the verified names above come from all of them.
         const requirementUsages = allSymbols.filter(s =>
             // An anonymous one can't be named in a `satisfy` or `verify`, so it isn't reported.
-            s.kind === SysMLElementKind.RequirementUsage && !isAnonymous(s),
+            s.kind === SysMLElementKind.RequirementUsage && !isAnonymous(s) && (staticContext?.reportUri === undefined || s.uri === staticContext.reportUri),
         );
 
         for (const req of requirementUsages) {
-            // Skip nested sub-requirements.
-            if (ownerOf(req, indexes)?.kind === SysMLElementKind.RequirementUsage) continue;
-
-            // Skip requirements inside satisfy blocks.
-            const uriRanges = satisfyBlockRanges.get(req.uri) ?? satisfyBlockRanges.get('__static__') ?? [];
-            const reqLine = req.selectionRange.start.line;
-            if (uriRanges.some(r => reqLine >= r.startLine && reqLine <= r.endLine)) continue;
-
-            const isSatisfied =
-                memberNamesOf(req).some(name => satisfiedNames.has(name)) ||
-                (req.qualifiedName !== undefined && satisfiedNames.has(req.qualifiedName));
+            const isSatisfied = satisfiedIds.has(req.symbolId);
 
             const isVerified =
                 memberNamesOf(req).some(name => verifiedNames.has(name)) ||
@@ -885,17 +783,6 @@ export class SemanticValidator {
         }
     }
 
-    /** Binary-search a sorted line-offset table to find the 0-based line for a character offset. */
-    private offsetToLine(lineOffsets: number[], offset: number): number {
-        let lo = 0;
-        let hi = lineOffsets.length - 1;
-        while (lo < hi) {
-            const mid = (lo + hi + 1) >>> 1;
-            if (lineOffsets[mid] <= offset) lo = mid;
-            else hi = mid - 1;
-        }
-        return lo;
-    }
 
     /**
      * Rule: viewpoint satisfaction checking.

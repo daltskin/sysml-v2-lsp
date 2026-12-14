@@ -206,6 +206,9 @@ const SYSML_RULE_KINDS: RuleKinds = {
         [SysMLv2Parser.RULE_stateUsage, SysMLElementKind.StateUsage],               // 348
         [SysMLv2Parser.RULE_requirementUsage, SysMLElementKind.RequirementUsage],   // 389
         [SysMLv2Parser.RULE_constraintUsage, SysMLElementKind.ConstraintUsage],     // 372
+        [SysMLv2Parser.RULE_assertConstraintUsage, SysMLElementKind.AssertConstraintUsage], // 373
+        [SysMLv2Parser.RULE_requirementConstraintUsage, SysMLElementKind.RequirementConstraintUsage], // 382
+        [SysMLv2Parser.RULE_satisfyRequirementUsage, SysMLElementKind.SatisfyRequirementUsage], // 390
         [SysMLv2Parser.RULE_itemUsage, SysMLElementKind.ItemUsage],                 // 236
         [SysMLv2Parser.RULE_allocationUsage, SysMLElementKind.AllocationUsage],     // 267
         [SysMLv2Parser.RULE_useCaseUsage, SysMLElementKind.UseCaseUsage],           // 410
@@ -234,6 +237,9 @@ const SYSML_RULE_KINDS: RuleKinds = {
         // `isIndividual` (8.2.2.9.1 IndividualDefinition, 8.2.2.9.2 IndividualUsage).
         [SysMLv2Parser.RULE_individualDefinition, SysMLElementKind.OccurrenceDef],  // 223
         [SysMLv2Parser.RULE_individualUsage, SysMLElementKind.OccurrenceUsage],     // 227
+        // `timeslice` or `snapshot` in place of the kind keyword is `timeslice occurrence` or
+        // `snapshot occurrence` (7.9.3): a PortionUsage (8.2.2.9), an OccurrenceUsage with `isPortion`.
+        [SysMLv2Parser.RULE_portionUsage, SysMLElementKind.OccurrenceUsage],        // 228
         // `event occurrence e;`, `event a.b;` (7.9.5, 8.2.2.9.2 EventOccurrenceUsage). The
         // short form is not named after the event it references: unlike a perform action
         // usage (8.3.17.14), an EventOccurrenceUsage keeps the default naming feature (8.3.9.2).
