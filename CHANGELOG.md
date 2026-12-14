@@ -4,7 +4,11 @@
 
 ### Fixed
 
+- A succession shorthand in an action body (`then b;`, `if g then c;`, `else a;`, SysML 7.17.4, 7.17.5) has a symbol of element kind `succession`, named by its ends, and a `succession` relationship with language `sysml` from the action before it (or, for a conditional or default one, the source of its group) to the action it names.
 - A succession usage (`succession s first a then b;`, or anonymous `first a then b;`, SysML 8.2.2.13.3) has a symbol, in the outline and `sysml/model`, of element kind `succession` (metaclass `SuccessionAsUsage`), named by its declaration or, when anonymous, by its ends (`a→b`). Its two ends are a `succession` relationship with language `sysml` (SysML 8.3.13.6), in `sysml/model`'s relationships and its element's. Before, it had no symbol and no relationship; `activityDiagrams` is unchanged. KerML's succession (KerML 8.2.5.5.3) is unchanged: it keeps its own kind and relationship. Both are reported with type `succession`, told apart by `language` (`sysml` or `kerml`).
+- An action's `activityDiagrams` flows come from the parse tree, not the source text: successions and shorthands (`first a; then b;`, `if g then c;`, `else a;`, SysML 7.17.4, 7.17.5), explicit `succession` usages and `succession flow from a to b;` (SysML 8.2.2.13.3, 8.3.13.6), decisions (`decide;`, `decide d;`) with their branches, and merges (`merge m;`). A chain written on one line, as shorthands or as explicit successions (`succession first a then b;`), gives the same flows as the same chain over several lines, with `start` and `done` (SysML 7.17.4); each action with no successor ends in `done`. A word in a comment no longer creates a flow.
+- A `then` with no source before a decision, merge or action in an action body (`then decide d;`, `then decide;`, `then merge m;`, SysML 7.17.3, 7.17.4) is a succession from the action before it to that node. The parser accepts it as the reference implementation does; this needs the grammar with this change.
+- Names of succession ends, shorthand targets and first actions are read without their quotes: `first 'a b' then c;` gives `a b` (KerML 8.2.2.3), in `activityDiagrams` and in the succession relationship.
 
 ## [0.50.0]
 

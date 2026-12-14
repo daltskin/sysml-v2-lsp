@@ -270,6 +270,8 @@ export interface SysMLSymbol {
     transitionTrigger?: string;
     /** Explicit succession edges owned by an action definition or usage. */
     controlFlows?: { source: string; target: string; guard?: string }[];
+    /** The shorthand successions among an action's own body items, as source and target, for its start and done flows (SysML 7.17.4). */
+    chainedFlows?: { source: string; target: string }[];
     /** Owner's `symbolId`; unset for an element owned by no other (a root package). */
     parentId?: string;
     /** Child symbol qualified names */

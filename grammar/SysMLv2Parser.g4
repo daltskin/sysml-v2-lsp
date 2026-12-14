@@ -1428,7 +1428,7 @@ actionBody
 actionBodyItem
     : nonBehaviorBodyItem
     | initialNodeMember ( actionTargetSuccessionMember )*
-    | ( sourceSuccessionMember )? actionBehaviorMember ( actionTargetSuccessionMember )*
+    | ( sourceSuccessionMember | THEN )? actionBehaviorMember ( actionTargetSuccessionMember )*
     | guardedSuccessionMember
     ;
 

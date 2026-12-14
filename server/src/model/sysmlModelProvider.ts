@@ -43,6 +43,13 @@ import { escapedQualifiedName, isIdentPart as isWordChar, stripComments } from '
  * These kinds are emitted authoritatively by the symbol extractor, so the
  * activity builder no longer needs to guess control-node types from text.
  */
+/** A flow end's element name: without a qualifier (`Pkg::a`) or a port (`a.x`). The end is already unquoted. */
+function flowEndName(end: string): string {
+    const qualifier = end.lastIndexOf('::');
+    const unqualified = qualifier >= 0 ? end.substring(qualifier + 2) : end;
+    return unqualified.includes('.') ? unqualified.substring(0, unqualified.indexOf('.')) : unqualified;
+}
+
 const CONTROL_NODE_TYPE: ReadonlyMap<SysMLElementKind | KerMLElementKind, string> = new Map<SysMLElementKind | KerMLElementKind, string>([
     [SysMLElementKind.ForkNode, 'fork'],
     [SysMLElementKind.JoinNode, 'join'],
@@ -472,7 +479,9 @@ export class SysMLModelProvider {
             return {
                 type: kind,
                 language: specializationLanguage(specialization),
-                source: specific ? specific.target : nameText(symbol),
+                // An anonymous succession is named by its ends, as it is shown (`a1→a2`).
+                source: specific ? specific.target
+                    : nameText(symbol) || (symbol.kind === SysMLElementKind.SuccessionAsUsage ? displayName(symbol) : ''),
                 ...(sourceId !== undefined ? { sourceId } : {}),
                 target,
                 ...(targetId !== undefined ? { targetId } : {}),
@@ -525,6 +534,61 @@ export class SysMLModelProvider {
             ...(type === 'connection' ? { name: symbol.name } : {}),
             symbolId: symbol.symbolId,
         };
+    }
+
+    /**
+     * The flows of the explicit successions among an action's children: `succession first a then b;`
+     * (SysML 8.2.2.13.3) and `succession flow from a to b;` (SysML 8.3.13.6). An end is the element's
+     * name, without a qualifier or a port.
+     */
+    private explicitSuccessionFlows(children: SysMLSymbol[]): { from: string; to: string }[] {
+        const flows: { from: string; to: string }[] = [];
+        for (const child of children) {
+            if (child.kind === SysMLElementKind.SuccessionAsUsage && child.ends?.length === 2) {
+                flows.push({ from: flowEndName(child.ends[0]), to: flowEndName(child.ends[1]) });
+            } else if (child.kind === SysMLElementKind.SuccessionFlowUsage && child.flowDetails?.source && child.flowDetails.target) {
+                flows.push({ from: flowEndName(child.flowDetails.source), to: flowEndName(child.flowDetails.target) });
+            }
+        }
+        return flows;
+    }
+
+    /**
+     * The flows of the named merge nodes (`merge m;`) among an action's children, in a decision
+     * (SysML 7.17.3): each branch of a decision flows to the merge node, and the merge node flows to
+     * the next shorthand target (SysML 7.17.4), or to `done` when none follows.
+     */
+    private mergeFlows(children: SysMLSymbol[], owner: SysMLSymbol): { from: string; to: string }[] {
+        const decisionNames = children
+            .filter(c => CONTROL_NODE_TYPE.get(c.kind) === 'decision')
+            .map(c => (isAnonymous(c) ? 'decide' : nameText(c)));
+        const branchTargets = decisionNames.flatMap(name => this.decisionBranches(name, owner).map(b => b.target));
+        if (branchTargets.length === 0) return [];
+        const flows: { from: string; to: string }[] = [];
+        for (const child of children) {
+            if (child.kind !== SysMLElementKind.MergeNode || isAnonymous(child)) continue;
+            const name = nameText(child);
+            for (const target of branchTargets) flows.push({ from: target, to: name });
+            if (!(owner.controlFlows ?? []).some(flow => flow.source === name)) flows.push({ from: name, to: 'done' });
+        }
+        return flows;
+    }
+
+    /**
+     * The `start` flow to a chain's first action and the flow from its last action to `done`
+     * (SysML 7.17.4: every action inherits `start` and `done`): the first source no shorthand
+     * targets, and each target no shorthand leaves.
+     */
+    private startAndDoneFlows(chain: { source: string; target: string }[]): { from: string; to: string }[] {
+        if (chain.length === 0) return [];
+        const targeted = new Set(chain.map(flow => flow.target));
+        const sourced = new Set(chain.map(flow => flow.source));
+        const entry = chain.map(flow => flow.source).find(name => !targeted.has(name));
+        const exits = [...new Set(chain.map(flow => flow.target).filter(name => !sourced.has(name)))];
+        const flows: { from: string; to: string }[] = [];
+        if (entry !== undefined) flows.push({ from: 'start', to: entry });
+        for (const exit of exits) flows.push({ from: exit, to: 'done' });
+        return flows;
     }
 
     private flowRelationship(symbol: SysMLSymbol): RelationshipDTO | undefined {
@@ -1049,9 +1113,10 @@ export class SysMLModelProvider {
                         subActions: subActions.length > 0 ? subActions : undefined,
                     });
 
-                    // Decision nodes
-                    if (actionType === 'decision') {
-                        const branches = this.extractDecisionBranches(child, lines);
+                    // Decision nodes: only a parsed decision node has branches (a plain action is
+                    // not a decision, whatever words its text holds).
+                    if (controlType === 'decision') {
+                        const branches = this.decisionBranches(nameText(child), symbol);
                         decisions.push({
                             ...nameFields(child),
                             condition: '',
@@ -1085,49 +1150,40 @@ export class SysMLModelProvider {
                 range: this.rangeToDTO(symbol.range),
                 ...(flow.guard ? { guard: flow.guard } : {}),
             })) ?? [];
-            const shorthandFlows = this.extractSuccessions(symbol, lines);
-            const parsedKeys = new Set(parsedFlows.map(flow => `${flow.from}->${flow.to}`));
+            const addParsedFlow = (from: string, to: string, guard?: string): void => {
+                if (from === to || flows.some(f => f.from === from && f.to === to)) return;
+                flows.push({ from, to, range: this.rangeToDTO(symbol.range), ...(guard ? { guard } : {}) });
+            };
             flows.push(...parsedFlows);
-            flows.push(...shorthandFlows.filter(
-                flow => !parsedKeys.has(`${flow.from}->${flow.to}`),
-            ));
-
-            // D1: Extract decide/if/merge patterns for decisions
-            const fullText = this.getFullElementText(symbol, lines);
-            // Check for `decide;` using word-boundary search
-            const decideHits = findWordPositions(fullText, 'decide');
-            const hasDecideStmt = decideHits.some(({ afterPos }) => {
-                const p = skipWS(fullText, afterPos);
-                return p < fullText.length && fullText[p] === ';';
+            // Explicit successions and succession flows among the action's children (SysML 8.2.2.13.3, 8.3.13.6).
+            for (const { from, to } of this.explicitSuccessionFlows(children)) addParsedFlow(from, to);
+            // Named merge nodes: the decision branches flow to them, and they flow on (SysML 7.17.3, 7.17.4).
+            const mergeFlows = this.mergeFlows(children, symbol);
+            for (const { from, to } of mergeFlows) addParsedFlow(from, to);
+            // A chain of shorthands gets the start and done flows its text gets over several lines (SysML 7.17.4).
+            // A merge's incoming branches are part of the chain, so they do not end it.
+            // A succession usage `first a then b;` is the same chain as its shorthand (SysML 7.17.4), so it gets
+            // the start and done flows too. A succession flow (`succession flow from a to b;`) is an item flow, not one.
+            const successionUsageChain = children.flatMap(c => {
+                const ends = c.kind === SysMLElementKind.SuccessionAsUsage ? c.ends : undefined;
+                return ends?.length === 2 ? [{ source: flowEndName(ends[0]), target: flowEndName(ends[1]) }] : [];
             });
-            if (hasDecideStmt) {
-                const branches: { condition: string; target: string }[] = [];
-                for (const { afterPos: ifAfter } of findWordPositions(fullText, 'if')) {
-                    const thenIdx = fullText.indexOf('then', ifAfter);
-                    if (thenIdx < 0) continue;
-                    const bBefore = thenIdx > 0 ? fullText.charCodeAt(thenIdx - 1) : 32;
-                    const bAfter = thenIdx + 4 < fullText.length ? fullText.charCodeAt(thenIdx + 4) : 32;
-                    if (isWordChar(bBefore) || isWordChar(bAfter)) continue;
-                    const condition = fullText.substring(ifAfter, thenIdx).trim();
-                    const [target] = readWordAfterKeyword(fullText, thenIdx + 4);
-                    if (target) {
-                        branches.push({ condition, target });
-                    }
-                }
-                // Pattern: else <target>, as for a named decision (`extractDecisionBranches`)
-                const [elseHit] = findWordPositions(fullText, 'else');
-                if (elseHit) {
-                    const [target] = readWordAfterKeyword(fullText, elseHit.afterPos);
-                    if (target) branches.push({ condition: 'else', target });
-                }
-                if (branches.length > 0) {
-                    decisions.push({
-                        name: 'decide',
-                        condition: '',
-                        branches,
-                        range: this.rangeToDTO(symbol.range),
-                    });
-                }
+            const chain = [
+                ...(symbol.chainedFlows ?? []),
+                ...successionUsageChain,
+                ...mergeFlows.filter(flow => flow.to !== 'done').map(flow => ({ source: flow.from, target: flow.to })),
+            ];
+            for (const { from, to } of this.startAndDoneFlows(chain)) addParsedFlow(from, to);
+
+            // The branches of an anonymous `decide;`, from the parse tree (SysML 7.17.3, 7.17.5).
+            const decideBranches = this.decisionBranches('decide', symbol);
+            if (decideBranches.length > 0) {
+                decisions.push({
+                    name: 'decide',
+                    condition: '',
+                    branches: decideBranches,
+                    range: this.rangeToDTO(symbol.range),
+                });
             }
 
             // D1: Add synthetic start/done control nodes when flows exist
@@ -1521,60 +1577,14 @@ export class SysMLModelProvider {
         return rels;
     }
 
-    /** Extract decision branches from decision node text. */
-    private extractDecisionBranches(
-        symbol: SysMLSymbol,
-        lines: string[],
-    ): { condition: string; target: string }[] {
-        // A decision's branches are the `if ... then ...;` / `else ...;` statements following it.
-        const elementText = `${this.getElementText(symbol, lines)}\n${this.followingBranchStatements(symbol, lines)}`;
-        const branches: { condition: string; target: string }[] = [];
-
-        // Find all 'if' keywords and extract condition + target
-        const ifPositions = findWordPositions(elementText, 'if');
-        for (const { afterPos } of ifPositions) {
-            // Read condition: everything from after 'if' until 'then'
-            const thenIdx = elementText.indexOf('then', afterPos);
-            if (thenIdx < 0) continue;
-            // Ensure 'then' is a word boundary
-            const beforeThen = thenIdx > 0 ? elementText.charCodeAt(thenIdx - 1) : 32;
-            const afterThen = thenIdx + 4 < elementText.length ? elementText.charCodeAt(thenIdx + 4) : 32;
-            if (isWordChar(beforeThen) || isWordChar(afterThen)) continue;
-
-            const condition = elementText.substring(afterPos, thenIdx).trim();
-            const [target] = readWordAfterKeyword(elementText, thenIdx + 4);
-            if (target) {
-                branches.push({ condition, target });
-            }
-        }
-
-        // Pattern: else <target>
-        const elsePositions = findWordPositions(elementText, 'else');
-        if (elsePositions.length > 0) {
-            const [target] = readWordAfterKeyword(elementText, elsePositions[0].afterPos);
-            if (target) {
-                branches.push({ condition: 'else', target });
-            }
-        }
-
-        return branches;
-    }
-
     /**
-     * The `if ...;` and `else ...;` statements directly following `symbol` in
-     * the source, up to the first statement that is neither.
+     * The branches of the decision `name` (SysML 7.17.3, 7.17.5): its conditional and default
+     * successions, read from the parse tree (the control flows of the owning action).
      */
-    private followingBranchStatements(symbol: SysMLSymbol, lines: string[]): string {
-        const { line, character } = symbol.range.end;
-        const after = [lines[line]?.slice(character) ?? '', ...lines.slice(line + 1)].join('\n');
-        const statements: string[] = [];
-        for (const [i, statement] of after.split(';').entries()) {
-            const text = statement.trim();
-            if (i === 0 && text === '') continue; // the rest of the decision's own statement
-            if (!/^(if|else)\b/.test(text)) break;
-            statements.push(`${text};`);
-        }
-        return statements.join('\n');
+    private decisionBranches(name: string, owner: SysMLSymbol): { condition: string; target: string }[] {
+        return (owner.controlFlows ?? [])
+            .filter(flow => flow.source === name)
+            .map(flow => ({ condition: flow.guard?.trim() || 'else', target: flow.target }));
     }
 
     /**
@@ -1769,48 +1779,13 @@ export class SysMLModelProvider {
             }
         }
 
-        // ── Step 4: Decision / merge patterns ──
-        // Check for `decide;` as a whole word followed by `;`
-        const decidePositions = findWordPositions(elementText, 'decide');
-        const hasDecide = decidePositions.some(({ afterPos }) => {
-            const p = skipWS(elementText, afterPos);
-            return p < elementText.length && elementText[p] === ';';
-        });
-
-        if (hasDecide) {
-            // Remove all auto-generated flows FROM 'decide'
-            for (let fi = flows.length - 1; fi >= 0; fi--) {
-                if (flows[fi].from === 'decide') {
-                    seen.delete(`decide->${flows[fi].to}`);
-                    flows.splice(fi, 1);
-                }
-            }
-
-            // Extract decision branches: `if <cond> then <target>;`
-            const branchTargets: string[] = [];
-            for (const { afterPos: ifAfter } of findWordPositions(elementText, 'if')) {
-                // Read condition: everything until 'then'
-                const thenIdx = elementText.indexOf('then', ifAfter);
-                if (thenIdx < 0) continue;
-                // Ensure 'then' is a word boundary
-                const bBefore = thenIdx > 0 ? elementText.charCodeAt(thenIdx - 1) : 32;
-                const bAfter = thenIdx + 4 < elementText.length ? elementText.charCodeAt(thenIdx + 4) : 32;
-                if (isWordChar(bBefore) || isWordChar(bAfter)) continue;
-
-                const condition = elementText.substring(ifAfter, thenIdx).trim();
-                const targetStart = skipWS(elementText, thenIdx + 4);
-                const [target] = readNameOrQuoted(elementText, targetStart);
-                if (target) {
-                    // Check that a `;` follows the target
-                    const afterTarget = targetStart + target.length + (elementText[targetStart] === "'" ? 2 : 0);
-                    const semi = skipWS(elementText, afterTarget);
-                    if (semi < elementText.length && elementText[semi] === ';') {
-                        addFlow('decide', target, condition);
-                        branchTargets.push(target);
-                    }
-                }
-            }
-
+        // ── Step 4: Merge patterns ──
+        // The decision branches (`decide`) come from the parse tree (the action's control flows);
+        // `merge <target>;` is still read from the text.
+        const branchTargets = (parent.controlFlows ?? [])
+            .filter(flow => flow.source === 'decide')
+            .map(flow => flow.target);
+        if (branchTargets.length > 0) {
             // Extract merge target: `merge <target>;`
             for (const { pos: mergePos, afterPos: mergeAfter } of findWordPositions(elementText, 'merge')) {
                 const mStart = skipWS(elementText, mergeAfter);

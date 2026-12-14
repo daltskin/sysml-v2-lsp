@@ -194,6 +194,10 @@ const SYSML_RULE_KINDS: RuleKinds = {
         [SysMLv2Parser.RULE_successionFlowUsage, SysMLElementKind.SuccessionFlowUsage], // 275
         // A succession usage (SysML 8.2.2.13.3 SuccessionAsUsage), whose two ends are its `first` and `then` members.
         [SysMLv2Parser.RULE_successionAsUsage, SysMLElementKind.SuccessionAsUsage],  // 250
+        // A succession shorthand in an action body (`then a2;`, `if g then a2;`, `else a2;`, SysML 7.17.4, 7.17.5).
+        [SysMLv2Parser.RULE_actionTargetSuccession, SysMLElementKind.SuccessionAsUsage], // 329
+        // A long conditional succession in an action body (`first a if g then b;`, SysML 7.17.5).
+        [SysMLv2Parser.RULE_guardedSuccession, SysMLElementKind.SuccessionAsUsage],  // 333
         [SysMLv2Parser.RULE_actionUsage, SysMLElementKind.ActionUsage],             // 287
         [SysMLv2Parser.RULE_mergeNode, SysMLElementKind.MergeNode],                 // 296
         [SysMLv2Parser.RULE_decisionNode, SysMLElementKind.DecisionNode],           // 297
