@@ -599,13 +599,15 @@ package Demo {
 `);
 
         expect(result.errors).toHaveLength(0);
+        // Each flow also gives its ends as feature chains (SysML 7.6.1): a single unqualified name each.
+        const chain = (name: string) => [{ global: false, names: [name] }];
         expect(st.findByName('RoutePower')[0].controlFlows).toEqual([
-            { source: 'start', target: 'senseFlows' },
-            { source: 'senseFlows', target: 'serveLoadDirect' },
-            { source: 'serveLoadDirect', target: 'routeSurplus' },
-            { source: 'serveLoadDirect', target: 'coverDeficit' },
-            { source: 'routeSurplus', target: 'done' },
-            { source: 'coverDeficit', target: 'done' },
+            { source: 'start', target: 'senseFlows', sourceChain: chain('start'), targetChain: chain('senseFlows') },
+            { source: 'senseFlows', target: 'serveLoadDirect', sourceChain: chain('senseFlows'), targetChain: chain('serveLoadDirect') },
+            { source: 'serveLoadDirect', target: 'routeSurplus', sourceChain: chain('serveLoadDirect'), targetChain: chain('routeSurplus') },
+            { source: 'serveLoadDirect', target: 'coverDeficit', sourceChain: chain('serveLoadDirect'), targetChain: chain('coverDeficit') },
+            { source: 'routeSurplus', target: 'done', sourceChain: chain('routeSurplus'), targetChain: chain('done') },
+            { source: 'coverDeficit', target: 'done', sourceChain: chain('coverDeficit'), targetChain: chain('done') },
         ]);
     });
 

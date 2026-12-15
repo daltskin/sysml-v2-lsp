@@ -178,6 +178,13 @@ export interface SysMLSymbol {
      */
     ends?: string[];
     /**
+     * The element each end names, as its head name: a feature chain's first segment without its port
+     * (`a` for `a.out`), and a quoted name with a dot kept whole (`a.b` for `'a.b'`). Aligned with `ends`.
+     */
+    endHeads?: string[];
+    /** A succession usage's two ends as feature chains, resolved by ID where they are used (SysML 7.6.1). */
+    endChains?: (ReferenceChain | undefined)[];
+    /**
      * The symbol's ID: a version 5 UUID derived from the project ID and the
      * element's name, or, without one, its declaration (see `RegistryIds`). The
      * same after a reload, but not the KerML `elementId`: a rename gives a new
@@ -269,6 +276,8 @@ export interface SysMLSymbol {
      * message (SysML 8.2.2.16 `Message`), not as a flow.
      */
     flowDetails?: { itemType?: string; payloadDeclared?: boolean; source?: string; target?: string; isMessage?: boolean };
+    /** The head names of a flow's ends, as `endHeads` (a port gives its part, a quoted name with a dot stays whole). */
+    flowEndHeads?: { source?: string; target?: string };
     /**
      * The requirement a satisfy requirement usage satisfies, and its `by` subject, as written
      * (SysML 8.2.2.20, 7.21.4): the typing of its declaration, or its shorthand reference.
@@ -281,10 +290,10 @@ export interface SysMLSymbol {
     requirementKind?: 'assumption' | 'requirement';
     /** Accepter text used to trigger a transition usage. */
     transitionTrigger?: string;
-    /** Explicit succession edges owned by an action definition or usage. */
-    controlFlows?: { source: string; target: string; guard?: string }[];
+    /** The successions among an action's body items; `branch` is a guarded or an `else` one, a branch of a decision. */
+    controlFlows?: { source: string; target: string; guard?: string; branch?: boolean; sourceChain?: ReferenceChain; targetChain?: ReferenceChain }[];
     /** The shorthand successions among an action's own body items, as source and target, for its start and done flows (SysML 7.17.4). */
-    chainedFlows?: { source: string; target: string }[];
+    chainedFlows?: { source: string; target: string; targetChain?: ReferenceChain }[];
     /** Owner's `symbolId`; unset for an element owned by no other (a root package). */
     parentId?: string;
     /** Child symbol qualified names */
@@ -519,6 +528,15 @@ export function isType(kind: SysMLElementKind | KerMLElementKind): boolean {
 /** Whether an element is a regular or succession flow usage. */
 export function isFlowUsage(kind: SysMLElementKind | KerMLElementKind): boolean {
     return kind === SysMLElementKind.FlowUsage || kind === SysMLElementKind.SuccessionFlowUsage;
+}
+
+/**
+ * Whether an element is a succession of either language: a succession usage
+ * (SysML 8.3.13.6) or a KerML succession (KerML 8.3.4.9.6). A succession orders
+ * usages, so it is neither a caller nor a connector.
+ */
+export function isSuccession(kind: SysMLElementKind | KerMLElementKind): boolean {
+    return kind === SysMLElementKind.SuccessionAsUsage || kind === KerMLElementKind.Succession;
 }
 
 /**

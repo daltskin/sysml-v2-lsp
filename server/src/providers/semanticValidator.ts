@@ -22,7 +22,6 @@ const CONNECTOR_KINDS: ReadonlySet<SysMLElementKind | KerMLElementKind> = new Se
     SysMLElementKind.AllocationUsage,
     SysMLElementKind.FlowUsage,
     SysMLElementKind.SuccessionFlowUsage,
-    SysMLElementKind.SuccessionAsUsage,
 ]);
 
 
