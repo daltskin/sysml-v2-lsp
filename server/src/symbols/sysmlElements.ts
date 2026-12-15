@@ -112,6 +112,8 @@ export const SysMLElementKind = {
     AssertConstraintUsage: kindOf('assert constraint', 'AssertConstraintUsage', 'usage'),
     RequirementConstraintUsage: kindOf('requirement constraint', 'RequirementConstraintUsage', 'usage'),
     SatisfyRequirementUsage: kindOf('satisfy requirement', 'SatisfyRequirementUsage', 'usage'),
+    ObjectiveRequirementUsage: kindOf('objective', 'RequirementUsage', 'usage'),
+    VerifyRequirementUsage: kindOf('verify requirement', 'RequirementUsage', 'usage'),
     ItemDef: kindOf('item def', 'ItemDefinition', 'definition'),
     ItemUsage: kindOf('item', 'ItemUsage', 'usage'),
     AllocationDef: kindOf('allocation def', 'AllocationDefinition', 'definition'),
@@ -141,8 +143,8 @@ export const SysMLElementKind = {
     CaseUsage: kindOf('case', 'CaseUsage', 'usage'),
     AnalysisCaseDef: kindOf('analysis case def', 'AnalysisCaseDefinition', 'definition'),
     AnalysisCaseUsage: kindOf('analysis case', 'Element', 'usage'),
-    VerificationCaseDef: kindOf('verification case def', 'VerificationCaseDefinition', 'definition'),
-    VerificationCaseUsage: kindOf('verification case', 'Element', 'usage'),
+    VerificationCaseDef: kindOf('verification def', 'VerificationCaseDefinition', 'definition'),
+    VerificationCaseUsage: kindOf('verification', 'Element', 'usage'),
 } as const satisfies Record<string, ElementKindInfo>;
 
 /** A SysML element kind. */
@@ -272,6 +274,11 @@ export interface SysMLSymbol {
      * (SysML 8.2.2.20, 7.21.4): the typing of its declaration, or its shorthand reference.
      */
     satisfaction?: { requirement?: string; subject?: string; subjectPath?: string[]; subjectChain?: ReferenceChain; negated?: boolean; asserted?: boolean };
+    /**
+     * The requirement a verify requirement usage verifies (SysML 7.24.2, 8.2.2.21): the typing of its
+     * declaration (`verify requirement q : Q`), or its shorthand reference (`verify Q;`), as written.
+     */
+    verification?: { requirement?: string };
     /**
      * For an assumed or required constraint usage of a requirement (SysML 8.3.21.6, 8.3.21.7): whether
      * the membership is an `assumption` (`assume`) or a `requirement` (`require`).
@@ -540,4 +547,21 @@ export function getKind(kind: SysMLElementKind | KerMLElementKind): string {
 /** An element kind's metaclass name in its language's abstract syntax (KerML 8.3, SysML 8.3). */
 export function toMetaclassName(kind: SysMLElementKind | KerMLElementKind): string {
     return kind.metaclass;
+}
+
+/**
+ * The verification case a verify requirement usage verifies for (SysML 7.24.2, 8.3.24.2): the
+ * verification case definition or usage that owns the objective the usage is in. Undefined for any other owner, so a
+ * verify usage outside the objective of a verification case verifies nothing.
+ *
+ * @param lookup resolves an element ID to its symbol, in the table or the document the usage is in.
+ */
+export function verifyingCaseOf(verify: SysMLSymbol, lookup: (symbolId: string) => SysMLSymbol | undefined): SysMLSymbol | undefined {
+    if (verify.kind !== SysMLElementKind.VerifyRequirementUsage || !verify.parentId) return undefined;
+    const objective = lookup(verify.parentId);
+    if (objective?.kind !== SysMLElementKind.ObjectiveRequirementUsage || !objective.parentId) return undefined;
+    const verificationCase = lookup(objective.parentId);
+    return verificationCase?.kind === SysMLElementKind.VerificationCaseDef || verificationCase?.kind === SysMLElementKind.VerificationCaseUsage
+        ? verificationCase
+        : undefined;
 }

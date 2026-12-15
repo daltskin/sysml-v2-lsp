@@ -161,6 +161,7 @@ export interface SysMLElementDTO {
      *   'constraint', 'constraint def',
      *   'requirement constraint',
      *   'assert constraint', 'satisfy requirement',
+     *   'objective', 'verify requirement',
      *   'use case', 'use case def',
      *   'attribute', 'attribute def',
      *   'connection', 'connection def',
@@ -176,7 +177,7 @@ export interface SysMLElementDTO {
      *   'metadata def',
      *   'rendering', 'rendering def',
      *   'case', 'case def',
-     *   'analysis case def', 'verification case def',
+     *   'analysis case def', 'verification def',
      *   'unknown'
      * KerML elements have their KerML keyword ('classifier', 'feature', 'flow', …);
      * `language` tells the kinds of the two languages apart.

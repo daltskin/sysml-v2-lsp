@@ -375,8 +375,12 @@ package Design {
     part def Vehicle { }
     part car : Vehicle;
     satisfy Requirements::massReq by car;
-    verification case def MassTest { }
-    verify Requirements::massReq by MassTest;
+    verification def MassTest;
+    verification massTest : MassTest {
+        objective {
+            verify Requirements::massReq;
+        }
+    }
 }
 `, designUri);
 
@@ -391,5 +395,149 @@ package Design {
         const unverified = diags.filter(d => d.code === 'unverified-requirement');
         expect(unsatisfied.length).toBe(0);
         expect(unverified.length).toBe(0);
+
+        // The same requirement is linked to its satisfy and verify by element ID, in the other document.
+        const { SysMLModelProvider } = await import('../../server/src/model/sysmlModelProvider.js');
+        const requirement = dm.getWorkspaceSymbolTable().getAllSymbols().filter(s => s.name.endsWith('massReq'));
+        expect(requirement).toHaveLength(1);
+        const rels = new SysMLModelProvider(dm).getModel(designUri, 1, ['relationships']).relationships ?? [];
+        expect(rels.filter(r => r.type === 'satisfy')).toEqual([expect.objectContaining({ targetId: requirement[0].symbolId })]);
+        expect(rels.filter(r => r.type === 'verify')).toEqual([expect.objectContaining({ targetId: requirement[0].symbolId })]);
+    });
+});
+
+describe('a requirement that is satisfied and verified (SysML 7.21.4, 7.24.2)', () => {
+    /** A package with a requirement, a part, and a satisfy and a verify, each present or not as asked. */
+    const model = (satisfy: boolean, verify: boolean) => `package P {
+    part def Vehicle;
+    requirement massReq { subject v : Vehicle; }
+    part car : Vehicle;
+    ${satisfy ? 'assert satisfy massReq by car;' : ''}
+    verification def MassTest;
+    verification massTest : MassTest {
+        objective {
+            ${verify ? 'verify massReq;' : ''}
+        }
+    }
+}`;
+
+    /** The codes of the requirement warnings of `text`, in the document `uri`. */
+    async function requirementWarnings(text: string, uri: string): Promise<string[]> {
+        const { DocumentManager } = await import('../../server/src/documentManager.js');
+        const { SemanticValidator } = await import('../../server/src/providers/semanticValidator.js');
+        const dm = new DocumentManager();
+        dm.parse(await makeDoc(text, uri));
+        return new SemanticValidator(dm).validate(uri)
+            .map(d => String(d.code))
+            .filter(code => code === 'unsatisfied-requirement' || code === 'unverified-requirement');
+    }
+
+    it('gives no warning, and links the requirement to its satisfy and verify by element ID, in one document', async () => {
+        const uri = 'test://satisfy-and-verify.sysml';
+        const { dm } = await setup(model(true, true), uri);
+        const { SysMLModelProvider } = await import('../../server/src/model/sysmlModelProvider.js');
+
+        const symbols = dm.getWorkspaceSymbolTable().getAllSymbols();
+        const requirement = symbols.filter(s => s.name.endsWith('massReq'));
+        const car = symbols.filter(s => s.name.endsWith('car'));
+        expect(requirement).toHaveLength(1);
+        expect(car).toHaveLength(1);
+
+        const rels = new SysMLModelProvider(dm).getModel(uri, 1, ['relationships']).relationships ?? [];
+        expect(rels.filter(r => r.type === 'satisfy')).toEqual([
+            expect.objectContaining({ targetId: requirement[0].symbolId, sourceId: car[0].symbolId }),
+        ]);
+        expect(rels.filter(r => r.type === 'verify')).toEqual([
+            expect.objectContaining({ source: 'massTest', targetId: requirement[0].symbolId }),
+        ]);
+        expect(await requirementWarnings(model(true, true), uri)).toEqual([]);
+    });
+
+    it('warns it is unverified when the verify is removed, and unsatisfied when the satisfy is removed', async () => {
+        expect(await requirementWarnings(model(true, false), 'test://no-verify.sysml')).toEqual(['unverified-requirement']);
+        expect(await requirementWarnings(model(false, true), 'test://no-satisfy.sysml')).toEqual(['unsatisfied-requirement']);
+    });
+});
+
+describe('a requirement whose satisfy or verify is in a document removed from the workspace (SysML 7.21.4, 7.24.2)', () => {
+    const reqUri = 'test://removed-requirement.sysml';
+    const satisfyUri = 'test://removed-satisfy.sysml';
+    const verifyUri = 'test://removed-verify.sysml';
+    const documents: Record<string, string> = {
+        [reqUri]: `package Requirements {
+    part def Vehicle;
+    requirement massReq { subject v : Vehicle; }
+}`,
+        [satisfyUri]: `package Satisfaction {
+    part car : Requirements::Vehicle;
+    assert satisfy Requirements::massReq by car;
+}`,
+        [verifyUri]: `package Verification {
+    verification def MassTest;
+    verification massTest : MassTest {
+        objective {
+            verify Requirements::massReq;
+        }
+    }
+}`,
+    };
+
+    /**
+     * The requirement warnings of the document `validated` (by default the requirement document), with one manager:
+     * `whileRemoved` after removing `removed` from the workspace, and `afterReadding` once those documents are parsed
+     * again from their texts.
+     */
+    async function warningStates(removed: string[], validated = reqUri): Promise<{ whileRemoved: string[]; afterReadding: string[] }> {
+        const { DocumentManager } = await import('../../server/src/documentManager.js');
+        const { SemanticValidator } = await import('../../server/src/providers/semanticValidator.js');
+        const dm = new DocumentManager();
+        for (const [uri, text] of Object.entries(documents)) dm.parse(await makeDoc(text, uri));
+        const warnings = (): string[] => new SemanticValidator(dm).validate(validated)
+            .map(d => String(d.code))
+            .filter(code => code === 'unsatisfied-requirement' || code === 'unverified-requirement' || code === 'unresolved-requirement')
+            .sort();
+        for (const uri of removed) dm.remove(uri);
+        const whileRemoved = warnings();
+        for (const uri of removed) dm.parse(await makeDoc(documents[uri], uri));
+        return { whileRemoved, afterReadding: warnings() };
+    }
+
+    it('gives no warning while all three documents are in the workspace', async () => {
+        expect((await warningStates([])).whileRemoved).toEqual([]);
+    });
+
+    it('reports the requirement unsatisfied while its satisfy document is removed, and not once it is parsed again', async () => {
+        expect(await warningStates([satisfyUri])).toEqual({
+            whileRemoved: ['unsatisfied-requirement'],
+            afterReadding: [],
+        });
+    });
+
+    it('reports the requirement unverified while its verify document is removed, and not once it is parsed again', async () => {
+        expect(await warningStates([verifyUri])).toEqual({
+            whileRemoved: ['unverified-requirement'],
+            afterReadding: [],
+        });
+    });
+
+    it('reports both while both documents are removed, and neither once both are parsed again', async () => {
+        expect(await warningStates([satisfyUri, verifyUri])).toEqual({
+            whileRemoved: ['unsatisfied-requirement', 'unverified-requirement'],
+            afterReadding: [],
+        });
+    });
+
+    it('reports the unresolved requirement in the satisfy document while the requirement is removed, and not once it is parsed again', async () => {
+        expect(await warningStates([reqUri], satisfyUri)).toEqual({
+            whileRemoved: ['unresolved-requirement'],
+            afterReadding: [],
+        });
+    });
+
+    it('reports the unresolved requirement in the verify document while the requirement is removed, and not once it is parsed again', async () => {
+        expect(await warningStates([reqUri], verifyUri)).toEqual({
+            whileRemoved: ['unresolved-requirement'],
+            afterReadding: [],
+        });
     });
 });

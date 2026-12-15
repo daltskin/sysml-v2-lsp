@@ -366,8 +366,8 @@ describe('case definitions and case usages (SysML 7.22, 8.2.2.22)', () => {
             'Demo package',
             'Demo::AD analysis case def',
             'Demo::a analysis case',
-            'Demo::VD verification case def',
-            'Demo::v verification case',
+            'Demo::VD verification def',
+            'Demo::v verification',
             'Demo::UD use case def',
             'Demo::u use case',
         ]);

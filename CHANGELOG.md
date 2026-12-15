@@ -6,7 +6,14 @@
 
 - An assert constraint usage, a requirement's assumed or required constraint, and a satisfy requirement usage are elements of their own kinds in `sysml/model` (`assert constraint`, `constraint`, `satisfy requirement`), with their names, typings and body members (SysML 7.20.3, 7.21.2, 7.21.4).
 - An assumed or required constraint of a requirement has a `requirementKind` attribute in `sysml/model`: `assumption` (`assume`) or `requirement` (`require`) (SysML 8.3.21.6, 8.3.21.7).
+- The objective of a verification case and its verify usages are bound to a subject: a `binding` relationship from each to the subject it declares, else (a verify usage) its objective's subject, else the case's subject (SysML 7.22.2, 7.24.2). A case usage with no subject of its own is bound to the subject its definition declares. A case with no subject has none.
+- The `unverified-requirement` message suggests `verify X;` in an objective of a verification case (SysML 7.24.2), in place of `verify X by <VerificationCase>;`, which the grammar does not accept.
+- A verify requirement usage outside the objective of a verification case, such as one in a requirement body or in an objective of an analysis case, is reported as an error, `verify-outside-objective` (SysML 8.3.21.9, 8.4.20.1). The grammar accepts it (SysML 8.2.2.21). A `verify` placed directly in a verification case body, which the grammar rejects (SysML 8.2.2.22, 8.2.2.24), gets the same error, in place of the parser's generic syntax message.
+- A `by` clause on a verify usage, `verify X by Y;`, which the grammar does not have (SysML 8.2.2.24), is reported as an error, `invalid-verify-by-clause`, in place of the parser's generic syntax message.
+- A satisfy or verify requirement usage whose shorthand reference names no requirement (`satisfy r by p;`, `verify r;`) is reported as an error, `unresolved-requirement` (SysML 7.21.4, 7.24.2). A typed usage's undefined typing is reported by the unresolved type check, as before.
 - A satisfy requirement usage declared without `assert` (`satisfy r by p;`) gets a `satisfy-without-assert` warning (SysML 8.2.2.21.2).
+- An objective of a verification case is an element of its own kind, `objective`, owned by its case, with its name, typing and body members (SysML 7.22.1, 7.22.2).
+- A requirement verification usage (`verify requirement q : Q;`, `verify Q;`) is an element of its own kind, `verify requirement`, owned by its objective, with its requirement as typing or reference and its body members (SysML 7.24.2).
 
 ### Fixed
 
@@ -20,8 +27,15 @@
 - A satisfy requirement usage whose `by` subject names no element satisfies nothing, so its requirement is reported as not satisfied (SysML 7.21.4). The `by` subject's source is resolved by element ID, as the requirement is.
 - A portion usage (`timeslice p;`, `snapshot s;`, also with `individual`, SysML 7.9.3, 8.2.2.9.2) has a symbol of kind `occurrence`, in the outline and `sysml/model`, and owns its body members, so references to it and its members resolve. A usage without a name is named after the feature it redefines (KerML 8.3.3.3.4).
 - `sysml/model` reports a portion kind written in an element's own prefix (`timeslice`, `snapshot`) in `modifier`, in written order and with `individual` (SysML 8.2.2.9 PortionKind), and the KerML-only prefixes of a SysML feature (`composite`, `portion`, `var`, `const`; KerML 8.2.4.3.1). A keyword spelled as a name is not reported.
+- A verify requirement usage is a `verify` relationship from its parse tree: its source the verification case its objective is in, its target the requirement it verifies, by element ID (SysML 7.24.2). A requirement is verified when a verify usage resolves to it by ID, so one verified in another document is found, and one verified under another name is not.
+- A `verify` relationship is no longer read from the text. For `verify X by Y`, which the grammar does not accept, the relationship is the verify usage before the `by` clause, its source the verification case, not `Y` (SysML 7.24.2).
+- A verify usage outside the objective of a verification case verifies nothing (SysML 8.3.24.2): its requirement is reported as unverified, and it gives no verify relationship. Before, the requirement counted as verified and the relationship named the owner as its source.
+- An anonymous verify usage is named by its requirement, unquoted and without any clause the parser recovered: `verify 'my req';` shows `my req`, and `verify req1 by Vehicle;` shows `req1`, in place of the declaration text.
 
 ### Changed
+
+- The satisfied and verified requirements are cached by element ID in the symbol table, rebuilt with its symbols, instead of in a cache of the validator. After a projectId change they follow the requirements' new IDs. The results are unchanged.
+- The kinds of verification cases are labelled with the keywords the standard declares: `verification def` and `verification` (SysML 7.24.2), in place of `verification case def` and `verification case`. This changes their kind in the outline and in `sysml/model`.
 
 - The unsatisfied-requirement check reads its satisfy usages from the parse tree on the MCP `validate` path, as it does in the workspace. A requirement satisfied in another document is therefore no longer reported by `validate`, and a satisfy block in another document no longer hides a requirement there (SysML 7.21.4).
 - The body members of an assert constraint, an assumed or required constraint and a satisfy requirement have that element as their `parentId` in `sysml/model`, not the element around it (SysML 7.20.3, 7.21.2, 7.21.4). Consumers that rebuilt the tree from `parentId` see them under the constraint or satisfy usage.

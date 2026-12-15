@@ -11,7 +11,7 @@ import { contextToRange, tokenToRange } from '../parser/positionUtils.js';
 import { escapedName, joinQualifiedName, joinReference, scanQualifiedNames, splitFeatureChain, splitQualifiedName, unquoteName as decodeName } from '../utils/identUtils.js';
 import { ElementRegistry, type RegistryElement, type RegistryRelationship } from './elementRegistry.js';
 import { buildSymbolIndexes, NamespaceResolver, type SymbolIndexes } from './namespaceResolver.js';
-import { FilterExpr, ImportTarget, OwnedSpecialization, ReferenceChain, KerMLElementKind, SysMLSymbol, displayName, isAnonymous, isDefinition, isFlow, isUsage as isUsageKind, memberNamesOf, SysMLElementKind, isKerMLClassifier, isKerMLFeature, isType, kindLanguage } from './sysmlElements.js';
+import { FilterExpr, ImportTarget, OwnedSpecialization, ReferenceChain, KerMLElementKind, SysMLSymbol, displayName, isAnonymous, isDefinition, isFlow, isUsage as isUsageKind, memberNamesOf, SysMLElementKind, isKerMLClassifier, isKerMLFeature, isType, kindLanguage, verifyingCaseOf } from './sysmlElements.js';
 
 // ── ruleIndex-based lookup tables ───────────────────────────────────
 // These replace the toLowerCase() + string-comparison chains with O(1)
@@ -119,7 +119,7 @@ const SPECIALIZATION_DECLARATION_RULES = new RuleSet({
  * `frame c`, `variant v`, `event a.b`, `render r` (SysML v2 8.2.2.6.3 `VariantReference`,
  * 8.2.2.9.2 `EventOccurrenceUsage`, 8.2.2.17.2 `PerformActionUsageDeclaration`,
  * 8.2.2.18.2 `ExhibitStateUsage`, 8.2.2.21.1 `FramedConcernUsage`, 8.2.2.25
- * `IncludeUseCaseUsage`, 8.2.2.26 `ViewRenderingUsage`).
+ * `IncludeUseCaseUsage`, 8.2.2.26 `ViewRenderingUsage`, 7.24.2 `verify r;`).
  */
 const REFERENCE_SHORTHAND_RULES = new RuleSet({
     sysml: [
@@ -133,6 +133,7 @@ const REFERENCE_SHORTHAND_RULES = new RuleSet({
         SysMLv2Parser.RULE_assertConstraintUsage,         // 373 (7.20.3)
         SysMLv2Parser.RULE_requirementConstraintUsage,    // 382 (7.21.2, 8.2.2.21.2)
         SysMLv2Parser.RULE_satisfyRequirementUsage,       // 390 (7.21.4, 8.2.2.20)
+        SysMLv2Parser.RULE_requirementVerificationUsage,  // 408 (7.24.2)
     ],
 });
 
@@ -146,6 +147,7 @@ const SHORTHAND_REFERENCE_TYPE_RULES = new RuleSet({
         SysMLv2Parser.RULE_assertConstraintUsage,         // 373 (7.20.3)
         SysMLv2Parser.RULE_requirementConstraintUsage,    // 382 (7.21.2, 8.2.2.21.2)
         SysMLv2Parser.RULE_satisfyRequirementUsage,       // 390 (7.21.4, 8.2.2.20)
+        SysMLv2Parser.RULE_requirementVerificationUsage,  // 408 (7.24.2)
     ],
 });
 
@@ -550,6 +552,13 @@ export class SymbolTable {
     private owners = new WeakMap<SysMLSymbol, SysMLSymbol>();
     /** The model of the workspace by ID, built from the same declarations, and where their symbol IDs come from */
     private registry = new ElementRegistry(symbol => this.owners.get(symbol), true);
+    /**
+     * The IDs of the requirements the verify requirement usages verify, of `getAllSymbols()`'s current result, shared
+     * until the table changes (`verifiedRequirementIds`). A projectId change rebuilds the table, so its IDs follow.
+     */
+    private verifiedIdCache: { symbols: SysMLSymbol[]; ids: ReadonlySet<string> } | undefined;
+    /** The IDs of the requirements the satisfy requirement usages satisfy, cached as `verifiedIdCache` is. */
+    private satisfiedIdCache: { symbols: SysMLSymbol[]; ids: ReadonlySet<string> } | undefined;
     /** The indexes of `getAllSymbols()`'s current result, shared until the table changes (`getIndexes`) */
     private sharedIndexes: { symbols: SysMLSymbol[]; indexes: SymbolIndexes } | undefined;
     /** One resolver for every consumer, so they share its member tables for the same indexes */
@@ -796,14 +805,90 @@ export class SymbolTable {
      */
     satisfiedRequirementIdOf(symbol: SysMLSymbol): string | undefined {
         if (!symbol.satisfaction?.requirement || symbol.satisfaction.negated) return undefined;
-        // A named satisfy with a typing is satisfied through its typing, whatever the order of its `references` clause (SysML 7.21.4).
-        const specializations = symbol.ownedSpecializations ?? [];
-        const specialization = specializations.find(s => s.kind === 'typing') ?? specializations.find(s => s.kind === 'referenceSubsetting');
-        const relationship = specialization ? this.registry.relationshipOf(specialization) : undefined;
-        const requirementId = relationship ? this.resolver.resolveTarget(relationship, this.getIndexes()).targetId : undefined;
+        const requirementId = this.requirementReferenceIdOf(symbol);
         // A `by` subject that names no element is no satisfying feature, so the usage satisfies nothing (SysML 7.21.4).
         if (requirementId === undefined || (symbol.satisfaction.subjectChain && this.satisfyingFeatureIdOf(symbol) === undefined)) return undefined;
         return requirementId;
+    }
+
+    /** The ID of the element a usage's typing resolves to (SysML 7.22.2): the definition of a case usage. Undefined without a typing, or one that resolves to no element. */
+    typeIdOf(symbol: SysMLSymbol): string | undefined {
+        const typing = (symbol.ownedSpecializations ?? []).find(s => s.kind === 'typing');
+        const relationship = typing ? this.registry.relationshipOf(typing) : undefined;
+        return relationship ? this.resolver.resolveTarget(relationship, this.getIndexes()).targetId : undefined;
+    }
+
+    /**
+     * The IDs of the requirements the satisfy requirement usages of this table satisfy (SysML 7.21.4), by element ID,
+     * computed once per symbol set and shared until the table changes.
+     */
+    satisfiedRequirementIds(): ReadonlySet<string> {
+        const symbols = this.getAllSymbols();
+        if (this.satisfiedIdCache?.symbols !== symbols) {
+            const ids = new Set<string>();
+            for (const symbol of symbols) {
+                if (symbol.kind !== SysMLElementKind.SatisfyRequirementUsage) continue;
+                const id = this.satisfiedRequirementIdOf(symbol);
+                if (id !== undefined) ids.add(id);
+            }
+            this.satisfiedIdCache = { symbols, ids };
+        }
+        return this.satisfiedIdCache.ids;
+    }
+
+    /**
+     * The IDs of the requirements the verify requirement usages of this table verify (SysML 7.24.2), by element ID,
+     * computed once per symbol set and shared until the table changes.
+     */
+    verifiedRequirementIds(): ReadonlySet<string> {
+        const symbols = this.getAllSymbols();
+        if (this.verifiedIdCache?.symbols !== symbols) {
+            const ids = new Set<string>();
+            for (const symbol of symbols) {
+                // A verify usage outside the objective of a verification case verifies nothing (SysML 8.3.24.2).
+                if (verifyingCaseOf(symbol, id => this.getSymbolById(id)) === undefined) continue;
+                const id = this.verifiedRequirementIdOf(symbol);
+                if (id !== undefined) ids.add(id);
+            }
+            this.verifiedIdCache = { symbols, ids };
+        }
+        return this.verifiedIdCache.ids;
+    }
+
+    /**
+     * The ID of the element the requirement of a verify requirement usage resolves to (SysML 7.24.2): its typing,
+     * or its shorthand reference, as a satisfy's is. Undefined for a usage with no requirement, or one that
+     * resolves to no element.
+     */
+    verifiedRequirementIdOf(symbol: SysMLSymbol): string | undefined {
+        if (!symbol.verification?.requirement) return undefined;
+        return this.requirementReferenceIdOf(symbol);
+    }
+
+    /**
+     * The name of the requirement a satisfy or verify usage refers to by a shorthand reference (`satisfy r by p;`,
+     * `verify r;`), when that reference resolves to no element (SysML 7.21.4, 7.24.2). Undefined for a typed usage,
+     * whose typing is checked as any typing is, for a usage with no requirement, and for one whose requirement resolves.
+     */
+    unresolvedShorthandRequirementOf(symbol: SysMLSymbol): string | undefined {
+        if (symbol.typeName) return undefined;
+        const name = symbol.kind === SysMLElementKind.SatisfyRequirementUsage ? symbol.satisfaction?.requirement
+            : symbol.kind === SysMLElementKind.VerifyRequirementUsage ? symbol.verification?.requirement
+                : undefined;
+        if (!name) return undefined;
+        return this.requirementReferenceIdOf(symbol) === undefined ? name : undefined;
+    }
+
+    /**
+     * The ID of the element a usage's typing, else its shorthand reference, resolves to: the requirement of
+     * a satisfy or a verify usage (SysML 7.21.4, 7.24.2). A named usage with a typing is resolved through it,
+     * whatever the order of its `references` clause.
+     */
+    private requirementReferenceIdOf(symbol: SysMLSymbol): string | undefined {
+        const specializations = symbol.ownedSpecializations ?? [];
+        const specialization = specializations.find(s => s.kind === 'typing') ?? specializations.find(s => s.kind === 'referenceSubsetting');
+        const relationship = specialization ? this.registry.relationshipOf(specialization) : undefined;
+        return relationship ? this.resolver.resolveTarget(relationship, this.getIndexes()).targetId : undefined;
     }
 
     /**
@@ -1264,6 +1349,9 @@ export class SymbolTable {
         const satisfaction = kind === SysMLElementKind.SatisfyRequirementUsage
             ? this.extractSatisfaction(ctx)
             : undefined;
+        const verification = kind === SysMLElementKind.VerifyRequirementUsage
+            ? this.extractVerification(ctx)
+            : undefined;
         const requirementKind = kind === SysMLElementKind.RequirementConstraintUsage
             ? this.requirementConstraintKindOf(ctx)
             : undefined;
@@ -1390,6 +1478,7 @@ export class SymbolTable {
             target: transition?.target,
             flowDetails,
             satisfaction,
+            verification,
             requirementKind,
             transitionTrigger: transition?.trigger,
             controlFlows: controlFlows && controlFlows.length > 0 ? controlFlows : undefined,
@@ -1516,6 +1605,19 @@ export class SymbolTable {
         // The textual notation declares a satisfy with `assert` before `satisfy` (SysML 8.2.2.21.2).
         const asserted = this.language.grammar.token(ctx, this.language.grammar.sysmlToken(SysMLv2Lexer.ASSERT)) !== null;
         return { requirement, subject, subjectPath, subjectChain, negated, asserted };
+    }
+
+    /**
+     * A verify requirement usage's requirement (SysML 7.24.2): the typing of its declaration
+     * (`verify requirement q : Q`), or its shorthand reference (`verify Q;`), as written. Read from the parse tree only.
+     */
+    private extractVerification(ctx: ParserRuleContext): SysMLSymbol['verification'] {
+        const declaration = this.findOwnHeaderRule(ctx, this.language.grammar.sysmlRule(SysMLv2Parser.RULE_constraintUsageDeclaration));
+        const typingNames: string[] = [];
+        if (declaration) this.collectTypeNamesFromTree(declaration, typingNames, 0);
+        const reference = this.findOwnHeaderRule(declaration ?? ctx, this.language.grammar.kermlRule(KerMLParser.RULE_ownedReferenceSubsetting));
+        const requirement = typingNames[0] ?? (reference ? this.cleanTransitionText(reference.getText()) : undefined);
+        return { requirement };
     }
 
     /**
@@ -1819,7 +1921,13 @@ export class SymbolTable {
         if (!isDefinition(kind) && !isUsageKind(kind) && !this.isKerMLDeclaration(kind)) return undefined;
         if (transition && !(transition.source && transition.target) && this.extractTransitionTypeNames(ctx).length === 0) return undefined;
         const declaration = this.declarationText(ctx);
-        return kind === SysMLElementKind.RefUsage ? declaration ?? '' : declaration;
+        // A reference usage, an objective and a verify usage with no declaration text of their own (`objective { … }`)
+        // are still elements: their body, or their reference, identifies them.
+        // A verify usage is identified by the requirement its reference names, as read from its parse tree, not by
+        // its declaration text, which keeps the quotes of a quoted name and any clause the parser recovered.
+        if (kind === SysMLElementKind.VerifyRequirementUsage) return this.extractVerification(ctx)?.requirement ?? '';
+        return kind === SysMLElementKind.RefUsage || kind === SysMLElementKind.ObjectiveRequirementUsage
+            ? declaration ?? '' : declaration;
     }
 
     /**

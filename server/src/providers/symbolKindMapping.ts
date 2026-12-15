@@ -70,6 +70,8 @@ export function toSysMLSymbolKind(kind: SysMLElementKind | KerMLElementKind): Sy
         case SysMLElementKind.RequirementDef:
         case SysMLElementKind.RequirementUsage:
         case SysMLElementKind.SatisfyRequirementUsage:
+        case SysMLElementKind.ObjectiveRequirementUsage:
+        case SysMLElementKind.VerifyRequirementUsage:
         case SysMLElementKind.ConcernDef:
         case SysMLElementKind.ConcernUsage:
         case SysMLElementKind.ActorUsage:
