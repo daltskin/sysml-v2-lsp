@@ -54,6 +54,8 @@ describe('binding connectors as usages (SysML 7.13.3, 8.2.2.13.2)', () => {
         const anonymous = bindings.filter(s => !s.name && ownerOf(s)?.name === 'Vehicle');
         expect(anonymous).toHaveLength(2);
         for (const s of anonymous) expect(s.ends).toEqual(['fuelTank.fuelFlowOut', 'engine.fuelFlowIn']);
+        // The body's documentation is the binding's own, and adds no end.
+        expect(anonymous.filter(s => s.documentation?.includes('body'))).toHaveLength(1);
     });
 
     it('keeps a multiplicity, a prefix and a subsetting of another binding', () => {
@@ -62,6 +64,7 @@ describe('binding connectors as usages (SysML 7.13.3, 8.2.2.13.2)', () => {
         expect(b1.ownedSpecializations?.map(s => [s.kind, s.target])).toEqual([['subsetting', 'fuelFlowBinding']]);
         expect(all.some(r => r.type === 'subsetting' && r.target === 'fuelFlowBinding')).toBe(true);
         expect(b1.ends).toEqual(['fuelTank.fuelFlowOut', 'engine.fuelFlowIn']);
+        expect(byName('prefixed').prefixKeywords).toContain('abstract');
         expect(byName('prefixed').ends).toEqual(['fuelTank', 'engine']);
     });
 
