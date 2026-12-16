@@ -14,7 +14,7 @@ import { getLibraryPackageNames } from '../library/libraryIndex.js';
 import type { Declaration } from '../symbols/elementRegistry.js';
 import { describeConflictingDeclarations, findConflicts, otherDeclarations } from '../symbols/namespaceResolver.js';
 import { describeNamingIssue, SymbolTable } from '../symbols/symbolTable.js';
-import { OwnedSpecialization, KerMLElementKind, SysMLSymbol, ambiguityLabel, clashRange, declaredNamesOf, isDefinition, memberNamesOf, displayName, isAnonymous, isFlow, isUsage, nameText, toMetaclassName, SysMLElementKind, getKind, specializationLanguage, verifyingCaseOf } from '../symbols/sysmlElements.js';
+import { OwnedSpecialization, KerMLElementKind, SysMLSymbol, ambiguityLabel, clashRange, declaredNamesOf, isDefinition, memberNamesOf, displayName, isAnonymous, isFlow, isUsage, nameText, toMetaclassName, SysMLElementKind, getKind, specializationLanguage, referenceSubsettingOf, verifyingCaseOf } from '../symbols/sysmlElements.js';
 import { resolveTypeName } from '../symbols/typeResolution.js';
 
 import type {
@@ -174,8 +174,8 @@ interface ModelContext {
     satisfiedRequirementIdOf(symbol: SysMLSymbol): string | undefined;
     /** The `symbolId` of the requirement a verify requirement usage verifies (`SymbolTable.verifiedRequirementIdOf`). */
     verifiedRequirementIdOf(symbol: SysMLSymbol): string | undefined;
-    /** The `symbolId` of the element a usage's typing resolves to (`SymbolTable.typeIdOf`), if any. */
-    typeIdOf(symbol: SysMLSymbol): string | undefined;
+    /** The subject a case inherits from the types it specializes, in any document (`SymbolTable.inheritedSubjectOf`). */
+    inheritedSubjectOf(symbol: SysMLSymbol): SysMLSymbol | undefined;
     /** The declarations of the element `symbol` is a declaration of, when it has more than one. */
     declarationsOf(symbol: SysMLSymbol): readonly Declaration[] | undefined;
 }
@@ -513,7 +513,7 @@ export class SysMLModelProvider {
             subjectIdOf: symbol => symbolTable.satisfyingFeatureIdOf(symbol),
             satisfiedRequirementIdOf: symbol => symbolTable.satisfiedRequirementIdOf(symbol),
             verifiedRequirementIdOf: symbol => symbolTable.verifiedRequirementIdOf(symbol),
-            typeIdOf: symbol => symbolTable.typeIdOf(symbol),
+            inheritedSubjectOf: symbol => symbolTable.inheritedSubjectOf(symbol),
             declarationsOf: symbol => {
                 const declarations = registry.elementOf(symbol)?.declarations;
                 return declarations && declarations.length > 1 ? declarations : undefined;
@@ -1485,10 +1485,9 @@ export class SysMLModelProvider {
         if (!objective) return undefined;
         const verificationCase = objective.parentId ? symbolsById.get(objective.parentId) : undefined;
         if (verificationCase?.kind !== SysMLElementKind.VerificationCaseDef && verificationCase?.kind !== SysMLElementKind.VerificationCaseUsage) return undefined;
-        // A case usage that declares no subject inherits its definition's (SysML 7.24.2, 7.22.2): the subject the
-        // definition declares, through the usage's typing.
-        const caseSubject = subjectByOwner.get(verificationCase.symbolId)
-            ?? subjectByOwner.get(context.typeIdOf(verificationCase) ?? '');
+        // A case that declares no subject inherits one (SysML 7.24.2, 7.22.2): the subject of its definition, or of
+        // a type that definition or the case specializes, in this document or another one.
+        const caseSubject = subjectByOwner.get(verificationCase.symbolId) ?? context.inheritedSubjectOf(verificationCase);
         // The own subject of the usage, else of its objective, else the case's (SysML 7.24.2: a verify usage is bound
         // by default to the subject of its objective). For an objective, the first lookup is its own subject.
         const subject = subjectByOwner.get(symbol.symbolId) ?? subjectByOwner.get(objective.symbolId) ?? caseSubject;
@@ -1498,16 +1497,17 @@ export class SysMLModelProvider {
 
     /**
      * The verify relationship of a verify requirement usage (SysML 7.24.2): its requirement is its target, the
-     * verification case whose objective holds it its source. Undefined for a usage without a requirement, and for
-     * a usage outside the objective of a verification case, which verifies nothing (SysML 8.3.24.2).
+     * verification case whose objective holds it its source. A usage outside the objective of a verification case
+     * verifies nothing (SysML 8.3.24.2). The target text is the name of the requirement the usage references, else
+     * the usage's own name, else its typing (SysML 8.3.21.7).
      */
     private verifyRelationship(symbol: SysMLSymbol, symbolsById: Map<string, SysMLSymbol>, context: ModelContext): RelationshipDTO | undefined {
         const requirement = symbol.verification?.requirement;
-        if (!requirement) return undefined;
         const verifier = verifyingCaseOf(symbol, id => symbolsById.get(id));
         if (!verifier) return undefined;
         const targetId = context.verifiedRequirementIdOf(symbol);
-        const target = { target: requirement, ...(targetId !== undefined ? { targetId } : {}) };
+        const reference = referenceSubsettingOf(symbol);
+        const target = { target: reference?.target ?? (nameText(symbol) || requirement || displayName(symbol)), ...(targetId !== undefined ? { targetId } : {}) };
         return { type: 'verify', language: 'sysml', source: nameText(verifier), sourceId: verifier.symbolId, ...target };
     }
 

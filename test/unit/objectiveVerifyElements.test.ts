@@ -111,6 +111,36 @@ describe('objective and verify requirement usages (SysML 7.22.1, 7.22.2, 7.24.2)
         expect(ownerOf(named(symbols, 'inner'))?.name).toBe('q');
     });
 
+    it('keeps the members of a shorthand verify usage with a body as members of that usage (SysML 8.2.2.24, 7.24.2)', () => {
+        const { symbols, ownerOf } = symbolsOf(`package P {
+    requirement def Q;
+    requirement r : Q;
+    verification def VC {
+        objective {
+            verify r { attribute inner : Real; }
+        }
+    }
+}`);
+        const verify = ownerOf(named(symbols, 'inner'));
+        expect(verify?.kind).toBe(SysMLElementKind.VerifyRequirementUsage);
+        expect(ownerOf(verify!)?.kind).toBe(SysMLElementKind.ObjectiveRequirementUsage);
+    });
+
+    it('keeps a constraint in the body of a verify usage as a member of that usage (SysML 8.2.2.24, 7.24.2)', () => {
+        const { symbols, ownerOf } = symbolsOf(`package P {
+    requirement def Q;
+    verification def VC {
+        objective {
+            verify requirement c : Q { require constraint { 1 <= 2 } }
+        }
+    }
+}`);
+        const constraint = symbols.find(s => s.kind === SysMLElementKind.RequirementConstraintUsage);
+        expect(constraint).toBeDefined();
+        expect(ownerOf(constraint!)?.kind).toBe(SysMLElementKind.VerifyRequirementUsage);
+        expect(ownerOf(constraint!)?.name).toBe('c');
+    });
+
     it('keeps a requirement usage outside an objective a requirement usage (SysML 7.21.1)', () => {
         const { symbols } = symbolsOf(`package P {
     requirement def Q;
@@ -122,10 +152,20 @@ describe('objective and verify requirement usages (SysML 7.22.1, 7.22.2, 7.24.2)
 
 describe('verify relationships of a verify requirement usage (SysML 7.24.2)', () => {
     function verifies(text: string) {
+        return verifiesAndElements(text).verified;
+    }
+
+    function verifiesAndElements(text: string) {
         const dm = new DocumentManager();
         dm.parse(TextDocument.create(uri, 'sysml', 1, text));
         const model = new SysMLModelProvider(dm).getModel(uri, 1, ['relationships', 'elements']);
-        return (model.relationships ?? []).filter(r => r.type === 'verify');
+        const symbols = dm.getSymbolTable(uri)!.getSymbolsForUri(uri);
+        const idOf = (name: string) => {
+            const found = symbols.filter(s => s.name === name);
+            expect(found, name).toHaveLength(1);
+            return found[0].symbolId;
+        };
+        return { verified: (model.relationships ?? []).filter(r => r.type === 'verify'), idOf };
     }
 
     it('sources a verify from the verification case its objective is in, and targets the requirement by ID', () => {
@@ -135,8 +175,8 @@ describe('verify relationships of a verify requirement usage (SysML 7.24.2)', ()
         }));
     });
 
-    it('targets the requirement a typed verify references, by ID', () => {
-        const verified = verifies(`package P {
+    it('targets the owned usage of a typed verify without a reference, not its definition, by ID (SysML 8.3.21.7)', () => {
+        const { verified, idOf } = verifiesAndElements(`package P {
     requirement def Q;
     verification def VC2;
     verification vc2 : VC2 {
@@ -145,7 +185,48 @@ describe('verify relationships of a verify requirement usage (SysML 7.24.2)', ()
         }
     }
 }`);
-        expect(verified).toEqual([expect.objectContaining({ source: 'vc2', target: 'Q', targetId: expect.any(String) })]);
+        expect(verified).toEqual([expect.objectContaining({ source: 'vc2', target: 'q', targetId: idOf('q') })]);
+        expect(verified[0].targetId).not.toBe(idOf('Q'));
+    });
+
+    it('targets the requirement a typed verify references, not its typing, by ID (SysML 8.3.21.7, 8.3.24.2)', () => {
+        const { verified, idOf } = verifiesAndElements(`package P {
+    requirement def Q;
+    requirement r : Q;
+    verification def VC {
+        objective { verify requirement vr : Q references r; }
+    }
+}`);
+        expect(verified).toEqual([expect.objectContaining({ source: 'VC', target: 'r', targetId: idOf('r') })]);
+        expect(verified[0].targetId).not.toBe(idOf('Q'));
+    });
+
+    it('targets the usage itself for a verify with no type or reference, whatever its subsetting, redefinition or `:>` (SysML 8.3.21.7)', () => {
+        const { verified, idOf } = verifiesAndElements(`package P {
+    requirement def Q;
+    requirement r : Q;
+    verification def VC {
+        objective {
+            verify requirement c;
+            verify requirement d subsets r;
+            verify requirement e :> r;
+        }
+    }
+}`);
+        expect(verified).toHaveLength(3);
+        expect(verified).toEqual(expect.arrayContaining([
+            expect.objectContaining({ source: 'VC', target: 'c', targetId: idOf('c') }),
+            expect.objectContaining({ source: 'VC', target: 'd', targetId: idOf('d') }),
+            expect.objectContaining({ source: 'VC', target: 'e', targetId: idOf('e') }),
+        ]));
+    });
+
+    it('still targets the requirement of the shorthand `verify r;` by ID', () => {
+        const { verified, idOf } = verifiesAndElements(`package P {
+    requirement r;
+    verification def VC { objective { verify r; } }
+}`);
+        expect(verified).toEqual([expect.objectContaining({ target: 'r', targetId: idOf('r') })]);
     });
 
     it('reads the verify usage before the `by` clause of a `verify X by Y` form, which the grammar does not accept, with its case as source (SysML 7.24.2)', () => {
@@ -192,6 +273,16 @@ describe('unverified requirements with a verify usage (SysML 7.24.2)', () => {
         objective {
             verify vehicleSpec;
         }
+    }
+}` }], uri)).toEqual([]);
+    });
+
+    it('does not warn for the requirement a typed verify references (SysML 8.3.24.2)', () => {
+        expect(unverifiedNames([{ uri, text: `package P {
+    requirement def Q;
+    requirement r : Q;
+    verification def VC {
+        objective { verify requirement vr : Q references r; }
     }
 }` }], uri)).toEqual([]);
     });
@@ -271,6 +362,95 @@ describe('subject binding of an objective and of a verify usage (SysML 7.24.2)',
             expect.objectContaining({ target: 's', targetId: expect.any(String) }),
         ]);
         expect(bound[0].targetId).toBe(bound[1].targetId);
+    });
+
+    it('binds the subject a case inherits from a definition it specializes, the first declared one in specialization order (SysML 7.24.2, 7.22.2)', () => {
+        const bound = bindings(`package P {
+    part def Vehicle;
+    requirement q;
+    verification def Base { subject baseSubject : Vehicle; }
+    verification def Middle :> Base;
+    verification def Specific :> Base { subject specificSubject : Vehicle; }
+    verification fromBase : Middle { objective { verify q; } }
+    verification fromNearest : Specific { objective { verify q; } }
+}`);
+        expect(bound.map(b => b.target).sort()).toEqual(['baseSubject', 'baseSubject', 'specificSubject', 'specificSubject']);
+    });
+
+    it('binds the subject a case usage inherits by subsetting another case usage (SysML 7.24.2, 7.22.2)', () => {
+        const bound = bindings(`package P {
+    part def Vehicle;
+    requirement q;
+    verification def VC { subject s : Vehicle; }
+    verification baseUse : VC;
+    verification subUse :> baseUse { objective { verify q; } }
+}`);
+        expect(bound.map(b => b.target)).toEqual(['s', 's']);
+    });
+
+    it('binds nothing, and ends, for case definitions that specialize each other (SysML 7.24.2)', () => {
+        expect(bindings(`package P {
+    requirement q;
+    verification def A :> B;
+    verification def B :> A;
+    verification vc : A { objective { verify q; } }
+}`)).toEqual([]);
+    });
+
+    it('stops at the elements of a library package: a subject a library case declares is not bound (SysML 7.24.2)', () => {
+        const bound = bindings(`standard library package Lib {
+    part def V;
+    verification def LibCase { subject libSubject : V; }
+}
+package P {
+    requirement q;
+    verification def Direct :> Lib::LibCase { objective { verify q; } }
+    verification def Mine :> Lib::LibCase { subject mine : Lib::V; }
+    verification viaMine : Mine { objective { verify q; } }
+}`);
+        expect(bound.map(b => b.target)).toEqual(['mine', 'mine']);
+    });
+
+    describe('a definition name that two imported packages share', () => {
+        const definitions = `package A { part def V; verification def VC { subject sa : V; } }
+package B { part def V; verification def VC { subject sb : V; } }`;
+
+        it('binds no subject through the ambiguous name, and the subject of the one a single import or a qualified name picks (SysML 7.24.2, 7.22.2)', () => {
+            const subjectsOf = (usage: string, imports: string) => bindings(`${definitions}
+package U { ${imports} requirement q; ${usage} }`).map(b => b.target);
+            const both = 'private import A::*; private import B::*;';
+            expect(subjectsOf('verification vc : VC { objective { verify q; } }', both)).toEqual([]);
+            expect(subjectsOf('verification vc : VC { objective { verify q; } }', 'private import A::*;')).toEqual(['sa', 'sa']);
+            expect(subjectsOf('verification vc : B::VC { objective { verify q; } }', both)).toEqual(['sb', 'sb']);
+        });
+
+        it('binds no subject through a type with an ambiguous specialization, though its other specializations are clear (SysML 7.24.2, 7.22.2)', () => {
+            const bound = bindings(`${definitions}
+package U {
+    private import A::*;
+    private import B::*;
+    requirement q;
+    verification def Own :> VC, A::VC;
+    verification vc : Own { objective { verify q; } }
+}`);
+            expect(bound).toEqual([]);
+        });
+    });
+
+    it('binds the subject a case usage inherits through definitions in other documents (SysML 7.24.2, 7.22.2)', () => {
+        const documents = [
+            { uri: 'file:///base.sysml', text: 'package Base { part def V; verification def VC { subject s : V; } }' },
+            { uri: 'file:///derived.sysml', text: 'package Derived { verification def VC2 :> Base::VC; }' },
+            { uri: 'file:///uses.sysml', text: 'package Uses { requirement r; verification vc : Derived::VC2 { objective o { verify r; } } }' },
+        ];
+        const dm = new DocumentManager();
+        for (const d of documents) dm.parse(TextDocument.create(d.uri, 'sysml', 1, d.text));
+        const subjectId = dm.getSymbolTable(documents[0].uri)!.getSymbolsForUri(documents[0].uri).find(s => s.name === 's')!.symbolId;
+        const bound = (new SysMLModelProvider(dm).getModel(documents[2].uri, 1, ['relationships']).relationships ?? []).filter(r => r.type === 'binding');
+        expect(bound).toEqual([
+            expect.objectContaining({ source: 'o', target: 's', targetId: subjectId }),
+            expect.objectContaining({ target: 's', targetId: subjectId }),
+        ]);
     });
 
     it('binds nothing for a case that declares no subject', () => {

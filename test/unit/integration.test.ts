@@ -459,6 +459,55 @@ describe('a requirement that is satisfied and verified (SysML 7.21.4, 7.24.2)', 
     });
 });
 
+describe('a case usage whose definition is in a document removed from the workspace (SysML 7.24.2, 7.22.2)', () => {
+    const definitionsUri = 'test://definitions.sysml';
+    const usesUri = 'test://uses.sysml';
+    const definitionsText = `package Definitions {
+    part def V;
+    verification def VC { subject s : V; }
+}`;
+    const usesText = `package Uses {
+    requirement r;
+    verification vc : Definitions::VC {
+        objective o { verify r; }
+    }
+}`;
+
+    it('binds the inherited subject while both documents are in the workspace, and loses it with an unresolved type once the definition is removed, until it is parsed again', async () => {
+        const { DocumentManager } = await import('../../server/src/documentManager.js');
+        const { SysMLModelProvider } = await import('../../server/src/model/sysmlModelProvider.js');
+        const { SemanticValidator } = await import('../../server/src/providers/semanticValidator.js');
+        const dm = new DocumentManager();
+        dm.parse(await makeDoc(definitionsText, definitionsUri));
+        dm.parse(await makeDoc(usesText, usesUri));
+
+        const bindings = () => new SysMLModelProvider(dm)
+            .getModel(usesUri, 1, ['relationships', 'elements']).relationships?.filter(r => r.type === 'binding') ?? [];
+        const subjectId = (): string | undefined => dm.getSymbolTable(definitionsUri)?.getSymbolsForUri(definitionsUri)
+            .find(s => s.name === 's')?.symbolId;
+        const unresolvedTypes = (): string[] => new SemanticValidator(dm).validate(usesUri)
+            .map(d => String(d.code)).filter(code => code === 'unresolved-type');
+
+        const id = subjectId();
+        expect(bindings()).toEqual([
+            expect.objectContaining({ source: 'o', target: 's', targetId: id }),
+            expect.objectContaining({ target: 's', targetId: id }),
+        ]);
+        expect(unresolvedTypes()).toEqual([]);
+
+        dm.remove(definitionsUri);
+        expect(bindings()).toEqual([]);
+        expect(unresolvedTypes()).toEqual(['unresolved-type']);
+
+        dm.parse(await makeDoc(definitionsText, definitionsUri));
+        expect(unresolvedTypes()).toEqual([]);
+        expect(bindings()).toEqual([
+            expect.objectContaining({ source: 'o', target: 's', targetId: subjectId() }),
+            expect.objectContaining({ target: 's', targetId: subjectId() }),
+        ]);
+    });
+});
+
 describe('a requirement whose satisfy or verify is in a document removed from the workspace (SysML 7.21.4, 7.24.2)', () => {
     const reqUri = 'test://removed-requirement.sysml';
     const satisfyUri = 'test://removed-satisfy.sysml';
@@ -532,6 +581,29 @@ describe('a requirement whose satisfy or verify is in a document removed from th
             whileRemoved: ['unresolved-requirement'],
             afterReadding: [],
         });
+    });
+
+    it('follows an edit of the verify document: unverified once the objective verifies only a requirement of its own, and not once it verifies this one again', async () => {
+        const { DocumentManager } = await import('../../server/src/documentManager.js');
+        const { SemanticValidator } = await import('../../server/src/providers/semanticValidator.js');
+        const { TextDocument } = await import('vscode-languageserver-textdocument');
+        const dm = new DocumentManager();
+        let version = 1;
+        const put = (uri: string, text: string) => dm.parse(TextDocument.create(uri, 'sysml', version++, text));
+        const unverified = (): number => new SemanticValidator(dm).validate(reqUri).filter(d => d.code === 'unverified-requirement').length;
+        for (const [uri, text] of Object.entries(documents)) put(uri, text);
+        expect(unverified()).toBe(0);
+        put(verifyUri, `package Verification {
+    verification def MassTest;
+    verification massTest : MassTest {
+        objective {
+            verify requirement ownRequirement;
+        }
+    }
+}`);
+        expect(unverified()).toBe(1);
+        put(verifyUri, documents[verifyUri]);
+        expect(unverified()).toBe(0);
     });
 
     it('reports the unresolved requirement in the verify document while the requirement is removed, and not once it is parsed again', async () => {

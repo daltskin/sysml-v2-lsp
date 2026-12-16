@@ -11,7 +11,7 @@ import { contextToRange, tokenToRange } from '../parser/positionUtils.js';
 import { escapedName, joinQualifiedName, joinReference, scanQualifiedNames, splitFeatureChain, splitQualifiedName, unquoteName as decodeName } from '../utils/identUtils.js';
 import { ElementRegistry, type RegistryElement, type RegistryRelationship } from './elementRegistry.js';
 import { buildSymbolIndexes, NamespaceResolver, type SymbolIndexes } from './namespaceResolver.js';
-import { FilterExpr, ImportTarget, OwnedSpecialization, ReferenceChain, KerMLElementKind, SysMLSymbol, displayName, isAnonymous, isDefinition, isFlow, isUsage as isUsageKind, memberNamesOf, SysMLElementKind, isKerMLClassifier, isKerMLFeature, isType, kindLanguage, verifyingCaseOf } from './sysmlElements.js';
+import { FilterExpr, ImportTarget, OwnedSpecialization, ReferenceChain, KerMLElementKind, SysMLSymbol, displayName, isAnonymous, isDefinition, isFlow, isUsage as isUsageKind, memberNamesOf, SysMLElementKind, isKerMLClassifier, isKerMLFeature, isType, kindLanguage, referenceSubsettingOf, verifyingCaseOf } from './sysmlElements.js';
 
 // ── ruleIndex-based lookup tables ───────────────────────────────────
 // These replace the toLowerCase() + string-comparison chains with O(1)
@@ -811,11 +811,46 @@ export class SymbolTable {
         return requirementId;
     }
 
-    /** The ID of the element a usage's typing resolves to (SysML 7.22.2): the definition of a case usage. Undefined without a typing, or one that resolves to no element. */
-    typeIdOf(symbol: SysMLSymbol): string | undefined {
-        const typing = (symbol.ownedSpecializations ?? []).find(s => s.kind === 'typing');
-        const relationship = typing ? this.registry.relationshipOf(typing) : undefined;
-        return relationship ? this.resolver.resolveTarget(relationship, this.getIndexes()).targetId : undefined;
+    /**
+     * The subject a case inherits (SysML 7.22.2, 7.24.2): the first subject declared by a type it specializes, in
+     * the order of its specializations (its typing, subclassifications, subsettings and redefinitions), else by the
+     * types those specialize, in any document of the workspace. Undefined when no such type declares one. A subject
+     * the case declares itself is not considered, and the search stops at the elements of a standard library package:
+     * their subject (`VerificationCases::VerificationCase::subj`) is not one the model declares. A type that
+     * declares a specialization naming more than one element gives no subject, rather than the subject of the
+     * other specializations: which type it inherits from is not known.
+     */
+    inheritedSubjectOf(symbol: SysMLSymbol): SysMLSymbol | undefined {
+        const indexes = this.getIndexes();
+        const visited = new Set<SysMLSymbol>([symbol]);
+        let ambiguous = false;
+        const search = (type: SysMLSymbol): SysMLSymbol | undefined => {
+            if (this.resolver.hasAmbiguousGeneral(type, indexes)) {
+                ambiguous = true;
+                return undefined;
+            }
+            for (const general of this.resolver.generalsOf(type, indexes)) {
+                if (visited.has(general) || this.isInLibraryPackage(general)) continue;
+                visited.add(general);
+                const declared = this.getSymbolsForUri(general.uri)
+                    .find(s => s.kind === SysMLElementKind.SubjectUsage && s.parentId === general.symbolId);
+                const subject = declared ?? search(general);
+                if (subject) return subject;
+            }
+            return undefined;
+        };
+        const subject = search(symbol);
+        return ambiguous ? undefined : subject;
+    }
+
+    /** Whether `symbol` is, or is owned by, a library package (`library package`, `standard library package`). */
+    private isInLibraryPackage(symbol: SysMLSymbol): boolean {
+        const seen = new Set<SysMLSymbol>();
+        for (let current: SysMLSymbol | undefined = symbol; current && !seen.has(current); current = current.parentId ? this.getSymbolById(current.parentId) : undefined) {
+            if (current.isLibraryPackage) return true;
+            seen.add(current);
+        }
+        return false;
     }
 
     /**
@@ -856,13 +891,18 @@ export class SymbolTable {
     }
 
     /**
-     * The ID of the element the requirement of a verify requirement usage resolves to (SysML 7.24.2): its typing,
-     * or its shorthand reference, as a satisfy's is. Undefined for a usage with no requirement, or one that
-     * resolves to no element.
+     * The ID of the requirement a verify requirement usage verifies: the element its owned reference subsetting
+     * resolves to (`verify r;`, `verify requirement vr : Q references r;`), and otherwise the usage itself
+     * (SysML 8.3.21.7 referencedConstraint, which 8.3.24.2 redefines as verifiedRequirement), never its typing or
+     * its other specializations (`subsets`, `:>`, `redefines`). Undefined for a usage whose reference resolves to no
+     * element, and for a usage that is not a verify requirement usage.
      */
     verifiedRequirementIdOf(symbol: SysMLSymbol): string | undefined {
-        if (!symbol.verification?.requirement) return undefined;
-        return this.requirementReferenceIdOf(symbol);
+        if (!symbol.verification) return undefined;
+        const reference = referenceSubsettingOf(symbol);
+        if (!reference) return symbol.symbolId;
+        const relationship = this.registry.relationshipOf(reference);
+        return relationship ? this.resolver.resolveTarget(relationship, this.getIndexes()).targetId : undefined;
     }
 
     /**
@@ -885,8 +925,7 @@ export class SymbolTable {
      * whatever the order of its `references` clause.
      */
     private requirementReferenceIdOf(symbol: SysMLSymbol): string | undefined {
-        const specializations = symbol.ownedSpecializations ?? [];
-        const specialization = specializations.find(s => s.kind === 'typing') ?? specializations.find(s => s.kind === 'referenceSubsetting');
+        const specialization = symbol.ownedSpecializations?.find(s => s.kind === 'typing') ?? referenceSubsettingOf(symbol);
         const relationship = specialization ? this.registry.relationshipOf(specialization) : undefined;
         return relationship ? this.resolver.resolveTarget(relationship, this.getIndexes()).targetId : undefined;
     }

@@ -565,3 +565,11 @@ export function verifyingCaseOf(verify: SysMLSymbol, lookup: (symbolId: string) 
         ? verificationCase
         : undefined;
 }
+
+/**
+ * The owned reference subsetting of a usage (SysML 8.3.21.7 `ownedReferenceSubsetting`): the `references` clause or
+ * the shorthand reference of a satisfy or verify requirement usage. Undefined for a usage without one.
+ */
+export function referenceSubsettingOf(symbol: SysMLSymbol): OwnedSpecialization | undefined {
+    return symbol.ownedSpecializations?.find(s => s.kind === 'referenceSubsetting');
+}
