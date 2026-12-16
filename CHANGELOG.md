@@ -9,10 +9,12 @@
 ### Fixed
 
 - A succession usage's declared type is checked like any usage's type: an undefined type gives the "not defined" warning, named or anonymous (SysML 8.2.2.13.3, 8.3.13.6).
+- Definition and hover resolve names inside the body of a shorthand succession that declares its target (`then action x { … }`), as they do in the body of any action. Before, the succession took the name lookup away from the action it declares.
+- A `perform action` that only names an action of the diagram (`perform action a;`) is one node of the owner's diagram, not two (SysML 7.17.2).
 
 ### Changed
 
-- An anonymous succession, SysML or KerML, has no name in `sysml/model` (KerML 8.3.2.1.2): its `displayName` is its ends (`a→b`), or, for a KerML succession with a type, its type. Before, its name was its ends.
+- An anonymous succession, SysML or KerML, has no name in `sysml/model` (KerML 8.3.2.1.2): its `displayName` is its ends (`a→b`), or, for a KerML succession with a type, its type; a succession that does not name its ends is shown by its declaration without the body. Before, its name was its ends, and the display name could contain the body.
 
 ## [0.51.0]
 
