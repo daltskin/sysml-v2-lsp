@@ -899,6 +899,40 @@ package Test {
             expect(flows.map(f => [f.from, f.to])).toEqual(expect.arrayContaining([['a', 'b'], ['a', 'c'], ['start', 'a'], ['b', 'done'], ['c', 'done']]));
         });
 
+        it('takes the source of a then from the nearest occurrence before it: the action a first item names, or the last one declared (SysML 7.17.4)', async () => {
+            const model = await getModelForText(`
+package Test {
+    action def Ride {
+        action mount; action pedal; action steer; action dismount;
+        first mount;
+        then pedal;
+        then steer;
+        then dismount;
+    }
+    action def Declared {
+        action x; action y;
+        then x;
+        then y;
+    }
+    action def Loose {
+        action p; action q; action r;
+        first p;
+        action s;
+        then q;
+        then r;
+    }
+}
+`, ['relationships']);
+            const ends = model.relationships!.filter(r => r.type === 'succession').map(r => `${r.source}->${r.target}`);
+            // A `then` naming an action is no occurrence, so `steer` and `dismount` follow `mount` like `pedal`.
+            expect(ends).toEqual(expect.arrayContaining(['mount->pedal', 'mount->steer', 'mount->dismount']));
+            // Without a `first` item, the last action declared before them.
+            expect(ends).toEqual(expect.arrayContaining(['y->x', 'y->y']));
+            // An action declared after `first p;` is the nearest occurrence.
+            expect(ends).toEqual(expect.arrayContaining(['s->q', 's->r']));
+            expect(ends).not.toContain('p->q');
+        });
+
         it('gives the branches of a decide (SysML 7.17.3, 7.17.5) from the parse tree, on one line or several', async () => {
             const oneLine = await getModelForText(`
 package Test {
@@ -1085,14 +1119,11 @@ package Test {
 package Test {
     action def ToastBread {
         action lowerBread;
-        action heatElements;
-        action monitorTime;
-        action raiseToast;
 
         first lowerBread;
-        then heatElements;
-        then monitorTime;
-        then raiseToast;
+        then action heatElements;
+        then action monitorTime;
+        then action raiseToast;
     }
 }
 `, ['activityDiagrams']);
@@ -1105,14 +1136,11 @@ package Test {
 
             const flows = diagram!.flows;
             // Should have complete chain with synthetic start/done
-            // Each `then` is a succession from the action `first` names, a succession not being an occurrence (SysML 7.17.4).
-            expect(flows.find(f => f.from === 'start' && f.to === 'lowerBread')).toBeDefined();
-            expect(flows.find(f => f.from === 'lowerBread' && f.to === 'heatElements')).toBeDefined();
-            expect(flows.find(f => f.from === 'lowerBread' && f.to === 'monitorTime')).toBeDefined();
-            expect(flows.find(f => f.from === 'lowerBread' && f.to === 'raiseToast')).toBeDefined();
-            expect(flows.find(f => f.from === 'heatElements' && f.to === 'done')).toBeDefined();
-            expect(flows.find(f => f.from === 'monitorTime' && f.to === 'done')).toBeDefined();
-            expect(flows.find(f => f.from === 'raiseToast' && f.to === 'done')).toBeDefined();
+            // `then action x;` declares `x`, the nearest occurrence for the next `then`: a strict order (SysML 7.17.4).
+            expect(flows.map(f => `${f.from}->${f.to}`).sort()).toEqual([
+                'heatElements->monitorTime', 'lowerBread->heatElements', 'monitorTime->raiseToast',
+                'raiseToast->done', 'start->lowerBread',
+            ]);
         });
 
         it('should include synthetic start and done action nodes', async () => {
@@ -1487,24 +1515,19 @@ package ToasterSystem {
         out item toast : Toast;
 
         action lowerBread;
-        action heatElements;
-        action monitorTime;
-        action raiseToast;
 
         first lowerBread;
-        then heatElements;
-        then monitorTime;
-        then raiseToast;
+        then action heatElements;
+        then action monitorTime;
+        then action raiseToast;
     }
 
     action def CleanToaster {
         action removeTray;
-        action emptyTray;
-        action replaceTray;
 
         first removeTray;
-        then emptyTray;
-        then replaceTray;
+        then action emptyTray;
+        then action replaceTray;
     }
 
     part def Bread;
@@ -1521,12 +1544,11 @@ package ToasterSystem {
             expect(toast!.flows.length).toBeGreaterThanOrEqual(5); // start + 4 chain edges + done
             expect(toast!.flows.find(f => f.from === 'start' && f.to === 'lowerBread')).toBeDefined();
             expect(toast!.flows.find(f => f.from === 'lowerBread' && f.to === 'heatElements')).toBeDefined();
-            // Each `then` is a succession from the action `first` names, a succession not being an occurrence (SysML 7.17.4).
-            expect(toast!.flows.find(f => f.from === 'lowerBread' && f.to === 'monitorTime')).toBeDefined();
-            expect(toast!.flows.find(f => f.from === 'lowerBread' && f.to === 'raiseToast')).toBeDefined();
-            expect(toast!.flows.find(f => f.from === 'heatElements' && f.to === 'done')).toBeDefined();
-            expect(toast!.flows.find(f => f.from === 'monitorTime' && f.to === 'done')).toBeDefined();
+            // `then action x;` declares `x`, the nearest occurrence for the next `then`: a strict order (SysML 7.17.4).
+            expect(toast!.flows.find(f => f.from === 'heatElements' && f.to === 'monitorTime')).toBeDefined();
+            expect(toast!.flows.find(f => f.from === 'monitorTime' && f.to === 'raiseToast')).toBeDefined();
             expect(toast!.flows.find(f => f.from === 'raiseToast' && f.to === 'done')).toBeDefined();
+            expect(toast!.flows.find(f => f.from === 'lowerBread' && f.to === 'monitorTime')).toBeUndefined();
 
             // CleanToaster flows
             const clean = diagrams.find(d => d.name === 'CleanToaster');
@@ -1534,9 +1556,9 @@ package ToasterSystem {
             expect(clean!.flows.length).toBeGreaterThanOrEqual(4); // start + 3 chain edges + done
             expect(clean!.flows.find(f => f.from === 'start' && f.to === 'removeTray')).toBeDefined();
             expect(clean!.flows.find(f => f.from === 'removeTray' && f.to === 'emptyTray')).toBeDefined();
-            expect(clean!.flows.find(f => f.from === 'removeTray' && f.to === 'replaceTray')).toBeDefined();
-            expect(clean!.flows.find(f => f.from === 'emptyTray' && f.to === 'done')).toBeDefined();
+            expect(clean!.flows.find(f => f.from === 'emptyTray' && f.to === 'replaceTray')).toBeDefined();
             expect(clean!.flows.find(f => f.from === 'replaceTray' && f.to === 'done')).toBeDefined();
+            expect(clean!.flows.find(f => f.from === 'removeTray' && f.to === 'replaceTray')).toBeUndefined();
 
             // Verify synthetic nodes
             expect(toast!.actions.find(a => a.name === 'start' && a.type === 'initial')).toBeDefined();
@@ -4387,7 +4409,7 @@ package M {
 `, ['elements', 'relationships']);
                 const owner = model.elements![0].children.find((e: any) => e.name === 'A')!;
                 const names = owner.children.filter((e: any) => e.type === 'succession').map((e: any) => e.displayName);
-                // A succession is not an occurrence: `then b;` does not make b the source of the conditional ones (SysML 7.17.4).
+                // A succession is not an occurrence: `then b;` does not make b the source of the conditional ones.
                 expect(names).toEqual(['a→b', 'a→c', 'a→b']);
                 expect(model.relationships!.filter(r => r.type === 'succession')
                     .map(r => ({ source: r.source, target: r.target, language: r.language }))).toEqual([
@@ -4395,6 +4417,25 @@ package M {
                     { source: 'a', target: 'c', language: 'sysml' },
                     { source: 'a', target: 'b', language: 'sysml' },
                 ]);
+            });
+
+            it('shows a shorthand that declares its target by its ends, else by its header without the body (SysML 7.17.4, KerML 8.3.2.1.2)', async () => {
+                const model = await getModelForText(`
+package M {
+    action def A {
+        action init;
+        then action x { in item i; }
+        private action loopy assign v := 1;
+        then private action whileLoop while v <= 3 { assign v := v + 1; }
+        then terminate;
+    }
+}
+`, ['elements']);
+                const owner = model.elements![0].children.find((e: any) => e.name === 'A')!;
+                const successions = owner.children.filter((e: any) => e.type === 'succession');
+                // An anonymous succession has no name; its display name is its ends, or its header when an end is no element.
+                expect(successions.map((e: any) => e.name)).toEqual(['', '', '']);
+                expect(successions.map((e: any) => e.displayName)).toEqual(['init→x', 'then private action whileLoop while v <= 3', 'then terminate']);
             });
 
             it('gives a named then decide shorthand a succession element and relationship from the action before it to the decision, and on to each branch (SysML 7.17.3, 7.17.4, 7.17.5)', async () => {
@@ -5002,6 +5043,30 @@ package P {
 `, ['activityDiagrams']);
             const diagram = model.activityDiagrams!.find(d => d.name === 'p');
             expect(diagram?.flows.map(f => `${f.from}->${f.to}`).sort()).toEqual(['q1->q2', 'q2->done', 'start->q1'].sort());
+        });
+
+        it('lists a perform action that only names an action of the diagram once, as that action (SysML 7.17.2)', async () => {
+            const model = await getModelForText(`
+package P {
+    action def A {
+        action body;
+        action loop {
+            then perform body;
+        }
+        action other;
+        perform other;
+        perform action own;
+        perform notDeclared;
+    }
+}
+`, ['activityDiagrams']);
+            const owner = model.activityDiagrams!.find(d => d.name === 'A')!;
+            const names = owner.actions.map(a => a.name);
+            // `body` and `other` are each one node; `own` declares a performed action of its own; `notDeclared` names no action.
+            expect(names.filter(n => n === 'body')).toHaveLength(1);
+            expect(names.filter(n => n === 'other')).toHaveLength(1);
+            expect(names.filter(n => n === 'own')).toHaveLength(1);
+            expect(names.filter(n => n === 'notDeclared')).toHaveLength(1);
         });
 
         it('lists a perform action with successions as a node of its owner', async () => {

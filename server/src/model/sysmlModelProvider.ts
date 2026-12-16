@@ -1095,6 +1095,10 @@ export class SysMLModelProvider {
                 // An unnamed decision (`decide;`) is taken from the action's text below (D1), under the name
                 // its flows refer to (`decide`). An unnamed fork, join or merge is listed under its keyword.
                 if (controlType === 'decision' && isAnonymous(child)) continue;
+                // `perform a;` names an action of this diagram (SysML 7.17.2): `a` is its node, and a second node
+                // with the same name would make a flow to it ambiguous. A perform action with successions of its own keeps its node.
+                const performedId = child.controlFlows?.length ? undefined : symbolTable.performedActionIdOf(child);
+                if (performedId !== undefined && children.some(c => c.symbolId === performedId && isActionNodeKind(c.kind))) continue;
                 if (isActionNodeKind(child.kind) ||
                     controlType !== undefined) {
                     // The node type is the element kind: fork, join, merge and decision nodes are their own

@@ -807,6 +807,17 @@ export class SymbolTable {
     }
 
     /**
+     * The ID of the action a perform action usage performs (SysML 7.17.2): the element its reference subsetting
+     * (`perform a;`) resolves to. Undefined for one that declares its own name, and for one that names no element.
+     */
+    performedActionIdOf(symbol: SysMLSymbol): string | undefined {
+        if (symbol.kind !== SysMLElementKind.PerformActionUsage || symbol.namingReference === undefined) return undefined;
+        const specialization = symbol.ownedSpecializations?.find(s => s.kind === 'referenceSubsetting');
+        const relationship = specialization ? this.registry.relationshipOf(specialization) : undefined;
+        return relationship ? this.resolver.resolveTarget(relationship, this.getIndexes()).targetId : undefined;
+    }
+
+    /**
      * The ID of the element the `by` subject of a satisfy requirement usage names (SysML 7.21.4): a feature
      * chain resolved from the usage's namespace, each segment after the first as a feature of the one before
      * (SysML 7.6.1). Undefined without a subject, or when the subject names no element.
@@ -1902,7 +1913,11 @@ export class SymbolTable {
     ): string | undefined {
         if (!isDefinition(kind) && !isUsageKind(kind) && !this.isKerMLDeclaration(kind)) return undefined;
         if (transition && !(transition.source && transition.target) && this.extractTransitionTypeNames(ctx).length === 0) return undefined;
-        const declaration = this.declarationText(ctx);
+        // A succession shorthand declares its target inline (`then action a { ... }`): without both ends to show,
+        // it is shown by its header, never by a fragment of the body (SysML 7.17.4).
+        const tokens = this.declarationTokens(ctx);
+        const body = this.isSuccessionRule(ctx) ? tokens.findIndex(token => token.type === this.language.grammar.kermlToken(KerMLLexer.LBRACE)) : -1;
+        const declaration = this.tokensText(body < 0 ? tokens : tokens.slice(0, body));
         return kind === SysMLElementKind.RefUsage ? declaration ?? '' : declaration;
     }
 
@@ -2331,9 +2346,10 @@ export class SymbolTable {
 
     /**
      * The source of each succession shorthand among the items of the action body holding
-     * `ctx` (SysML 7.17.4, 7.17.5): the action or initial node before it, or the target of the
-     * unconditional succession before it. A conditional or default succession takes the source
-     * of the unconditional succession before its group, and is not the source of the next one.
+     * `ctx` (SysML 7.17.4, 7.17.5): the nearest occurrence lexically before it, which is the action a
+     * `first` item names or a declaration before it, or the node the succession before it declares. A
+     * succession is no occurrence, so a conditional or default succession, and a `then` naming an
+     * action, is not the source of the next one: several in a row share their source.
      * A shorthand whose source the body doesn't give is missing from the map.
      */
     private shorthandSources(ctx: ParserRuleContext): Map<ParserRuleContext, string> {
@@ -2351,6 +2367,7 @@ export class SymbolTable {
                 const part = bodyItem.getChild(j);
                 if (!(part instanceof ParserRuleContext)) continue;
                 if (part.ruleIndex === g.sysmlRule(SysMLv2Parser.RULE_initialNodeMember)) {
+                    // `first x;` is a member of the body naming `x`: the nearest occurrence before the `then` that follows.
                     const names: ParserRuleContext[] = [];
                     this.collectDescendantRules(part, g.kermlRule(KerMLParser.RULE_qualifiedName), names);
                     last = names[0] ? this.referenceName(names[0].getText()) : undefined;
