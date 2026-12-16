@@ -188,6 +188,7 @@ const SYSML_RULE_KINDS: RuleKinds = {
         [SysMLv2Parser.RULE_attributeUsage, SysMLElementKind.AttributeUsage],       // 215
         [SysMLv2Parser.RULE_portUsage, SysMLElementKind.PortUsage],                 // 242
         [SysMLv2Parser.RULE_connectionUsage, SysMLElementKind.ConnectionUsage],     // 245
+        [SysMLv2Parser.RULE_bindingConnectorAsUsage, SysMLElementKind.BindingConnectorAsUsage], // 249
         [SysMLv2Parser.RULE_flowDefinition, SysMLElementKind.FlowDef],              // 269
         [SysMLv2Parser.RULE_message, SysMLElementKind.FlowUsage],                   // 270
         [SysMLv2Parser.RULE_flowUsage, SysMLElementKind.FlowUsage],                 // 274

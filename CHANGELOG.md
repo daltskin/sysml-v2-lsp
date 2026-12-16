@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- A SysML binding (`bind a = b`, with or without `binding` and a name; SysML v2 7.13.3, 8.2.2.13.2) now gets an element of kind `BindingConnectorAsUsage` in `documentSymbol` and `sysml/model`, with its declaration, its two ends and a `binding` relationship between them.
+
 ## [0.51.0]
 
 ### Added
