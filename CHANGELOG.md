@@ -2,6 +2,21 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- A port definition has its conjugated port definition `P::'~P'` (SysML 7.12.3, 8.3.12.2), reported in `sysml/model` as a `conjugated` element with the original's features, directions conjugated (8.3.12.4). It takes the original's source range, so go-to-definition on `'~P'` goes to `P`, and it is no outline entry. `~P` and `P::'~P'` are the same typing (8.2.2.12 Note 2): neither is reported as `unresolved-type`, and a connection between them is compatible.
+- A feature of a conjugated port definition has the types and specializations of the original feature, nested features included (SysML 8.3.12.2), as typings and specializations of the conjugate's feature in `sysml/model`.
+- A `~X` whose `X` is in scope but is not a port definition (for example `~Pt` on a part definition, or `~A` on an action definition) is not a conjugated port typing: `sysml/model` does not report `isConjugatedPort` for it, and its `unresolved-type` message says that `Pt` is not a port definition (SysML 7.12.3, 8.3.12.3).
+
+### Added
+
+- A conjugated port typing in `sysml/model` has `isConjugatedPort: true`, and `portDefinitionId`, the `symbolId` of the port definition it is conjugated from, when its target resolves (SysML 7.12.3, 8.3.12.3).
+- A typing that names a `~`-prefixed element which is no conjugated port definition (for example a port definition declared as `'~P'`) is an `unresolved-type` error, not a conjugated typing (SysML 7.12.3, 8.3.12.3).
+
+### Changed
+
+- A conjugated port typing's target in `sysml/model` is the conjugated port definition it resolves to (`P::'~P'`), not the original port definition (`P`, previously `~P`). The conjugate has its own `symbolId`, different from the original's, which keeps its own. A consumer reads the original from the typing's `portDefinitionId` instead.
+
 ## [0.51.0]
 
 ### Added

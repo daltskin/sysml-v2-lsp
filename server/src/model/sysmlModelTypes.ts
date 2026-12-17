@@ -331,6 +331,18 @@ export interface RelationshipDTO {
     targetId?: string;
 
     /**
+     * For a conjugated port typing (`~P`, `P::'~P'`, SysML 8.3.12.3): true. Its target is then the
+     * conjugate of the port definition below.
+     */
+    isConjugatedPort?: boolean;
+
+    /**
+     * For a conjugated port typing whose target resolves: the `symbolId` of the port definition it is
+     * conjugated from (`P` for `P::'~P'`, SysML 7.12.3, 8.3.12.2), absent when the target is unresolved.
+     */
+    portDefinitionId?: string;
+
+    /**
      * Optional label for the relationship: a flow's payload type, else its
      * name; a transition's trigger; a connection's or allocation's name.
      */

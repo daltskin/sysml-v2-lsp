@@ -8,8 +8,8 @@
 
 import { resolveLibraryType } from '../library/libraryIndex.js';
 import { NamespaceResolver, SymbolIndexes } from './namespaceResolver.js';
-import { SysMLSymbol } from './sysmlElements.js';
-import { splitQualifiedName } from '../utils/identUtils.js';
+import { SysMLElementKind, SysMLSymbol } from './sysmlElements.js';
+import { conjugateBaseName, splitQualifiedName } from '../utils/identUtils.js';
 
 /**
  * Standard library types that are always available (from Kernel libraries).
@@ -81,22 +81,41 @@ export function resolveTypeName(
     resolver: NamespaceResolver,
     indexes: SymbolIndexes,
     libraryNames: Set<string>,
-): { resolved: boolean; strippedTypeName: string } {
+): { resolved: boolean; strippedTypeName: string; conjugatedBase?: string; notConjugate: boolean } {
     const kwMatch = typeName.match(/^([A-Z][A-Za-z_0-9]*?)(redefines|subsets|references|connect|bind|default|via|accept|send|flow|allocate|assign|decide|merge|join|fork)([A-Z])/);
     const strippedTypeName = kwMatch ? kwMatch[1] : typeName;
     const rootSegment = splitQualifiedName(strippedTypeName)[0];
 
-    const resolved =
-        resolver.isLocallyVisible(symbol, strippedTypeName, indexes) ||
-        STANDARD_LIBRARY_TYPES.has(strippedTypeName) ||
+    // A name written as a conjugate (its last name starts with `~`, SysML 7.12.3) that resolves to an element which
+    // is no conjugated port definition: a port definition declared with such a name, for instance. It is no
+    // conjugated typing, so it is not resolved, and the diagnostic says so.
+    const named = splitQualifiedName(strippedTypeName).at(-1)?.startsWith('~')
+        ? resolver.resolveNameFrom(symbol, strippedTypeName, indexes)
+        : undefined;
+    const notConjugate = named !== undefined && named.kind !== SysMLElementKind.ConjugatedPortDef;
+
+    // A conjugated typing whose qualifier is in scope in the document is not resolved by a library element of the same
+    // name: `A::~A` is the conjugate of the `A` in scope, and a library `A` is no port definition of it (SysML 7.5, 7.12.3).
+    const conjugatedName = splitQualifiedName(strippedTypeName).at(-1)?.startsWith('~') === true;
+    const rootInLibrary = !(conjugatedName && resolver.isLocallyVisible(symbol, rootSegment, indexes)) && (
         STANDARD_LIBRARY_TYPES.has(rootSegment) ||
         libraryNames.has(rootSegment) ||
+        resolveLibraryType(rootSegment) !== undefined);
+
+    const resolved = !notConjugate && (
+        resolver.isLocallyVisible(symbol, strippedTypeName, indexes) ||
+        STANDARD_LIBRARY_TYPES.has(strippedTypeName) ||
+        rootInLibrary ||
         isISQValueType(strippedTypeName) ||
         resolveLibraryType(strippedTypeName) !== undefined ||
-        resolveLibraryType(rootSegment) !== undefined ||
         // Names starting with lowercase are feature references (subsettings
         // via :>), not type references — don't flag them as unresolved types.
-        (strippedTypeName.charCodeAt(0) >= 97 && strippedTypeName.charCodeAt(0) <= 122);
+        (strippedTypeName.charCodeAt(0) >= 97 && strippedTypeName.charCodeAt(0) <= 122));
 
-    return { resolved, strippedTypeName };
+    // A conjugated port typing whose port definition is visible but is no port definition (SysML 7.12.3: only a
+    // port definition has a conjugate, 8.3.12.3): the name is returned, so the diagnostic can say why.
+    const base = resolved ? undefined : conjugateBaseName(strippedTypeName);
+    const conjugatedBase = base !== undefined && resolver.isLocallyVisible(symbol, base, indexes) ? base : undefined;
+
+    return { resolved, strippedTypeName, conjugatedBase, notConjugate };
 }

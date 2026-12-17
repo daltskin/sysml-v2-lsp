@@ -84,6 +84,7 @@ export const SysMLElementKind = {
     AttributeDef: kindOf('attribute def', 'AttributeDefinition', 'definition'),
     AttributeUsage: kindOf('attribute', 'AttributeUsage', 'usage'),
     PortDef: kindOf('port def', 'PortDefinition', 'definition'),
+    ConjugatedPortDef: kindOf('conjugated', 'ConjugatedPortDefinition', 'other'),
     PortUsage: kindOf('port', 'PortUsage', 'usage'),
     ConnectionDef: kindOf('connection def', 'ConnectionDefinition', 'definition'),
     ConnectionUsage: kindOf('connection', 'ConnectionUsage', 'usage'),
@@ -211,6 +212,13 @@ export interface SysMLSymbol {
     selectionRange: Range;
     /** The range of the short name its own declaration writes (`<w>`'s `w`); absent without one. */
     shortNameRange?: Range;
+    /**
+     * A conjugate of a port definition, which the standard implies without text of its own: the
+     * conjugated port definition (SysML 7.12.3, 8.3.12.2) and the conjugated features it has
+     * (8.3.12.4). Its ranges are the original's.
+     * It is reported in `sysml/model`, but is no outline entry or navigation symbol of its own.
+     */
+    conjugated?: boolean;
     /** The URI of the document containing this symbol */
     uri: string;
     /** The type this symbol specializes (e.g., "Vehicle" in "part car : Vehicle") */

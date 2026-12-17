@@ -17,7 +17,9 @@ export class DocumentSymbolProvider {
     provideDocumentSymbols(params: DocumentSymbolParams): DocumentSymbol[] {
         // The workspace symbol table's: a usage named after a feature in another
         // document is named after it, and named again when that document changes.
-        const symbols = this.documentManager.getWorkspaceSymbolTable().getSymbolsForUri(params.textDocument.uri);
+        // Conjugates (SysML 8.3.12.2 conjugated port definitions and their features) have no text of their own.
+        const symbols = this.documentManager.getWorkspaceSymbolTable().getSymbolsForUri(params.textDocument.uri)
+            .filter(sym => !sym.conjugated);
 
         // Build hierarchical structure
         return this.buildHierarchy(symbols);

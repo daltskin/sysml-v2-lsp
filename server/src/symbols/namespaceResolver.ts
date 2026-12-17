@@ -448,8 +448,8 @@ export class NamespaceResolver {
     /**
      * The element a relationship of the registry targets (SysML 7.2.3
      * `target`), cached per `indexes`; none when its target is unresolved or
-     * ambiguous, or a conjugated port typing (`~P`), whose conjugated port
-     * definition the server records no element for.
+     * ambiguous. A conjugated port typing (`~P`, `P::'~P'`) targets the conjugate
+     * owned by `P` (SysML 7.12.3), which is an element like any other.
      */
     resolveTarget(relationship: RegistryRelationship, indexes: SymbolIndexes): TargetResolution {
         const cache = this.cacheOf(indexes);
@@ -518,7 +518,7 @@ export class NamespaceResolver {
             return segments[segments.length - 1];
         }
         const chain = relationship.chain;
-        if (!chain || chain.length === 0 || relationship.conjugated) return { ambiguous: false };
+        if (!chain || chain.length === 0) return { ambiguous: false };
         const [first] = chain;
         const single = chain.length === 1;
         if ((relationship.kind === 'typing' || relationship.kind === 'specializes') && single) {
