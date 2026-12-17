@@ -3157,6 +3157,115 @@ package Demo {
                 expect(typingOf('pe').portDefinitionId).toBeUndefined();
             });
 
+            it('does not mark a subsetting of a conjugate as a conjugated typing (SysML 8.3.12.3 is a typing only)', async () => {
+                const model = await getModelForText(`
+package Demo {
+    port def P { in x : ScalarValues::Real; }
+    part p { port pf :> P::'~P'; }
+}
+`, ['elements']);
+                const subsetting = (find(model, ['Demo', 'p', 'pf']).relationships as any[])
+                    .find(r => r.type === 'subsetting');
+                expect(subsetting.targetId).toBe(find(model, ['Demo', 'P', '~P']).symbolId);
+                expect(subsetting.isConjugatedPort).toBeUndefined();
+                expect(subsetting.portDefinitionId).toBeUndefined();
+            });
+
+            it('types a usage by the conjugate of a port definition written by its short name (SysML 8.2.2.12 Note 2)', async () => {
+                const model = await getModelForText(`
+package Demo {
+    port def <sP> P { in x : ScalarValues::Real; }
+    part p { port s : ~sP; }
+}
+`, ['elements']);
+                const typing = (find(model, ['Demo', 'p', 's']).relationships as any[]).find(r => r.type === 'typing');
+                expect(typing).toMatchObject({ isConjugatedPort: true, targetId: find(model, ['Demo', 'P', '~P']).symbolId, portDefinitionId: find(model, ['Demo', 'P']).symbolId });
+            });
+
+            it('redefines the conjugate of an inherited feature by the conjugate of that feature, not by itself (SysML 8.3.12.2, 8.2.3.5.1)', async () => {
+                const model = await getModelForText(`
+package Demo {
+    port def G { in g : ScalarValues::Real; }
+    port def P :> G { out item :>> g; }
+}
+`, ['elements']);
+                const redefinition = (find(model, ['Demo', 'P', '~P', 'g']).relationships as any[]).find(r => r.type === 'redefinition');
+                expect(redefinition.targetId).toBe(find(model, ['Demo', 'G', '~G', 'g']).symbolId);
+                expect(redefinition.targetId).not.toBe(find(model, ['Demo', 'P', '~P', 'g']).symbolId);
+            });
+
+            // The target of a subsetting's `targetId`, read from the usage's own relationships (SysML 7.9.5, 8.2.2.12).
+            const subsettingTargetId = (model: any, path: string[]) => (find(model, path).relationships as any[])
+                .find(r => r.type === 'subsetting')?.targetId;
+
+            it('gives a conjugate the features it inherits from the original\'s general, conjugated (SysML 8.3.12.2)', async () => {
+                const model = await getModelForText(`
+package Demo {
+    port def Base { in item a : Anything; }
+    port def Mid :> Base { in item m : Anything; }
+    port def Der :> Mid { in item b : Anything; }
+    part def H { port u : ~Der { in item c :> a; in item d :> m; in item e :> b; in item f :> nosuch; } }
+}
+`, ['elements']);
+                expect(find(model, ['Demo', 'Base', '~Base', 'a']).attributes['direction']).toBe('out');
+                expect(subsettingTargetId(model, ['Demo', 'H', 'u', 'c'])).toBe(find(model, ['Demo', 'Base', '~Base', 'a']).symbolId);
+                expect(subsettingTargetId(model, ['Demo', 'H', 'u', 'd'])).toBe(find(model, ['Demo', 'Mid', '~Mid', 'm']).symbolId);
+                expect(subsettingTargetId(model, ['Demo', 'H', 'u', 'e'])).toBe(find(model, ['Demo', 'Der', '~Der', 'b']).symbolId);
+                expect(subsettingTargetId(model, ['Demo', 'H', 'u', 'f'])).toBeUndefined();
+            });
+
+            it('gives a conjugate of a diamond or of several generals the features of each general once (SysML 8.3.12.2)', async () => {
+                const model = await getModelForText(`
+package Demo {
+    port def A { in item a : Anything; }
+    port def B :> A { in item b : Anything; }
+    port def C :> A { in item c : Anything; }
+    port def D :> B, C { in item d : Anything; }
+    port def Q1 { in item q1 : Anything; }
+    port def Q2 { in item q2 : Anything; }
+    port def X :> Q1, Q2 { in item x : Anything; }
+    part def H { port u : ~D { in item p :> a; } port v : ~X { in item r :> q1; in item s :> q2; } }
+}
+`, ['elements']);
+                expect(subsettingTargetId(model, ['Demo', 'H', 'u', 'p'])).toBe(find(model, ['Demo', 'A', '~A', 'a']).symbolId);
+                expect(subsettingTargetId(model, ['Demo', 'H', 'v', 'r'])).toBe(find(model, ['Demo', 'Q1', '~Q1', 'q1']).symbolId);
+                expect(subsettingTargetId(model, ['Demo', 'H', 'v', 's'])).toBe(find(model, ['Demo', 'Q2', '~Q2', 'q2']).symbolId);
+            });
+
+            it('resolves a feature inherited by a conjugate through a cycle of generals, and does not loop (SysML 8.3.12.2)', async () => {
+                const model = await getModelForText(`
+package Demo {
+    port def Cy1 :> Cy3 { in item a : Anything; }
+    port def Cy2 :> Cy1 { in item b : Anything; }
+    port def Cy3 :> Cy2 { in item c : Anything; }
+    part def H { port u : ~Cy3 { in item k :> a; } }
+}
+`, ['elements']);
+                expect(subsettingTargetId(model, ['Demo', 'H', 'u', 'k'])).toBe(find(model, ['Demo', 'Cy1', '~Cy1', 'a']).symbolId);
+            });
+
+            it('resolves a feature of a general declared after the usage (SysML 8.3.12.2)', async () => {
+                const model = await getModelForText(`
+package Demo {
+    part def H { port u : ~Der { in item p :> a; } }
+    port def Der :> Base { in item b : Anything; }
+    port def Base { in item a : Anything; }
+}
+`, ['elements']);
+                expect(subsettingTargetId(model, ['Demo', 'H', 'u', 'p'])).toBe(find(model, ['Demo', 'Base', '~Base', 'a']).symbolId);
+            });
+
+            it('gives a conjugate\'s own redefinition of an inherited feature the place of the inherited one (SysML 8.3.12.2)', async () => {
+                const model = await getModelForText(`
+package Demo {
+    port def Base { in item a : Anything; }
+    port def Der :> Base { in item a : Anything; }
+    part def H { port u : ~Der { in item p :> a; } }
+}
+`, ['elements']);
+                expect(subsettingTargetId(model, ['Demo', 'H', 'u', 'p'])).toBe(find(model, ['Demo', 'Der', '~Der', 'a']).symbolId);
+            });
+
             it('gives each feature of a conjugate the types and specializations of the original, nested ones too (SysML 7.12.3, 8.3.12.2)', async () => {
                 const model = await getModelForText(`
 package Demo {

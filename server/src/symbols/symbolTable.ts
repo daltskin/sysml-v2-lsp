@@ -1176,6 +1176,11 @@ export class SymbolTable {
     private addConjugatedPortDefinition(port: SysMLSymbol, descendants: SysMLSymbol[], uri: string): void {
         if (!port.name) return;
         const conjugate = this.conjugateSymbol(port, `~${port.name}`, SysMLElementKind.ConjugatedPortDef, port, undefined);
+        // The conjugate inherits all the features of the original, the inherited ones included (SysML 8.3.12.2): it
+        // specializes the conjugate of each general, through which those features reach it with their directions reversed.
+        const generals = (port.ownedSpecializations ?? []).filter((specialization): specialization is OwnedSpecialization & { chain: ReferenceChain } =>
+            specialization.kind === 'specializes' && specialization.chain !== undefined);
+        if (generals.length > 0) conjugate.ownedSpecializations = generals.map(general => this.conjugatedGeneral(general));
         this.owners.set(conjugate, port);
         this.registerSymbol(conjugate, uri);
         const copies = new Map<SysMLSymbol, SysMLSymbol>([[port, conjugate]]);
@@ -1198,6 +1203,18 @@ export class SymbolTable {
             this.owners.set(copy, copyOwner);
             this.registerSymbol(copy, uri);
         }
+    }
+
+    /**
+     * The specialization of a conjugated port definition to the conjugate of `general`: the general's written name
+     * with `~` appended to its last name, as `P::'~P'` names the conjugate of `P` (SysML 8.2.2.12 Note 2).
+     */
+    private conjugatedGeneral(general: OwnedSpecialization & { chain: ReferenceChain }): OwnedSpecialization {
+        const last = general.chain.length - 1;
+        const chain = general.chain.map((segment, i) => i < last
+            ? segment
+            : { ...segment, names: [...segment.names, `~${segment.names[segment.names.length - 1]}`] });
+        return { ...general, chain, target: joinReference(chain, false, this.language.reservedKeywords) };
     }
 
     /**
@@ -2423,11 +2440,12 @@ export class SymbolTable {
         const chain = written.map(({ global, names }) => ({ global, names: names.map(decodeName) }));
         // SysML 8.2.2.12 Note 2: `~A::B::C` is resolved as `A::B::C::'~C'`, and `P::'~P'` names the same
         // conjugated port definition (7.12.3), so both are a conjugated port typing with that chain.
+        // Only the production decides it: a quoted name such as `'~P'` is a plain typing (SysML 7.2.2).
         const last = chain[chain.length - 1];
-        if (g.is(ctx, g.sysmlRule(SysMLv2Parser.RULE_conjugatedPortTyping))) {
+        const conjugated = g.is(ctx, g.sysmlRule(SysMLv2Parser.RULE_conjugatedPortTyping));
+        if (conjugated) {
             last.names = [...last.names, `~${last.names[last.names.length - 1]}`];
         }
-        const conjugated = last.names[last.names.length - 1].startsWith('~');
         return { target: joinReference(chain, false, this.language.reservedKeywords), chain, conjugated };
     }
 

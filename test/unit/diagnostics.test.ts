@@ -4814,17 +4814,14 @@ package Demo {
         ]);
     });
 
-    it('reports an error for a typing named \'~P\' that is a port definition, not a conjugate of one', async () => {
+    it('reports no error for a typing named \'~P\' that is a port definition of that name: a plain typing (SysML 7.2.2)', async () => {
         const diags = await getSemanticDiagnostics(`
 package Demo {
     port def '~P' { in x : ScalarValues::Real; }
     part c { port p : '~P'; }
 }
 `);
-        const typing = diags.filter(d => d.code === 'unresolved-type');
-        expect(typing.map(d => [d.severity, d.message])).toEqual([
-            [1, "Type '~P' names an element that is not a conjugated port definition"],
-        ]);
+        expect(diags.filter(d => d.code === 'unresolved-type')).toEqual([]);
     });
 
     it('reports a conjugate of an action or item definition in scope', async () => {

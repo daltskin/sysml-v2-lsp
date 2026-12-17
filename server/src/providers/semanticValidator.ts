@@ -241,19 +241,8 @@ export class SemanticValidator {
     ): Diagnostic[] {
         if (!symbol.typeName) return [];
 
-        const { resolved, strippedTypeName: typeName, conjugatedBase, notConjugate } =
+        const { resolved, strippedTypeName: typeName, conjugatedBase } =
             resolveTypeName(symbol.typeName, symbol, this.namespaceResolver, indexes, libraryNames);
-        // A name written as a conjugate that is no conjugated port definition is an error, not a warning (SysML 7.12.3).
-        if (notConjugate) {
-            return [{
-                severity: DiagnosticSeverity.Error,
-                range: symbol.selectionRange,
-                message: `Type '${typeName}' names an element that is not a conjugated port definition`,
-                source: 'sysml',
-                code: 'unresolved-type',
-                data: { typeName, elementName: nameText(symbol), symbolId: symbol.symbolId },
-            }];
-        }
         if (resolved) return [];
 
         const isMandatory = symbol.multiplicityRange &&

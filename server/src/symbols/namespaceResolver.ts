@@ -523,19 +523,40 @@ export class NamespaceResolver {
         const single = chain.length === 1;
         if ((relationship.kind === 'typing' || relationship.kind === 'specializes') && single) {
             const start = first.global ? GLOBAL_NAMESPACE : this.owningScope(declaring, indexes);
+            // A conjugated typing `~Q` is the conjugate of the port definition its qualifier names (SysML 8.2.2.12 Note 2),
+            // found through that port definition's own members, so a short name (`~sP`) gives the same conjugate as `~P`.
+            if (relationship.kind === 'typing' && relationship.conjugated) {
+                const conjugate = this.conjugateOfPort(first.names, start, this.namedAfter(declaring), indexes);
+                if (conjugate) return { symbol: conjugate, ambiguous: false };
+            }
             const segments = this.resolveSegments(start, first.names, indexes, this.namedAfter(declaring), 'general');
             return segments[segments.length - 1];
         }
         // A redefinition declared on its own names its redefined feature from its namespace, as its specific.
         if (relationship.kind === 'redefinition' && single && !first.global && !relationship.specific) {
-            // KerML 8.2.3.5.1: a feature of a type redefines one of its owner's generals' features.
+            // KerML 8.2.3.5.1: a feature of a type redefines one of its owner's generals' features. A conjugate's own
+            // features are copies of its original's, so the conjugate is such a type too (SysML 8.3.12.2).
             const owningType = owner.ownerId === undefined ? undefined : indexes.registry.getElement(owner.ownerId);
             const owningSymbol = owningType && this.symbolOf(owningType, indexes);
-            if (owningSymbol && isType(owningSymbol.kind)) {
+            if (owningSymbol && (isType(owningSymbol.kind) || owningSymbol.kind === SysMLElementKind.ConjugatedPortDef)) {
                 return this.resolveRedefinedFeature(owningSymbol, joinQualifiedName(first.names), indexes);
             }
         }
         return this.resolveChain(declaring, chain, indexes);
+    }
+
+    /**
+     * The conjugate of the port definition that a conjugated typing's qualifier names (SysML 7.12.3, 8.3.12.3), found
+     * among that port definition's own members. Undefined when the qualifier names no port definition, so the typing
+     * is resolved as written.
+     */
+    private conjugateOfPort(names: readonly string[], start: NamespaceScope | undefined, excluding: SysMLSymbol | undefined, indexes: SymbolIndexes): SysMLSymbol | undefined {
+        const qualifier = names.slice(0, -1);
+        if (qualifier.length === 0) return undefined;
+        const segments = this.resolveSegments(start, qualifier, indexes, excluding, 'general');
+        const port = segments[segments.length - 1]?.symbol;
+        if (port?.kind !== SysMLElementKind.PortDef) return undefined;
+        return this.ownedMembersOf(port, indexes).find(member => member.kind === SysMLElementKind.ConjugatedPortDef);
     }
 
     /**
@@ -1042,7 +1063,8 @@ export class NamespaceResolver {
         for (const id of scope.ownedElementIds) addOwned(indexes.registry.getElement(id)!);
 
         const owner = this.symbolOf(scope, indexes);
-        if (owner && isType(owner.kind)) this.addInheritedMembers(owner, scope, indexes, addMember);
+        // A conjugated port definition inherits the features of its original, as a type does (SysML 8.3.12.2).
+        if (owner && (isType(owner.kind) || owner.kind === SysMLElementKind.ConjugatedPortDef)) this.addInheritedMembers(owner, scope, indexes, addMember);
         // An owned or inherited membership hides an imported one of the same name (KerML 7.2.5.4,
         // 7.3.2.1). Imports of every declaration, each resolved from the document declaring it;
         // SysML 7.5.4: a package's `filter` applies to every import of that package.

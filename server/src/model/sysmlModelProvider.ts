@@ -474,11 +474,12 @@ export class SysMLModelProvider {
      */
     private specializationRelationships(symbol: SysMLSymbol, context: ModelContext): RelationshipDTO[] {
         return (symbol.ownedSpecializations ?? []).map(specialization => {
-            const { kind, target, notation, specific, conjugated } = specialization;
+            const { kind, target, notation, specific } = specialization;
             const targetId = context.targetIdOf(specialization);
             // A relationship declared on its own relates its specific, not itself (KerML 8.3.3.1.8).
             const sourceId = specific ? context.specificIdOf(specialization) : symbol.symbolId;
-            const portDefinitionId = conjugated ? context.portDefinitionIdOf(specialization) : undefined;
+            // Decided by the resolved target alone: `~P` and `P::'~P'` both type by the conjugate (SysML 8.3.12.3).
+            const portDefinitionId = kind === 'typing' ? context.portDefinitionIdOf(specialization) : undefined;
             return {
                 type: kind,
                 language: specializationLanguage(specialization),
@@ -1336,18 +1337,9 @@ export class SysMLModelProvider {
 
             // Check for unresolved type references (check all typeNames)
             for (const tn of symbol.typeNames) {
-                const { resolved, strippedTypeName, conjugatedBase, notConjugate } =
+                const { resolved, strippedTypeName, conjugatedBase } =
                     resolveTypeName(tn, symbol, resolver, workspaceIndexes, libraryNames);
-                if (notConjugate) {
-                    diagnostics.push({
-                        code: 'unresolved-type',
-                        message: `Type '${strippedTypeName}' names an element that is not a conjugated port definition`,
-                        severity: 'error',
-                        range: this.rangeToDTO(symbol.selectionRange),
-                        elementName: nameText(symbol),
-                        id: symbol.symbolId,
-                    });
-                } else if (!resolved) {
+                if (!resolved) {
                     diagnostics.push({
                         code: 'unresolved-type',
                         message: `Type '${strippedTypeName}' could not be resolved in the current scope` +

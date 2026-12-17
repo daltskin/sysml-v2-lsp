@@ -8,7 +8,7 @@
 
 import { resolveLibraryType } from '../library/libraryIndex.js';
 import { NamespaceResolver, SymbolIndexes } from './namespaceResolver.js';
-import { SysMLElementKind, SysMLSymbol } from './sysmlElements.js';
+import { SysMLSymbol } from './sysmlElements.js';
 import { conjugateBaseName, splitQualifiedName } from '../utils/identUtils.js';
 
 /**
@@ -81,20 +81,11 @@ export function resolveTypeName(
     resolver: NamespaceResolver,
     indexes: SymbolIndexes,
     libraryNames: Set<string>,
-): { resolved: boolean; strippedTypeName: string; conjugatedBase?: string; notConjugate: boolean } {
+): { resolved: boolean; strippedTypeName: string; conjugatedBase?: string } {
     const kwMatch = typeName.match(/^([A-Z][A-Za-z_0-9]*?)(redefines|subsets|references|connect|bind|default|via|accept|send|flow|allocate|assign|decide|merge|join|fork)([A-Z])/);
     const strippedTypeName = kwMatch ? kwMatch[1] : typeName;
     const rootSegment = splitQualifiedName(strippedTypeName)[0];
-
-    // A conjugated port typing of a port usage (SysML 8.3.12.3) whose name is written as a conjugate (its last name starts
-    // with `~`) but resolves to an element that is no conjugated port definition, such as a port definition declared with
-    // that name: it is no conjugated typing, so it is not resolved, and the diagnostic says so. Other typings may name any
-    // element, `~` included (SysML 7.2.2), so only a port usage's typing is checked.
     const conjugatedName = splitQualifiedName(strippedTypeName).at(-1)?.startsWith('~') === true;
-    const named = conjugatedName && symbol.kind === SysMLElementKind.PortUsage && symbol.language === 'sysml'
-        ? resolver.resolveNameFrom(symbol, strippedTypeName, indexes)
-        : undefined;
-    const notConjugate = named !== undefined && named.kind !== SysMLElementKind.ConjugatedPortDef;
 
     // A conjugated typing whose qualifier is in scope in the document is not resolved by a library element of the same
     // name: `A::~A` is the conjugate of the `A` in scope, and a library `A` is no port definition of it (SysML 7.5, 7.12.3).
@@ -103,7 +94,7 @@ export function resolveTypeName(
         libraryNames.has(rootSegment) ||
         resolveLibraryType(rootSegment) !== undefined);
 
-    const resolved = !notConjugate && (
+    const resolved = (
         resolver.isLocallyVisible(symbol, strippedTypeName, indexes) ||
         STANDARD_LIBRARY_TYPES.has(strippedTypeName) ||
         rootInLibrary ||
@@ -118,5 +109,5 @@ export function resolveTypeName(
     const base = resolved ? undefined : conjugateBaseName(strippedTypeName);
     const conjugatedBase = base !== undefined && resolver.isLocallyVisible(symbol, base, indexes) ? base : undefined;
 
-    return { resolved, strippedTypeName, conjugatedBase, notConjugate };
+    return { resolved, strippedTypeName, conjugatedBase };
 }
