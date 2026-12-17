@@ -123,4 +123,38 @@ package Demo {
             expect(usage.typeNames).toEqual(['P-1::~P-1']);
         }
     });
+
+    it('finds a port feature\'s own declaration at its name, not its conjugated copy, which shares the range', async () => {
+        const { st, uri } = await buildST(`package Demo {
+    part def Fuel;
+    port def P {
+        in item fuelReturn : Fuel;
+    }
+}
+`);
+        const symbol = st.findSymbolAtPosition(uri, 3, 16);
+        expect(symbol?.name).toBe('fuelReturn');
+        expect(symbol?.conjugated).toBeFalsy();
+        expect(symbol?.typeNames).toEqual(['Fuel']);
+    });
+
+    it('navigates from a usage typed by ~P to the port definition P, not to the usage itself', async () => {
+        const { TextDocument } = await import('vscode-languageserver-textdocument');
+        const { DocumentManager } = await import('../../server/src/documentManager.js');
+        const { DefinitionProvider } = await import('../../server/src/providers/definitionProvider.js');
+        const text = `package Demo {
+    port def P { in x : ScalarValues::Real; }
+    part c {
+        port powerInPort : ~P;
+    }
+}
+`;
+        const uri = 'test://definition-conjugate.sysml';
+        const doc = TextDocument.create(uri, 'sysml', 1, text);
+        const dm = new DocumentManager();
+        dm.parse(doc);
+        const offset = text.indexOf('powerInPort') + 2;
+        const location = new DefinitionProvider(dm).provideDefinition({ textDocument: { uri }, position: doc.positionAt(offset) });
+        expect(location?.range.start.line).toBe(1);
+    });
 });

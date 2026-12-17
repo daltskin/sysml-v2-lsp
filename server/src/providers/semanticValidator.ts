@@ -1014,8 +1014,9 @@ export class SemanticValidator {
             const lDef = lDefSyms.find(s => isDefinition(s.kind));
             const rDef = rDefSyms.find(s => isDefinition(s.kind));
             // Check if the definition has child symbols (features) by looking at byParent index
-            const lChildren = lDef ? this.namespaceResolver.ownedMembersOf(lDef, indexes) : [];
-            const rChildren = rDef ? this.namespaceResolver.ownedMembersOf(rDef, indexes) : [];
+            // A port definition's conjugate is implied, not declared, so it is no feature of the definition (SysML 7.12.3).
+            const lChildren = lDef ? this.namespaceResolver.ownedMembersOf(lDef, indexes).filter(s => !s.conjugated) : [];
+            const rChildren = rDef ? this.namespaceResolver.ownedMembersOf(rDef, indexes).filter(s => !s.conjugated) : [];
             if (lChildren.length === 0 && rChildren.length === 0) continue;
 
             // Skip when port types share a common feature name — this indicates

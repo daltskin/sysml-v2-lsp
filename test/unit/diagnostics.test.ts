@@ -4849,4 +4849,29 @@ package Demo {
 `);
         expect(diags.filter(d => d.code === 'unresolved-type')).toEqual([]);
     });
+
+    it('does not report a connection between ports of two port definitions without features', async () => {
+        const diags = await getSemanticDiagnostics(`
+package Demo {
+    port def DiffPort;
+    port def AxlePort;
+    part c {
+        port p1 : DiffPort;
+        port q1 : AxlePort;
+        connect p1 to q1;
+    }
+}
+`);
+        expect(diags.filter(d => d.code === 'incompatible-port-types')).toEqual([]);
+    });
+
+    it('does not report a part typed by a name written with a tilde, as only a port usage\'s typing is a conjugate', async () => {
+        const diags = await getSemanticDiagnostics(`
+package Demo {
+    part def '~Q';
+    part a : '~Q';
+}
+`);
+        expect(diags.filter(d => d.code === 'unresolved-type')).toEqual([]);
+    });
 });

@@ -86,17 +86,18 @@ export function resolveTypeName(
     const strippedTypeName = kwMatch ? kwMatch[1] : typeName;
     const rootSegment = splitQualifiedName(strippedTypeName)[0];
 
-    // A name written as a conjugate (its last name starts with `~`, SysML 7.12.3) that resolves to an element which
-    // is no conjugated port definition: a port definition declared with such a name, for instance. It is no
-    // conjugated typing, so it is not resolved, and the diagnostic says so.
-    const named = splitQualifiedName(strippedTypeName).at(-1)?.startsWith('~')
+    // A conjugated port typing of a port usage (SysML 8.3.12.3) whose name is written as a conjugate (its last name starts
+    // with `~`) but resolves to an element that is no conjugated port definition, such as a port definition declared with
+    // that name: it is no conjugated typing, so it is not resolved, and the diagnostic says so. Other typings may name any
+    // element, `~` included (SysML 7.2.2), so only a port usage's typing is checked.
+    const conjugatedName = splitQualifiedName(strippedTypeName).at(-1)?.startsWith('~') === true;
+    const named = conjugatedName && symbol.kind === SysMLElementKind.PortUsage && symbol.language === 'sysml'
         ? resolver.resolveNameFrom(symbol, strippedTypeName, indexes)
         : undefined;
     const notConjugate = named !== undefined && named.kind !== SysMLElementKind.ConjugatedPortDef;
 
     // A conjugated typing whose qualifier is in scope in the document is not resolved by a library element of the same
     // name: `A::~A` is the conjugate of the `A` in scope, and a library `A` is no port definition of it (SysML 7.5, 7.12.3).
-    const conjugatedName = splitQualifiedName(strippedTypeName).at(-1)?.startsWith('~') === true;
     const rootInLibrary = !(conjugatedName && resolver.isLocallyVisible(symbol, rootSegment, indexes)) && (
         STANDARD_LIBRARY_TYPES.has(rootSegment) ||
         libraryNames.has(rootSegment) ||

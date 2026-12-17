@@ -1250,33 +1250,37 @@ export class SymbolTable {
             }
         }
         // Maintain position-sorted index (insertion sort — symbols arrive
-        // in document order so this is nearly always an append → O(1) amortized)
-        const posList = this.symbolsByPosition.get(uri) ?? [];
-        const startLine = symbol.selectionRange.start.line;
-        const startChar = symbol.selectionRange.start.character;
-        // Fast path: append if new symbol is after the last one
-        if (
-            posList.length === 0 ||
-            startLine > posList[posList.length - 1].selectionRange.start.line ||
-            (startLine === posList[posList.length - 1].selectionRange.start.line &&
-                startChar >= posList[posList.length - 1].selectionRange.start.character)
-        ) {
-            posList.push(symbol);
-        } else {
-            // Binary search for insertion point
-            let lo = 0, hi = posList.length;
-            while (lo < hi) {
-                const mid = (lo + hi) >>> 1;
-                const mr = posList[mid].selectionRange.start;
-                if (mr.line < startLine || (mr.line === startLine && mr.character < startChar)) {
-                    lo = mid + 1;
-                } else {
-                    hi = mid;
+        // in document order so this is nearly always an append → O(1) amortized).
+        // A conjugate has no text of its own and its ranges are its original's, so it is no symbol at a position:
+        // the declaration there is the original, with its type.
+        if (!symbol.conjugated) {
+            const posList = this.symbolsByPosition.get(uri) ?? [];
+            const startLine = symbol.selectionRange.start.line;
+            const startChar = symbol.selectionRange.start.character;
+            // Fast path: append if new symbol is after the last one
+            if (
+                posList.length === 0 ||
+                startLine > posList[posList.length - 1].selectionRange.start.line ||
+                (startLine === posList[posList.length - 1].selectionRange.start.line &&
+                    startChar >= posList[posList.length - 1].selectionRange.start.character)
+            ) {
+                posList.push(symbol);
+            } else {
+                // Binary search for insertion point
+                let lo = 0, hi = posList.length;
+                while (lo < hi) {
+                    const mid = (lo + hi) >>> 1;
+                    const mr = posList[mid].selectionRange.start;
+                    if (mr.line < startLine || (mr.line === startLine && mr.character < startChar)) {
+                        lo = mid + 1;
+                    } else {
+                        hi = mid;
+                    }
                 }
+                posList.splice(lo, 0, symbol);
             }
-            posList.splice(lo, 0, symbol);
+            this.symbolsByPosition.set(uri, posList);
         }
-        this.symbolsByPosition.set(uri, posList);
         // Maintain reverse type-name reference index
         for (const tn of symbol.typeNames) {
             const refList = this.typeNameRefs.get(tn) ?? [];
