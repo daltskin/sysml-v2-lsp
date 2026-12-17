@@ -4,7 +4,7 @@ import { escapedName } from '../utils/identUtils.js';
 import { SYSML_RESERVED_KEYWORDS } from '../utils/sysmlKeywords.js';
 import { getUrlPrefix } from '../utils/uuid.js';
 import { RegistryIds } from './ids.js';
-import { ImportTarget, OwnedSpecialization, ReferenceChain, KerMLElementKind, SysMLSymbol, isAnonymous, nameText, SysMLElementKind } from './sysmlElements.js';
+import { ImportTarget, OwnedSpecialization, ReferenceChain, KerMLElementKind, SysMLSymbol, isAnonymous, nameText, SysMLElementKind, isPayloadFeature } from './sysmlElements.js';
 
 /** Where an element or relationship is declared. */
 export interface Declaration {
@@ -460,14 +460,15 @@ function packageKey(symbol: SysMLSymbol, topLevel = false): string | undefined {
 
 /**
  * `entries` grouped by path, each group in the order its elements are
- * numbered in: packages first, then by first declaration, by document URI,
- * then position.
+ * numbered in: packages first, a flow's payload feature last, so that adding
+ * a payload never renumbers a member its flow already had; then by first
+ * declaration, by document URI, then position.
  */
 function groupByPath<T extends { node: Node; path: string }>(entries: readonly T[]): Map<string, Node[]> {
     const groups = new Map<string, Node[]>();
     for (const { node, path } of entries) groups.set(path, [...groups.get(path) ?? [], node]);
-    const isPackage = (node: Node) => node.element.kind === KerMLElementKind.Package ? 0 : 1;
-    for (const group of groups.values()) group.sort((a, b) => isPackage(a) - isPackage(b) || byFirstDeclaration(a, b));
+    const rank = (node: Node) => node.element.kind === KerMLElementKind.Package ? 0 : isPayloadFeature(node.element.kind) ? 2 : 1;
+    for (const group of groups.values()) group.sort((a, b) => rank(a) - rank(b) || byFirstDeclaration(a, b));
     return groups;
 }
 

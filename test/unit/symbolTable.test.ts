@@ -232,8 +232,73 @@ package Demo {
             ['', true, 'source.output→target.input'],
             ['outgoing', false, '<f1> outgoing'],
         ]);
-        expect(st.findByName('i')).toEqual([]);
-        expect(st.findByName('j')).toEqual([]);
+        // A payload's name is a member of its flow, not of the container.
+        expect(st.findByName('i').map(s => [s.kind.keyword, st.getOwner(s)?.kind.keyword])).toEqual([['payload feature', 'flow']]);
+        expect(st.findByName('j').map(s => [s.kind.keyword, st.getOwner(s)?.kind.keyword])).toEqual([['payload feature', 'flow']]);
+    });
+
+    it('should make a payload feature only for a valid flow payload: none for an accept action\'s payload, nor for invalid syntax after `of`', async () => {
+        const { st } = await buildST(`
+package Demo {
+    item def Item1;
+    part a { event occurrence e; }
+    part b { event occurrence e; }
+    flow f of x : Item1 from a.e to b.e;
+    flow g of "q" from a.e to b.e; // syntax error on purpose
+    flow h of from a.e to b.e;     // syntax error on purpose
+    action act { accept s : Item1 via a; accept t : Item1; } // an accept action's payload is no flow payload
+}
+`);
+        const payloads = st.getSymbolsForUri('test://test.sysml').filter(s => s.kind.keyword === 'payload feature');
+        expect(payloads.map(p => [p.name, st.getOwner(p)?.name])).toEqual([['x', 'f']]);
+        // None for the invalid flows, nor for the accept action's payload parameters.
+        const owners = payloads.map(p => st.getOwner(p)?.name);
+        for (const skipped of ['g', 'h', 'act']) expect(owners).not.toContain(skipped);
+    });
+
+    it('should make no payload feature for a payload with a missing operand, and keep the next flow\'s payload', async () => {
+        const { st } = await buildST(`
+package Demo {
+    item def Item1;
+    part a { port o; }
+    part b { port i; }
+    flow bad1 of x : from a.o to b.i;    // syntax error on purpose: the operand after the typing colon is missing
+    flow bad2 of x = from a.o to b.i;    // syntax error on purpose: the operand after the equals sign is missing
+    flow bad3 of x :> from a.o to b.i;   // syntax error on purpose: the operand after the subsetting symbol is missing
+    flow bad4 of x ::> from a.o to b.i;  // syntax error on purpose: the operand after the reference subsetting symbol is missing
+    flow bad5 of x [2] : from a.o to b.i; // syntax error on purpose: the operand after the typing colon is missing
+    flow ok of y : Item1 from a.o to b.i;
+}
+`);
+        const payloads = st.getSymbolsForUri('test://test.sysml').filter(s => s.kind.keyword === 'payload feature');
+        // Nothing of the `from` clause is taken as the payload's typing, subsetting or value.
+        expect(payloads.map(p => [p.name, st.getOwner(p)?.name])).toEqual([['y', 'ok']]);
+    });
+
+    it('should list a flow\'s payload after the other symbols of its name, in SysML and KerML', async () => {
+        const sysml = `
+package P {
+    part def A;
+    part a { port e; }
+    part b { port e; }
+    flow f of x : A from a.e to b.e { attribute x; attribute t :>> x; }
+}
+`;
+        const kerml = `
+package P {
+    class A;
+    feature a { out feature e; }
+    feature b { in feature e; }
+    flow f : A of x : A from a.e to b.e { feature x; feature t redefines x; }
+}
+`;
+        for (const [uri, language, text, member] of [['test://order.sysml', 'sysml', sysml, 'attribute'], ['test://order.kerml', 'kerml', kerml, 'feature']] as const) {
+            const dm = new DocumentManager();
+            dm.parse(TextDocument.create(uri, language, 1, text));
+            const st = dm.getWorkspaceSymbolTable();
+            expect(st.findByName('x').map(symbol => symbol.kind.keyword)).toEqual([member, 'payload feature']);
+            expect(st.getSymbol('P::f::x')?.kind.keyword).toBe(member);
+        }
     });
 
     it('should keep a flow declared type separate from its named payload type', async () => {
@@ -350,8 +415,8 @@ package Demo {
             ['m4', [], { payloadDeclared: false, source: undefined, target: undefined, isMessage: true }],
             ['m5', [], { payloadDeclared: false, source: 'p1.e1', target: 'p2.e2', isMessage: true }],
         ]);
-        // A payload's name is not a member of the vehicle.
-        expect(st.findByName('fuel')).toEqual([]);
+        // A payload's name is a member of its message, not of the vehicle.
+        expect(st.findByName('fuel').map(s => [s.kind.keyword, st.getOwner(s)?.kind.keyword])).toEqual([['payload feature', 'flow']]);
     });
 
     it('should read a payload\'s type from its typing only, whole when qualified, and not from what it subsets', async () => {
@@ -399,7 +464,8 @@ package Demo {
             ['focus.image→shoot.image', [], { payloadDeclared: false, source: 'focus.image', target: 'shoot.image' }],
             ['sf', ['ImageFlow'], { itemType: 'Image', payloadDeclared: true, source: 'focus.image', target: 'shoot.image' }],
         ]);
-        expect(st.findByName('img')).toEqual([]);
+        // The payload is a member of its succession flow.
+        expect(st.findByName('img').map(s => [s.kind.keyword, st.getOwner(s)?.kind.keyword])).toEqual([['payload feature', 'succession flow']]);
     });
 
     it('should own a flow nested in a flow usage\'s body by that flow usage', async () => {

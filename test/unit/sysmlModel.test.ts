@@ -3788,6 +3788,425 @@ package Test {
             }
         });
 
+        describe('a flow\'s payload feature', () => {
+            const SOURCE = `
+package P {
+    item def Item1;
+    part a { event occurrence e; }
+    part b { event occurrence e; }
+    message m1 of item1 : Item1 from a.e to b.e;
+    message of item2 : Item1 [2] from a.e to b.e;
+    flow f1 of <p3> item3 : Item1 from a.e to b.e;
+    flow f2 of Item1 from a.e to b.e;
+    flow f3 of [2] Item1 from a.e to b.e;
+    flow f4 of item4 = 5 from a.e to b.e;
+    flow f5 of p5 :> a.e from a.e to b.e;
+    succession flow f6 of item6 : Item1 from a.e to b.e;
+    flow f7 : Item1 from a.e to b.e;
+    flow a.e to b.e;
+    flow def FD { ref item payload : Item1; }
+    action act { accept sig : Item1; }
+}
+`;
+
+            async function payloadsOf(text: string) {
+                const model = await getModelForText(text, ['elements', 'relationships']);
+                const all: any[] = [];
+                const visit = (elements: any[], owner?: any) => elements.forEach(element => {
+                    all.push({ element, owner });
+                    visit(element.children ?? [], element);
+                });
+                visit(model.elements ?? []);
+                return all.filter(({ element }) => element.type === 'payload feature');
+            }
+
+            it('reports it as a child of its flow, message or succession flow, with its own name, short name and multiplicity', async () => {
+                const payloads = await payloadsOf(SOURCE);
+                expect(payloads.map(({ element, owner }) => [owner.name, owner.type, element.name, element.shortName, element.attributes.multiplicity]))
+                    .toEqual([
+                        ['m1', 'flow', 'item1', undefined, undefined],
+                        ['', 'flow', 'item2', undefined, '2'],
+                        ['f1', 'flow', 'item3', 'p3', undefined],
+                        ['f2', 'flow', '', undefined, undefined],
+                        ['f3', 'flow', '', undefined, '2'],
+                        ['f4', 'flow', 'item4', undefined, undefined],
+                        ['f5', 'flow', 'p5', undefined, undefined],
+                        ['f6', 'succession flow', 'item6', undefined, undefined],
+                    ]);
+                for (const { element, owner } of payloads) expect(element.symbolId).not.toBe(owner.symbolId);
+            });
+
+            it('leaves its flow\'s own name, short name, multiplicity and typing as they are', async () => {
+                const payloads = await payloadsOf(SOURCE);
+                const flow = (name: string) => payloads.find(({ owner }) => owner.name === name)!.owner;
+                expect(flow('f1').shortName).toBeUndefined();
+                expect(flow('f1').attributes).toMatchObject({ itemType: 'Item1' });
+                expect(flow('f1').attributes.multiplicity).toBeUndefined();
+                const flowF7 = (await getModelForText(SOURCE, ['elements'])).elements![0].children.find((c: any) => c.name === 'f7')!;
+                expect(flowF7.children).toEqual([]);
+                expect(flowF7.attributes).toMatchObject({ flowType: 'Item1' });
+            });
+
+            it('relates it by typing or subsetting, never the flow\'s own typing', async () => {
+                const payloads = await payloadsOf(SOURCE);
+                const relationshipsOf = (name: string) => payloads.find(({ owner }) => owner.name === name)!.element.relationships
+                    .map((r: any) => [r.type, r.target]);
+                expect(relationshipsOf('m1')).toEqual([['typing', 'Item1']]);
+                expect(relationshipsOf('f2')).toEqual([['typing', 'Item1']]);
+                expect(relationshipsOf('f3')).toEqual([['typing', 'Item1']]);
+                expect(relationshipsOf('f4')).toEqual([]);
+                expect(relationshipsOf('f5')).toEqual([['subsetting', 'a.e']]);
+            });
+
+            it('gives a flow without `of`, a flow definition\'s payload member and an accept action\'s payload no payload feature', async () => {
+                const payloads = await payloadsOf(SOURCE);
+                expect(payloads.map(({ owner }) => owner.name)).not.toContain('f7');
+                expect(payloads.map(({ owner }) => owner.name)).not.toContain('FD');
+                // An accept action's payload parameter is no flow's payload.
+                expect(payloads.map(({ owner }) => owner.name)).not.toContain('act');
+                expect(payloads).toHaveLength(8);
+            });
+
+            it('flags an unresolved payload type', async () => {
+                const { DocumentManager } = await import('../../server/src/documentManager.js');
+                const { SemanticValidator } = await import('../../server/src/providers/semanticValidator.js');
+                const { TextDocument } = await import('vscode-languageserver-textdocument');
+                const dm = new DocumentManager();
+                dm.parse(TextDocument.create('file:///payload.sysml', 'sysml', 1, `package P {
+    part a { event occurrence e; }
+    part b { event occurrence e; }
+    message m of x : Missing from a.e to b.e; // valid syntax, but no type Missing is declared on purpose: unresolved-type is expected
+    message n of y : P from a.e to b.e;
+}`));
+                const messages = new SemanticValidator(dm).validate('file:///payload.sysml').filter(d => d.code === 'unresolved-type').map(d => d.message);
+                expect(messages).toEqual(["Type 'Missing' is not defined in the current document or standard library"]);
+            });
+
+            it('reports its value and the target of its typing', async () => {
+                const model = await getModelForText(`package P { item def Item1; part a { event occurrence e; } part b { event occurrence e; }
+    flow f of v : Item1 = 5 from a.e to b.e; }`, ['elements', 'relationships']);
+                const itemDef = model.elements![0].children.find((c: any) => c.name === 'Item1')!;
+                const payload = model.elements![0].children.find((c: any) => c.name === 'f')!.children[0];
+                expect(payload.attributes.value).toBe('5');
+                expect(payload.relationships).toEqual([expect.objectContaining({ type: 'typing', target: 'Item1', targetId: itemDef.symbolId })]);
+            });
+
+            it('keeps a flow\'s body members and nested flows apart from the payload', async () => {
+                const payloads = await payloadsOf(`package P { item def Item1; part a { event occurrence e; } part b { event occurrence e; }
+    flow outer of x : Item1 from a.e to b.e { attribute y; flow inner of z : Item1 from a.e to b.e; } }`);
+                expect(payloads.map(({ element, owner }) => [owner.name, element.name])).toEqual([['outer', 'x'], ['inner', 'z']]);
+                const outer = payloads[0].owner;
+                expect(outer.children.map((c: any) => [c.type, c.name])).toEqual([['payload feature', 'x'], ['attribute', 'y'], ['flow', 'inner']]);
+            });
+
+            it('leaves a flow definition\'s payload member as it is', async () => {
+                const model = await getModelForText(`package P { item def Item1; flow def FD { ref item payload : Item1; } }`, ['elements']);
+                const flowDef = model.elements![0].children.find((c: any) => c.name === 'FD')!;
+                expect(flowDef.children.map((c: any) => c.name)).toEqual(['payload']);
+                expect(flowDef.children[0].type).not.toBe('payload feature');
+            });
+
+            it('gives each anonymous payload its own stable symbolId; the invalid `of "q"` (a string literal) is no payload', async () => {
+                const text = `package P { item def Item1; part a { event occurrence e; } part b { event occurrence e; }
+    flow of Item1 from a.e to b.e;
+    flow of Item1 from a.e to b.e;
+    flow of "q" from a.e to b.e; // syntax error on purpose: a string literal is no payload, it is skipped
+}`;
+                const ids = (await payloadsOf(text)).map(({ element }) => element.symbolId);
+                expect(ids).toHaveLength(2);
+                expect(new Set(ids).size).toBe(2);
+                expect((await payloadsOf(text)).map(({ element }) => element.symbolId)).toEqual(ids);
+            });
+
+            it('gives the invalid KerML `flow i of from …` (nothing after `of`) no payload feature', async () => {
+                const model = await getModelForText(`package P { class A { feature x; }
+    flow i of from A::x to A::x; // syntax error on purpose: nothing but \`from\` follows \`of\`, it is skipped
+}`, ['elements'], 'test://payload.kerml');
+                const all: any[] = [];
+                const visit = (elements: any[]) => elements.forEach(e => { all.push(e); visit(e.children ?? []); });
+                visit(model.elements ?? []);
+                expect(all.filter(e => e.type === 'payload feature')).toEqual([]);
+            });
+
+            it('keeps the symbolId of a flow\'s body member of the payload\'s name when a payload is added', async () => {
+                const idOfY = async (header: string) => {
+                    const model = await getModelForText(`package P { item def Item1; part a { event occurrence e; } part b { event occurrence e; }
+    flow f ${header}from a.e to b.e { attribute y; } }`, ['elements']);
+                    const flow = model.elements![0].children.find((c: any) => c.name === 'f')!;
+                    return flow.children.filter((c: any) => c.name === 'y' && c.type === 'attribute').map((c: any) => c.symbolId);
+                };
+                const without = await idOfY('');
+                const withPayload = await idOfY('of y : Item1 ');
+                expect(without).toHaveLength(1);
+                expect(withPayload).toEqual(without);
+            });
+
+            it('resolves a qualified name of a flow member to the body member, or to the payload without one', async () => {
+                const model = await getModelForText(`package P { item def Item1; part a { event occurrence e; } part b { event occurrence e; }
+    flow f of x : Item1 from a.e to b.e { attribute x : Item1; }
+    flow g of z : Item1 from a.e to b.e;
+    attribute u :> f::x;
+    attribute v :> g::z; }`, ['elements', 'relationships']);
+                const members = model.elements![0].children;
+                const flowF = members.find((c: any) => c.name === 'f')!;
+                const target = (name: string) => members.find((c: any) => c.name === name)!.relationships.find((r: any) => r.type === 'subsetting')!.targetId;
+                expect(target('u')).toBe(flowF.children.find((c: any) => c.type === 'attribute')!.symbolId);
+                expect(target('v')).toBe(members.find((c: any) => c.name === 'g')!.children[0].symbolId);
+            });
+
+            it('resolves a name in a flow body to a body member before the payload, an outer name to the payload, and an own payload before an inherited member', async () => {
+                const model = await getModelForText(`package P { item def A; part a { event occurrence e; } part b { event occurrence e; }
+    attribute x;
+    flow f1 of x : A from a.e to b.e { attribute w :> x; }
+    flow f2 of x : A from a.e to b.e { attribute x; attribute w :> x; }
+    flow g of x : A from a.e to b.e { attribute x; }
+    flow k :> g of x : A from a.e to b.e;
+    attribute q :> k::x; }`, ['elements', 'relationships']);
+                const members = model.elements![0].children;
+                const member = (name: string) => members.find((c: any) => c.name === name)!;
+                const target = (element: any) => element.relationships.find((r: any) => r.type === 'subsetting').targetId;
+                const w = (flow: string) => member(flow).children.find((c: any) => c.name === 'w')!;
+                expect(target(w('f1'))).toBe(member('f1').children[0].symbolId);
+                expect(target(w('f2'))).toBe(member('f2').children.find((c: any) => c.type === 'attribute' && c.name === 'x')!.symbolId);
+                expect(target(member('q'))).toBe(member('k').children[0].symbolId);
+            });
+
+            it('keeps the symbolIds of every other element, in either language, whatever else the flow declares', async () => {
+                const sysml = (of: string) => `package P { item def A; part a { event occurrence e; } part b { event occurrence e; }
+    flow f ${of}from a.e to b.e { attribute <s> n; attribute; attribute x; part part1 { attribute x; } }
+    flow g ${of}from a.e to b.e; part after { attribute x; } }`;
+                const kerml = (of: string) => `package P { class A; feature a { out feature e; } feature b { in feature e; }
+    flow f : A ${of}from a.e to b.e { feature <s> n; feature; feature x; }
+    flow g : A ${of}from a.e to b.e; feature after { feature x; } }`;
+                const ids = async (text: string, uri: string) => {
+                    const model = await getModelForText(text, ['elements'], uri);
+                    const all: any[] = [];
+                    const visit = (elements: any[]) => elements.forEach(e => { if (e.type !== 'payload feature') all.push([e.type, e.name, e.symbolId]); visit(e.children ?? []); });
+                    visit(model.elements ?? []);
+                    return all;
+                };
+                for (const [source, uri, payloads] of [
+                    [sysml, 'test://ids.sysml', ['of x : A ', 'of <s> n : A [2] ', 'of A ']],
+                    [kerml, 'test://ids.kerml', ['of x : A ', 'of <s> n : A [2] ', 'of A ']],
+                ] as const) {
+                    const without = await ids(source(''), uri);
+                    for (const of of payloads) expect(await ids(source(of), uri)).toEqual(without);
+                }
+            });
+
+            it('keeps the payload after a comment, and gives an accept action\'s payload with `via` none', async () => {
+                const payloads = await payloadsOf(`package P { item def Item1; part a { event occurrence e; } part b { event occurrence e; }
+    flow f of // a note
+        x : Item1 from a.e to b.e;
+    action act { accept s : Item1 via a; } }`);
+                expect(payloads.map(({ element, owner }) => [owner.name, element.name])).toEqual([['f', 'x']]);
+            });
+
+            it('gives a flow\'s body member the same symbolId whichever order the flow\'s documents are open in', async () => {
+                const entries = [
+                    { uri: 'test://order-1.sysml', text: 'package P { item def A; part a { event occurrence e; } part b { event occurrence e; } flow f of x : A from a.e to b.e { attribute x; } }' },
+                    { uri: 'test://order-2.sysml', text: 'package P { part c { attribute x; } }' },
+                ];
+                const idsOf = async (list: typeof entries) => {
+                    const model = await getModelForDocuments(list, 'test://order-1.sysml', ['elements']);
+                    const flow = model.elements![0].children.find((c: any) => c.name === 'f')!;
+                    return flow.children.map((c: any) => [c.type, c.name, c.symbolId]);
+                };
+                expect(await idsOf([...entries].reverse())).toEqual(await idsOf(entries));
+            });
+
+            it('gives a transition trigger\'s typed payload no payload feature, and its typing stays the transition\'s', async () => {
+                const model = await getModelForText(`package P { item def Item1; state def S1 { entry; then off; state off; state on;
+    transition off_on first off accept <a> sig : Item1 then on; } }`, ['elements', 'relationships']);
+                const all: any[] = [];
+                const visit = (elements: any[]) => elements.forEach(e => { all.push(e); visit(e.children ?? []); });
+                visit(model.elements ?? []);
+                expect(all.filter(e => e.type === 'payload feature')).toEqual([]);
+                expect(all.find(e => e.name === 'off_on')).toMatchObject({ type: 'transition', attributes: { partType: 'Item1' } });
+            });
+
+            it('reports a quoted name, a multiplicity with its ordering and several typings of a payload', async () => {
+                const payloads = await payloadsOf(`package P { item def A; item def B; part a { event occurrence e; } part b { event occurrence e; }
+    flow f1 of 'my payload' : A [1..*] ordered from a.e to b.e;
+    flow f2 of <s> x : A, B from a.e to b.e; }`);
+                expect(payloads.map(({ element }) => [element.name, element.shortName, element.attributes.multiplicity, element.relationships.map((r: any) => [r.type, r.target])]))
+                    .toEqual([
+                        ['my payload', undefined, '1..*', [['typing', 'A']]],
+                        ['x', 's', undefined, [['typing', 'A'], ['typing', 'B']]],
+                    ]);
+            });
+
+            it('matches a fresh server over two documents, with a body member of the payload\'s name, over open, change, close and reopen', async () => {
+                const { DocumentManager } = await import('../../server/src/documentManager.js');
+                const { SysMLModelProvider } = await import('../../server/src/model/sysmlModelProvider.js');
+                const { TextDocument } = await import('vscode-languageserver-textdocument');
+                const one = 'test://cache-1.sysml';
+                const two = 'test://cache-2.sysml';
+                const flow = (of: string) => `package P { item def A; part a { event occurrence e; } part b { event occurrence e; } flow f ${of}from a.e to b.e { attribute x; } }`;
+                const other = 'package P { part c { attribute x; } flow f { attribute x; } }';
+                const steps = [[flow('of x : A '), other], [flow(''), other], [flow('of x : A [2] '), other], [flow('of x : A '), 'package P { part c; }']];
+                const reused = new DocumentManager();
+                steps.forEach(([first, second], i) => {
+                    if (i === steps.length - 1) { reused.remove(one); reused.remove(two); }
+                    const fresh = new DocumentManager();
+                    for (const [uri, text] of [[one, first], [two, second]]) {
+                        reused.parse(TextDocument.create(uri, 'sysml', 1, text));
+                        fresh.parse(TextDocument.create(uri, 'sysml', 1, text));
+                    }
+                    for (const uri of [one, two]) {
+                        const got = new SysMLModelProvider(reused).getModel(uri, 1, ['elements', 'relationships'] as any);
+                        const expected = new SysMLModelProvider(fresh).getModel(uri, 1, ['elements', 'relationships'] as any);
+                        expect([got.elements, got.relationships]).toEqual([expected.elements, expected.relationships]);
+                    }
+                });
+            });
+
+            it('resolves a `subsets` target to the body member of the payload\'s name, in SysML and KerML', async () => {
+                const sources = [
+                    ['test://subsets.sysml', `package P { part def A; part a { event occurrence e; } part b { event occurrence e; }
+    flow f of x : A from a.e to b.e { attribute x; attribute w subsets x; }
+    attribute q subsets f::x; }`, 'attribute'],
+                    ['test://subsets.kerml', `package P { class A; feature a { out feature e; } feature b { in feature e; }
+    flow f : A of x : A from a.e to b.e { feature x; feature w subsets x; }
+    feature q subsets f::x; }`, 'feature'],
+                ] as const;
+                for (const [uri, text, memberType] of sources) {
+                    const model = await getModelForText(text, ['elements', 'relationships'], uri);
+                    const all: any[] = [];
+                    const visit = (elements: any[]) => elements.forEach(e => { all.push(e); visit(e.children ?? []); });
+                    visit(model.elements ?? []);
+                    const byId = new Map(all.map(e => [e.symbolId, e]));
+                    const subsetting = (name: string) => {
+                        const r = all.find(e => e.name === name).relationships.find((rel: any) => rel.type === 'subsetting');
+                        return [r.target, byId.get(r.targetId)?.type];
+                    };
+                    expect(subsetting('w')).toEqual(['x', memberType]);
+                    expect(subsetting('q')).toEqual(['f::x', memberType]);
+                }
+            });
+
+            it('relates a payload by each kind of specialization, as a symbol and as a keyword, in SysML and KerML (KerML 8.2.5.9.2 `FeatureSpecialization`)', async () => {
+                const forms: [string, string][] = [
+                    ['p : A', 'typing'], ['p typed by A', 'typing'],
+                    ['p :> a.e', 'subsetting'], ['p subsets a.e', 'subsetting'],
+                    ['p :>> a.e', 'redefinition'], ['p redefines a.e', 'redefinition'],
+                    ['p ::> a.e', 'referenceSubsetting'], ['p references a.e', 'referenceSubsetting'],
+                    ['p => a.e', 'crossSubsetting'], ['p crosses a.e', 'crossSubsetting'],
+                ];
+                const languages = [
+                    // `typed by` is not SysML syntax, so it is no form of a SysML payload.
+                    ['test://forms.sysml', (form: string) => `package P { part def A; part a { event occurrence e; } part b { event occurrence e; }
+    flow g of ${form} from a.e to b.e; }`, 'part def', 'event occurrence', 'p typed by A'],
+                    ['test://forms.kerml', (form: string) => `package P { class A; feature a { out feature e; } feature b { in feature e; }
+    flow g : A of ${form} from a.e to b.e; }`, 'class', 'feature', undefined],
+                ] as const;
+                for (const [uri, source, typeKind, endKind, unsupported] of languages) {
+                    for (const [form, relation] of forms.filter(([form]) => form !== unsupported)) {
+                        const model = await getModelForText(source(form), ['elements', 'relationships'], uri);
+                        const all: any[] = [];
+                        const visit = (elements: any[]) => elements.forEach(e => { all.push(e); visit(e.children ?? []); });
+                        visit(model.elements ?? []);
+                        const byId = new Map(all.map(e => [e.symbolId, e]));
+                        const payload = all.find(e => e.type === 'payload feature');
+                        expect(payload.name, `${uri}: ${form}`).toBe('p');
+                        expect(payload.relationships.map((r: any) => [r.type, r.target, byId.get(r.targetId)?.type]), `${uri}: ${form}`)
+                            .toEqual([[relation, relation === 'typing' ? 'A' : 'a.e', relation === 'typing' ? typeKind : endKind]]);
+                    }
+                }
+            });
+
+            describe('as a typing target', () => {
+                /** For each element with a typing relationship, the typed element's name and the type of what its typing resolves to, `undefined` unresolved. */
+                async function typingTargets(text: string, uri = 'test://payload-typing.sysml') {
+                    const model = await getModelForText(text, ['elements', 'relationships'], uri);
+                    const all: any[] = [];
+                    const visit = (elements: any[]) => elements.forEach(e => { all.push(e); visit(e.children ?? []); });
+                    visit(model.elements ?? []);
+                    const byId = new Map(all.map(e => [e.symbolId, e]));
+                    const targets = new Map<string, string | undefined>();
+                    for (const element of all) {
+                        for (const r of element.relationships ?? []) {
+                            if (r.type === 'typing') targets.set(element.name || `${element.type}:${r.target}`, byId.get(r.targetId)?.type);
+                        }
+                    }
+                    return targets;
+                }
+                const unresolvedTypes = async (text: string, uri: string) => {
+                    const { DocumentManager } = await import('../../server/src/documentManager.js');
+                    const { SemanticValidator } = await import('../../server/src/providers/semanticValidator.js');
+                    const { TextDocument } = await import('vscode-languageserver-textdocument');
+                    const dm = new DocumentManager();
+                    dm.parse(TextDocument.create(uri, uri.endsWith('.kerml') ? 'kerml' : 'sysml', 1, text));
+                    return new SemanticValidator(dm).validate(uri).filter(d => d.code === 'unresolved-type').map(d => d.message);
+                };
+                const SOURCE = `package P { part def A; part a { port e; } part b { port e; } attribute outer;
+    flow f of x : A from a.e to b.e { attribute x; ref t : x; flow k of x from a.e to b.e; }
+    ref o : f::x; ref o2 : P::f::x;
+    flow g of y : A from a.e to b.e { part def y; ref u : y; }
+    ref o3 : g::y;
+    flow h of z : A from a.e to b.e;
+    ref o4 : h::z;
+    flow m of outer : A from a.e to b.e { ref v : outer; }
+    flow gg of w : A from a.e to b.e { attribute w; }
+    flow kk :> gg of q : A from a.e to b.e { ref r : w; } }`;
+
+                it('resolves to the body member of the payload\'s name, from the flow\'s body and from outside it', async () => {
+                    const targets = await typingTargets(SOURCE);
+                    expect(['t', 'o', 'o2', 'u', 'o3', 'r'].map(name => [name, targets.get(name)])).toEqual([
+                        ['t', 'attribute'], ['o', 'attribute'], ['o2', 'attribute'], ['u', 'part def'], ['o3', 'part def'], ['r', 'attribute'],
+                    ]);
+                    // The anonymous payload of a nested flow, typed by the name of its owner flow's body member.
+                    expect(targets.get('payload feature:x')).toBe('attribute');
+                    expect(await unresolvedTypes(SOURCE, 'test://payload-typing.sysml')).toEqual([]);
+                });
+
+                it('resolves to the payload when no body member has its name, or it hides an outer name', async () => {
+                    const targets = await typingTargets(SOURCE);
+                    expect(['o4', 'v'].map(name => [name, targets.get(name)])).toEqual([['o4', 'payload feature'], ['v', 'payload feature']]);
+                });
+
+                it('resolves a typing of a payload\'s name in a flow that specializes the flow, to that payload, not the inherited body member (KerML 7.2.5.4)', async () => {
+                    const targets = await typingTargets(`package P { part def A; part a { port e; } part b { port e; }
+    flow g of x : A from a.e to b.e { attribute x; }
+    flow k :> g of x : A from a.e to b.e;
+    part p { ref q1 : k::x; attribute q2 :> k::x; } }`);
+                    expect(targets.get('q1')).toBe('payload feature');
+                });
+
+                it('resolves a KerML feature\'s typing to the body member of the payload\'s name', async () => {
+                    const kerml = `package P { class A; feature a { out feature e; } feature b { in feature e; }
+    flow f : A of x : A from a.e to b.e { feature x; feature r : x; } feature o : f::x; }`;
+                    const targets = await typingTargets(kerml, 'test://payload-typing.kerml');
+                    expect(['r', 'o'].map(name => [name, targets.get(name)])).toEqual([['r', 'feature'], ['o', 'feature']]);
+                    expect(await unresolvedTypes(kerml, 'test://payload-typing.kerml')).toEqual([]);
+                });
+            });
+
+            it('matches a fresh server over open, change, close and reopen at the same version', async () => {
+                const { DocumentManager } = await import('../../server/src/documentManager.js');
+                const { SysMLModelProvider } = await import('../../server/src/model/sysmlModelProvider.js');
+                const { TextDocument } = await import('vscode-languageserver-textdocument');
+                const uri = 'test://payload-cache.sysml';
+                const head = 'package P { item def Item1; part a { event occurrence e; } part b { event occurrence e; } ';
+                const bodies = ['flow f of x : Item1 from a.e to b.e;', 'flow f of <s> y : Item1 [2] from a.e to b.e;', 'flow f from a.e to b.e;', 'flow f of Item1 from a.e to b.e;'];
+                const reused = new DocumentManager();
+                const seen: any[] = [];
+                bodies.forEach((body, i) => {
+                    if (i === bodies.length - 1) reused.remove(uri);
+                    const doc = TextDocument.create(uri, 'sysml', 1, `${head}${body} }`);
+                    reused.parse(doc);
+                    const fresh = new DocumentManager();
+                    fresh.parse(doc);
+                    const got = new SysMLModelProvider(reused).getModel(uri, 1, ['elements', 'relationships'] as any);
+                    const expected = new SysMLModelProvider(fresh).getModel(uri, 1, ['elements', 'relationships'] as any);
+                    expect([got.elements, got.relationships]).toEqual([expected.elements, expected.relationships]);
+                    seen.push(got.elements![0].children.find((c: any) => c.name === 'f')!.children.map((c: any) => [c.name, c.shortName, c.attributes.multiplicity]));
+                });
+                // The steps differ, so a stale result would show.
+                expect(seen).toEqual([[['x', undefined, undefined]], [['y', 's', '2']], [], [['', undefined, undefined]]]);
+            });
+        });
+
         it('should project item flow elements and endpoint relationships with unresolved payload types', async () => {
             const model = await getModelForText(`
 package Test {
@@ -4211,6 +4630,40 @@ package M {
                 expect(elements.get('f4').attributes).toMatchObject({ partType: 'A', flowType: 'A', itemType: 'A' });
                 expect(elements.get('f5').attributes['flowSource']).toBeUndefined();
                 expect(elements.get('f6').attributes).toMatchObject({ partType: 'A', flowType: 'A' });
+            });
+
+            it('reports a flow\'s payload as a child feature, as for a SysML flow', async () => {
+                const body = `
+        flow f1 of p : A [2] from a.e1 to b.e2;
+        succession flow f2 of <q> q1 : A from a.e1 to b.e2;
+        flow f3 of A from a.e1 to b.e2;
+        flow f4 from a.e1 to b.e2;
+        flow a.e1 to b.e2;
+`;
+                const elements = await elementsOf(body);
+                const payload = (flow: string) => elements.get(flow).children.map((c: any) => [c.type, c.name, c.shortName, c.attributes.multiplicity, c.attributes.partType]);
+                expect(payload('f1')).toEqual([['payload feature', 'p', undefined, '2', 'A']]);
+                expect(payload('f2')).toEqual([['payload feature', 'q1', 'q', undefined, 'A']]);
+                expect(payload('f3')).toEqual([['payload feature', '', undefined, undefined, 'A']]);
+                expect(payload('f4')).toEqual([]);
+                expect(elements.get('f1').attributes).toMatchObject({ itemType: 'A' });
+            });
+
+            it('reports a KerML flow\'s payload subsetting, multiplicity before its type, value, and on a flow with a typing', async () => {
+                const body = `
+        flow g1 of p :> a.e1 from a.e1 to b.e2;
+        flow g2 of [2] A from a.e1 to b.e2;
+        flow g3 of p = 5 from a.e1 to b.e2;
+        flow g4 : A of x : A from a.e1 to b.e2;
+`;
+                const elements = await elementsOf(body);
+                const payload = (flow: string) => elements.get(flow).children.map((c: any) => [c.name, c.attributes.multiplicity, c.attributes.value, c.relationships.map((r: any) => [r.type, r.target])]);
+                expect(payload('g1')).toEqual([['p', undefined, undefined, [['subsetting', 'a.e1']]]]);
+                expect(payload('g2')).toEqual([['', '2', undefined, [['typing', 'A']]]]);
+                expect(payload('g3')).toEqual([['p', undefined, '5', []]]);
+                expect(payload('g4')).toEqual([['x', undefined, undefined, [['typing', 'A']]]]);
+                expect(elements.get('g4').attributes).toMatchObject({ partType: 'A' });
+                expect(elements.get('g1').shortName).toBeUndefined();
             });
 
             it('relates a succession flow\'s ends as a succession', async () => {
