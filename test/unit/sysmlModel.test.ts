@@ -4515,6 +4515,74 @@ package M {
                 expect(model.relationships!.filter(r => r.type === 'succession').map(r => [r.source, r.target])).toEqual([['a1', 'p']]);
             });
 
+            it('takes a member-prefixed inline action after a then as a declaration, the source of the next shorthand (SysML 7.17.4)', async () => {
+                const body = `
+        action a1;
+        action a;
+        first a1 then a;
+        then private action b;
+        then action c;
+`;
+                const successions = await successionsOf(body);
+                expect([...successions.keys()]).toEqual(['a1→a', 'a→b', 'b→c']);
+                expect(await successionRelationships(body)).toEqual([
+                    { source: 'a1', target: 'a', language: 'sysml' },
+                    { source: 'a', target: 'b', language: 'sysml' },
+                    { source: 'b', target: 'c', language: 'sysml' },
+                ]);
+            });
+
+            it('takes a public or protected inline action after a then as a declaration, as a private one (SysML 7.17.4)', async () => {
+                for (const visibility of ['public', 'protected']) {
+                    const body = `
+        action a1;
+        action a;
+        first a1 then a;
+        then ${visibility} action b;
+        then action c;
+`;
+                    const successions = await successionsOf(body);
+                    expect([...successions.keys()]).toEqual(['a1→a', 'a→b', 'b→c']);
+                    expect(await successionRelationships(body)).toEqual([
+                        { source: 'a1', target: 'a', language: 'sysml' },
+                        { source: 'a', target: 'b', language: 'sysml' },
+                        { source: 'b', target: 'c', language: 'sysml' },
+                    ]);
+                }
+            });
+
+            it('gives no done flow to an action a succession flow leaves, and no start flow to one it enters (SysML 7.17.4, 8.3.13.6)', async () => {
+                const model = await getModelForText(`
+package M {
+    action def A {
+        action a; action b; action c;
+        first a then b;
+        succession flow from b to c;
+    }
+}
+`, ['activityDiagrams']);
+                const flows = model.activityDiagrams!.find(d => d.name === 'A')!.flows.map(f => [f.from, f.to]);
+                expect(flows).toEqual(expect.arrayContaining([['start', 'a'], ['a', 'b'], ['b', 'c'], ['c', 'done']]));
+                expect(flows).not.toContainEqual(['b', 'done']);
+                expect(flows).not.toContainEqual(['start', 'b']);
+            });
+
+            it('gives a merge with an outgoing succession flow no done flow (SysML 7.17.3, 8.3.13.6)', async () => {
+                const model = await getModelForText(`
+package M {
+    action def A {
+        action x; action y;
+        merge m;
+        first x then m;
+        succession flow from m to y;
+    }
+}
+`, ['activityDiagrams']);
+                const flows = model.activityDiagrams!.find(d => d.name === 'A')!.flows.map(f => [f.from, f.to]);
+                expect(flows).toContainEqual(['m', 'y']);
+                expect(flows).not.toContainEqual(['m', 'done']);
+            });
+
             it('keeps the spacing of a guard, as written, in a conditional succession (SysML 7.17.5)', async () => {
                 const model = await getModelForText(`
 package M {

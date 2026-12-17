@@ -567,12 +567,19 @@ export class SysMLModelProvider {
      * The `done` flow of each named merge node (`merge m;`) that no succession leaves (SysML 7.17.3,
      * 7.17.4). The flows into a merge node are its successions', not a decision's branches' as a whole.
      */
-    private mergeFlows(children: SysMLSymbol[], owner: SysMLSymbol): { from: string; to: string }[] {
+    private mergeFlows(
+        children: SysMLSymbol[],
+        owner: SysMLSymbol,
+        succession: { from: string; to: string }[],
+    ): { from: string; to: string }[] {
         const flows: { from: string; to: string }[] = [];
         for (const child of children) {
             if (child.kind !== SysMLElementKind.MergeNode || isAnonymous(child)) continue;
             const name = nameText(child);
-            if (!(owner.controlFlows ?? []).some(flow => flow.source === name)) flows.push({ from: name, to: 'done' });
+            // A merge with an outgoing succession flow (SysML 8.3.13.6) does not fall through to done.
+            const leaves = (owner.controlFlows ?? []).some(flow => flow.source === name)
+                || succession.some(flow => flow.from === name);
+            if (!leaves) flows.push({ from: name, to: 'done' });
         }
         return flows;
     }
@@ -1184,9 +1191,10 @@ export class SysMLModelProvider {
             };
             flows.push(...parsedFlows);
             // Succession flows among the action's children (SysML 8.3.13.6). Successions are the owner's control flows.
-            for (const { from, to } of this.successionFlowUsageFlows(children)) addParsedFlow(from, to);
+            const succession = this.successionFlowUsageFlows(children);
+            for (const { from, to } of succession) addParsedFlow(from, to);
             // Named merge nodes: the decision branches flow to them, and they flow on (SysML 7.17.3, 7.17.4).
-            const mergeFlows = this.mergeFlows(children, symbol);
+            const mergeFlows = this.mergeFlows(children, symbol, succession);
             for (const { from, to } of mergeFlows) addParsedFlow(from, to);
             // A chain of shorthands gets the start and done flows its text gets over several lines (SysML 7.17.4).
             // A succession usage `first a then b;` is the same chain as its shorthand (SysML 7.17.4), so it gets
@@ -1197,9 +1205,12 @@ export class SysMLModelProvider {
                 const chains = c.endChains ?? [];
                 return [{ source: endNode(ends[0], chains[0]).name, target: endNode(ends[1], chains[1]).name }];
             });
+            // The complete control graph for entry and exit: shorthand chains and succession usages, and succession flows,
+            // which are successions too (SysML 7.17.4, 8.3.13.6), so an action one of them leaves or enters is not an exit or entry.
             const chain = [
                 ...(symbol.chainedFlows ?? []).map(flow => ({ source: flow.source, target: endNode(flow.target, flow.targetChain).name })),
                 ...successionUsageChain,
+                ...succession.map(flow => ({ source: flow.from, target: flow.to })),
             ];
             const declaredNames = new Set(children.map(c => nameText(c)));
             for (const { from, to } of this.startAndDoneFlows(chain, declaredNames)) addParsedFlow(from, to);

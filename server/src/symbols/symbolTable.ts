@@ -2185,6 +2185,7 @@ export class SymbolTable {
             SysMLv2Lexer.ACTION, SysMLv2Lexer.PERFORM, SysMLv2Lexer.DECIDE,
             SysMLv2Lexer.MERGE, SysMLv2Lexer.FORK, SysMLv2Lexer.JOIN,
         ]);
+        const memberPrefix = this.language.grammar.kermlRule(KerMLParser.RULE_memberPrefix);
         let first: Token | undefined;
         const find = (node: ParseTree): void => {
             if (first) return;
@@ -2192,6 +2193,8 @@ export class SymbolTable {
                 first = node.symbol;
                 return;
             }
+            // A member prefix (a visibility such as `private`) comes before the declaration's own keyword.
+            if (node instanceof ParserRuleContext && node.ruleIndex === memberPrefix) return;
             for (let i = 0; i < node.getChildCount(); i++) {
                 const child = node.getChild(i);
                 if (child) find(child);
