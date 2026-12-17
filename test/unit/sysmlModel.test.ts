@@ -3157,6 +3157,18 @@ package Demo {
                 expect(typingOf('pe').portDefinitionId).toBeUndefined();
             });
 
+            it('gives a conjugate its own symbolId, different from the port definition it conjugates (SysML 7.12.3)', async () => {
+                const model = await getModelForText(`
+package Demo {
+    port def P { in x : ScalarValues::Real; }
+}
+`, ['elements']);
+                const port = find(model, ['Demo', 'P']);
+                const conjugate = find(model, ['Demo', 'P', '~P']);
+                expect(conjugate.symbolId).toEqual(expect.any(String));
+                expect(conjugate.symbolId).not.toBe(port.symbolId);
+            });
+
             it('does not mark a subsetting of a conjugate as a conjugated typing (SysML 8.3.12.3 is a typing only)', async () => {
                 const model = await getModelForText(`
 package Demo {
