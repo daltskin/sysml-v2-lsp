@@ -1,9 +1,10 @@
-import { CommonTokenStream, Token } from 'antlr4ng';
+import { CommonTokenStream, ParserRuleContext, Token } from 'antlr4ng';
 import { Diagnostic, DiagnosticSeverity } from 'vscode-languageserver/node';
 import { DocumentManager } from '../documentManager.js';
 import { SyntaxError } from '../parser/errorListener.js';
 import { type GrammarBinding } from '../language/grammarBinding.js';
 import { keywordAsNameMessage } from '../parser/keywordAsName.js';
+import { verifyRejection } from '../parser/verifyPlacement.js';
 
 /**
  * Provides diagnostics (errors/warnings) for SysML documents.
@@ -21,19 +22,22 @@ export class DiagnosticsProvider {
             return [];
         }
 
-        return result.errors.map(error => this.syntaxErrorToDiagnostic(error, result.tokenStream, result.language.grammar));
+        return result.errors.map(error => this.syntaxErrorToDiagnostic(error, result.tokenStream, result.language.grammar, result.tree));
     }
 
-    private syntaxErrorToDiagnostic(error: SyntaxError, tokenStream: CommonTokenStream, grammar: GrammarBinding): Diagnostic {
+    private syntaxErrorToDiagnostic(error: SyntaxError, tokenStream: CommonTokenStream, grammar: GrammarBinding, tree: ParserRuleContext | null): Diagnostic {
         // A reserved keyword used as a name gets a clear message; any other
         // misplaced keyword keeps the parser's own message.
+        // A `verify` the grammar rejects is a verification outside an objective, and
+        // a `by` in a verify usage is a clause the grammar does not have (SysML 8.2.2.24).
         const token = error.offendingSymbol;
-        const message = (token && keywordAsNameMessage(
+        const keywordMessage = token && keywordAsNameMessage(
             grammar,
             this.visibleNeighbour(tokenStream, token.tokenIndex, -1),
             token,
             this.visibleNeighbour(tokenStream, token.tokenIndex, 1),
-        )) ?? error.message;
+        );
+        const verify = keywordMessage === undefined ? verifyRejection(grammar, tree, token) : undefined;
 
         return {
             severity: DiagnosticSeverity.Error,
@@ -41,8 +45,9 @@ export class DiagnosticsProvider {
                 start: { line: error.line, character: error.column },
                 end: { line: error.line, character: error.column + error.length },
             },
-            message,
+            message: keywordMessage ?? verify?.message ?? error.message,
             source: 'sysml',
+            ...(verify ? { code: verify.code } : {}),
         };
     }
 

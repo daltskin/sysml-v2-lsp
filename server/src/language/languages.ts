@@ -189,6 +189,7 @@ const SYSML_RULE_KINDS: RuleKinds = {
         [SysMLv2Parser.RULE_attributeUsage, SysMLElementKind.AttributeUsage],       // 215
         [SysMLv2Parser.RULE_portUsage, SysMLElementKind.PortUsage],                 // 242
         [SysMLv2Parser.RULE_connectionUsage, SysMLElementKind.ConnectionUsage],     // 245
+        [SysMLv2Parser.RULE_bindingConnectorAsUsage, SysMLElementKind.BindingConnectorAsUsage], // 249
         [SysMLv2Parser.RULE_flowDefinition, SysMLElementKind.FlowDef],              // 269
         [SysMLv2Parser.RULE_message, SysMLElementKind.FlowUsage],                   // 270
         [SysMLv2Parser.RULE_flowUsage, SysMLElementKind.FlowUsage],                 // 274
@@ -210,6 +211,8 @@ const SYSML_RULE_KINDS: RuleKinds = {
         [SysMLv2Parser.RULE_assertConstraintUsage, SysMLElementKind.AssertConstraintUsage], // 373
         [SysMLv2Parser.RULE_requirementConstraintUsage, SysMLElementKind.RequirementConstraintUsage], // 382
         [SysMLv2Parser.RULE_satisfyRequirementUsage, SysMLElementKind.SatisfyRequirementUsage], // 390
+        [SysMLv2Parser.RULE_objectiveRequirementUsage, SysMLElementKind.ObjectiveRequirementUsage], // 402
+        [SysMLv2Parser.RULE_requirementVerificationUsage, SysMLElementKind.VerifyRequirementUsage], // 408
         [SysMLv2Parser.RULE_itemUsage, SysMLElementKind.ItemUsage],                 // 236
         [SysMLv2Parser.RULE_allocationUsage, SysMLElementKind.AllocationUsage],     // 267
         [SysMLv2Parser.RULE_useCaseUsage, SysMLElementKind.UseCaseUsage],           // 410

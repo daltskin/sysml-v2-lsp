@@ -37,7 +37,7 @@ describe('element kinds by defining language', () => {
         }
     });
 
-    it('keeps kinds apart across the languages by identity, though two keywords are the same', () => {
+    it('keeps kinds apart across the languages by identity, though keywords can be the same', () => {
         const kinds: (SysMLElementKind | KerMLElementKind)[] = [...Object.values(KerMLElementKind), ...Object.values(SysMLElementKind)];
         expect(new Set(kinds).size).toBe(kinds.length);
         // KerML's Flow and SysML's FlowUsage are both written `flow` (KerML 8.3.4.9, SysML 8.3.15).
@@ -57,7 +57,7 @@ describe('element kinds by defining language', () => {
             expect(new Set(keywords).size, language).toBe(keywords.length);
         }
         const shared = kinds.filter(k => kindLanguage(k) === 'kerml' && kinds.some(o => kindLanguage(o) === 'sysml' && o.keyword === k.keyword));
-        expect(shared).toEqual([KerMLElementKind.Succession, KerMLElementKind.Flow, KerMLElementKind.SuccessionFlow]);
+        expect(shared).toEqual([KerMLElementKind.BindingConnector, KerMLElementKind.Succession, KerMLElementKind.Flow, KerMLElementKind.SuccessionFlow]);
     });
 
     it('keeps SysML definitions and usages apart from KerML classifiers and features', () => {
@@ -368,8 +368,8 @@ describe('case definitions and case usages (SysML 7.22, 8.2.2.22)', () => {
             'Demo package',
             'Demo::AD analysis case def',
             'Demo::a analysis case',
-            'Demo::VD verification case def',
-            'Demo::v verification case',
+            'Demo::VD verification def',
+            'Demo::v verification',
             'Demo::UD use case def',
             'Demo::u use case',
         ]);

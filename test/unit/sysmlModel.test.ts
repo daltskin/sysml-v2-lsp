@@ -291,25 +291,30 @@ package Demo {
             ]);
         });
 
-        it('should report the satisfying or verifying symbol\'s ID, but none for a `by` name', async () => {
+        it('should report the satisfying symbol\'s ID, and the verifying case\'s ID for a verify in its objective', async () => {
             const model = await getModelForText(`
 package Demo {
     requirement def R;
     requirement r : R;
     part sys {
         satisfy r;
-        verify r;
     }
-    verify requirement r by sys;
+    verification def VC;
+    verification vc : VC {
+        objective {
+            verify r;
+        }
+    }
 }
 `, ['elements', 'relationships']);
 
-            const sys = model.elements!.find(e => e.name === 'Demo')!.children.find(e => e.name === 'sys')!;
+            const demo = model.elements!.find(e => e.name === 'Demo')!;
+            const sys = demo.children.find(e => e.name === 'sys')!;
+            const vc = demo.children.find(e => e.name === 'vc')!;
             const rels = model.relationships!.filter(r => r.type === 'satisfy' || r.type === 'verify');
-            expect(rels).toContainEqual({ type: 'satisfy', language: 'sysml', source: 'sys', sourceId: sys.symbolId, target: 'r' });
-            expect(rels).toContainEqual({ type: 'verify', language: 'sysml', source: 'sys', sourceId: sys.symbolId, target: 'r' });
-            // `by sys` gives the source as written: a name, without a symbol ID.
-            expect(rels.filter(r => r.type === 'verify' && r.source === 'sys' && r.sourceId === undefined)).toHaveLength(1);
+            expect(rels).toContainEqual(expect.objectContaining({ type: 'satisfy', language: 'sysml', source: 'sys', sourceId: sys.symbolId, target: 'r', targetId: expect.any(String) }));
+            expect(rels).toContainEqual(expect.objectContaining({ type: 'verify', source: 'vc', sourceId: vc.symbolId, target: 'r', targetId: expect.any(String) }));
+            expect(rels.filter(r => r.type === 'verify')).toHaveLength(1);
         });
 
         it('should report a usage without a kind keyword as `ref`, and an action\'s parameters as its children', async () => {
@@ -4642,6 +4647,27 @@ package Test {
         });
 
         describe('SysML succession usages (SysML 8.2.2.13.3, 8.3.13.6)', () => {
+            it('keeps bindings and successions distinct in the same action body', async () => {
+                const model = await getModelForText(`
+package M {
+    action def A {
+        action a; action b;
+        binding eq bind a = b;
+        succession order first a then b;
+    }
+}
+`, ['relationships', 'activityDiagrams']);
+                expect(model.relationships!
+                    .filter(r => r.type === 'binding' || r.type === 'succession')
+                    .map(({ type, language, source, target }) => ({ type, language, source, target })))
+                    .toEqual([
+                        { type: 'binding', language: 'sysml', source: 'a', target: 'b' },
+                        { type: 'succession', language: 'sysml', source: 'a', target: 'b' },
+                    ]);
+                expect(model.activityDiagrams!.find(d => d.name === 'A')!.flows.map(({ from, to }) => [from, to]))
+                    .toEqual([['a', 'b'], ['start', 'a'], ['b', 'done']]);
+            });
+
             /** The succession usages of action definition `A` in package `M`, by name, else display name. */
             const successionsOf = async (body: string) => {
                 const model = await getModelForText(`

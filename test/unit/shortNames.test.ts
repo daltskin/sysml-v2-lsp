@@ -204,7 +204,7 @@ describe('elements with a short name and no name', () => {
             expect(messages).toContain("Definition '<PE>' is not referenced by any usage in the workspace");
             expect(messages).toContain("Definition '<P D> Part Def' is not referenced by any usage in the workspace");
             expect(messages).toContain("Requirement '<rq>' is not satisfied by any element");
-            expect(messages.find(m => m.startsWith("Requirement '<rq>' has no verification case"))).toContain('verify rq by <VerificationCase>;');
+            expect(messages.find(m => m.startsWith("Requirement '<rq>' has no verification case"))).toContain('verify rq; in an objective of a verification case (SysML 7.24.2)');
             expect(messages).toContain("View '<vw>' has no expose or filter directives — it will show all elements");
             expect(messages.some(m => m.includes("''"))).toBe(false);
         });

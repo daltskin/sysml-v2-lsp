@@ -1208,17 +1208,28 @@ export class NamespaceResolver {
 
     /** The generals of `type` through its own specializations, and with `standalone` also through those declared on their own. */
     private generalsThrough(type: SysMLSymbol, indexes: SymbolIndexes, standalone: boolean): SysMLSymbol[] {
+        const generals: (SysMLSymbol | undefined)[] = this.specializationsOf(type, indexes, standalone)
+            .map(relationship => this.targetSymbolOf(relationship, indexes));
+        if (type.namingReference !== undefined && !type.namedByRedefinition) generals.push(this.resolveNamingFeature(type, indexes));
+        return [...new Set(generals.filter((general): general is SysMLSymbol => general !== undefined))];
+    }
+
+    /** The specializations of `type`: its own, and with `standalone` also those declared on their own. */
+    private specializationsOf(type: SysMLSymbol, indexes: SymbolIndexes, standalone: boolean): RegistryRelationship[] {
         const element = this.scopeOf(type, indexes);
-        const generals: (SysMLSymbol | undefined)[] = [];
         const declaredOnTheirOwn = standalone && element ? this.cacheOf(indexes).standaloneBySpecific.get(element.symbolId) ?? [] : [];
         const owned = (element?.ownedRelationshipIds ?? []).map(id => indexes.registry.getRelationship(id))
             .filter(relationship => relationship?.specific === undefined);
-        for (const relationship of [...owned, ...declaredOnTheirOwn]) {
-            if (!relationship || relationship.kind === 'import') continue;
-            generals.push(this.targetSymbolOf(relationship, indexes));
-        }
-        if (type.namingReference !== undefined && !type.namedByRedefinition) generals.push(this.resolveNamingFeature(type, indexes));
-        return [...new Set(generals.filter((general): general is SysMLSymbol => general !== undefined))];
+        return [...owned, ...declaredOnTheirOwn]
+            .filter((relationship): relationship is RegistryRelationship => relationship !== undefined && relationship.kind !== 'import');
+    }
+
+    /**
+     * Whether a specialization `type` declares names more than one element (`resolveTarget`). `generalsOf` leaves
+     * such a general out, so a consumer that must not guess among them asks this first.
+     */
+    hasAmbiguousGeneral(type: SysMLSymbol, indexes: SymbolIndexes): boolean {
+        return this.specializationsOf(type, indexes, false).some(relationship => this.resolveTarget(relationship, indexes).ambiguous);
     }
 
     /**

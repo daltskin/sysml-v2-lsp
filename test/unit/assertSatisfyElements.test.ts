@@ -678,3 +678,31 @@ describe('satisfied requirements after a projectId change (SysML 7.21.4)', () =>
         expect(unsatisfied()).toEqual([]);
     });
 });
+
+describe('a satisfy whose requirement is not defined (SysML 7.21.4)', () => {
+    function unresolvedRequirementMessages(text: string): string[] {
+        const dm = new DocumentManager();
+        dm.parse(TextDocument.create(uri, 'sysml', 1, text));
+        return new SemanticValidator(dm).validate(uri)
+            .filter(d => d.code === 'unresolved-requirement')
+            .map(d => d.message);
+    }
+
+    it('reports a shorthand satisfy of a requirement that is not defined', () => {
+        const messages = unresolvedRequirementMessages('package P { part p { assert satisfy Nosuch by p; } }');
+        expect(messages).toHaveLength(1);
+        expect(messages[0]).toContain("'Nosuch'");
+    });
+
+    it('does not report a shorthand satisfy of a requirement that is defined', () => {
+        expect(unresolvedRequirementMessages('package P { requirement r; part p { assert satisfy r by p; } }')).toEqual([]);
+    });
+
+    it('leaves a typed satisfy with an undefined typing to the type check, which reports it once', () => {
+        const text = 'package P { part p; assert satisfy requirement sr : Nosuch by p; }';
+        expect(unresolvedRequirementMessages(text)).toEqual([]);
+        const dm = new DocumentManager();
+        dm.parse(TextDocument.create(uri, 'sysml', 1, text));
+        expect(new SemanticValidator(dm).validate(uri).filter(d => d.code === 'unresolved-type')).toHaveLength(1);
+    });
+});

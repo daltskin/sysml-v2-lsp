@@ -94,6 +94,7 @@ export const SysMLElementKind = {
     PortUsage: kindOf('port', 'PortUsage', 'usage', ['OccurrenceUsage']),
     ConnectionDef: kindOf('connection def', 'ConnectionDefinition', 'definition', []),
     ConnectionUsage: kindOf('connection', 'ConnectionUsage', 'usage', ['PartUsage', 'ConnectorAsUsage']),
+    BindingConnectorAsUsage: kindOf('binding', 'BindingConnectorAsUsage', 'usage', ['ConnectorAsUsage', 'BindingConnector']),
     InterfaceDef: kindOf('interface def', 'InterfaceDefinition', 'definition', ['ConnectionDefinition']),
     InterfaceUsage: kindOf('interface', 'InterfaceUsage', 'usage', ['ConnectionUsage']),
     FlowDef: kindOf('flow def', 'FlowDefinition', 'definition', ['ActionDefinition', 'Interaction']),
@@ -121,6 +122,8 @@ export const SysMLElementKind = {
     AssertConstraintUsage: kindOf('assert constraint', 'AssertConstraintUsage', 'usage', ['Invariant', 'ConstraintUsage']),
     RequirementConstraintUsage: kindOf('requirement constraint', 'RequirementConstraintUsage', 'usage', ['ConstraintUsage']),
     SatisfyRequirementUsage: kindOf('satisfy requirement', 'SatisfyRequirementUsage', 'usage', ['AssertConstraintUsage', 'RequirementUsage']),
+    ObjectiveRequirementUsage: kindOf('objective', 'RequirementUsage', 'usage', ['ConstraintUsage']),
+    VerifyRequirementUsage: kindOf('verify requirement', 'RequirementUsage', 'usage', ['ConstraintUsage']),
     ItemDef: kindOf('item def', 'ItemDefinition', 'definition', ['Structure', 'OccurrenceDefinition']),
     ItemUsage: kindOf('item', 'ItemUsage', 'usage', ['OccurrenceUsage']),
     AllocationDef: kindOf('allocation def', 'AllocationDefinition', 'definition', ['ConnectionDefinition']),
@@ -150,7 +153,7 @@ export const SysMLElementKind = {
     CaseUsage: kindOf('case', 'CaseUsage', 'usage', ['CalculationUsage']),
     AnalysisCaseDef: kindOf('analysis case def', 'AnalysisCaseDefinition', 'definition', ['CaseDefinition']),
     AnalysisCaseUsage: kindOf('analysis case', 'AnalysisCaseUsage', 'usage', ['CaseUsage']),
-    VerificationCaseDef: kindOf('verification case def', 'VerificationCaseDefinition', 'definition', ['CaseDefinition']),
+    VerificationCaseDef: kindOf('verification def', 'VerificationCaseDefinition', 'definition', ['CaseDefinition']),
     VerificationCaseUsage: kindOf('verification case', 'VerificationCaseUsage', 'usage', ['CaseUsage']),
 } as const satisfies Record<string, ElementKindInfo>;
 
@@ -178,8 +181,8 @@ export interface SysMLSymbol {
      */
     specialization?: string;
     /**
-     * For a connection, interface or allocation usage, and a KerML connector,
-     * binding connector or succession: the reference paths of its ends, in
+     * For a connection, interface, allocation or binding usage, and a KerML
+     * connector, binding connector or succession: the reference paths of its ends, in
      * declaration order (`['a.p', 'b.p']` for `connect a.p to b.p;`; an end
      * with its own name, `e ::> d.p`, gives `d.p`).
      */
@@ -290,6 +293,11 @@ export interface SysMLSymbol {
      * (SysML 8.2.2.20, 7.21.4): the typing of its declaration, or its shorthand reference.
      */
     satisfaction?: { requirement?: string; subject?: string; subjectPath?: string[]; subjectChain?: ReferenceChain; negated?: boolean; asserted?: boolean };
+    /**
+     * The requirement a verify requirement usage verifies (SysML 7.24.2, 8.2.2.21): the typing of its
+     * declaration (`verify requirement q : Q`), or its shorthand reference (`verify Q;`), as written.
+     */
+    verification?: { requirement?: string };
     /**
      * For an assumed or required constraint usage of a requirement (SysML 8.3.21.6, 8.3.21.7): whether
      * the membership is an `assumption` (`assume`) or a `requirement` (`require`).
@@ -636,4 +644,29 @@ export function conformsTo(kind: SysMLElementKind | KerMLElementKind, general: S
  */
 export function areIndistinguishable(kind: SysMLElementKind | KerMLElementKind, other: SysMLElementKind | KerMLElementKind): boolean {
     return conformsTo(kind, other) || conformsTo(other, kind);
+}
+
+/**
+ * The verification case a verify requirement usage verifies for (SysML 7.24.2, 8.3.24.2): the
+ * verification case definition or usage that owns the objective the usage is in. Undefined for any other owner, so a
+ * verify usage outside the objective of a verification case verifies nothing.
+ *
+ * @param lookup resolves an element ID to its symbol, in the table or the document the usage is in.
+ */
+export function verifyingCaseOf(verify: SysMLSymbol, lookup: (symbolId: string) => SysMLSymbol | undefined): SysMLSymbol | undefined {
+    if (verify.kind !== SysMLElementKind.VerifyRequirementUsage || !verify.parentId) return undefined;
+    const objective = lookup(verify.parentId);
+    if (objective?.kind !== SysMLElementKind.ObjectiveRequirementUsage || !objective.parentId) return undefined;
+    const verificationCase = lookup(objective.parentId);
+    return verificationCase?.kind === SysMLElementKind.VerificationCaseDef || verificationCase?.kind === SysMLElementKind.VerificationCaseUsage
+        ? verificationCase
+        : undefined;
+}
+
+/**
+ * The owned reference subsetting of a usage (SysML 8.3.21.7 `ownedReferenceSubsetting`): the `references` clause or
+ * the shorthand reference of a satisfy or verify requirement usage. Undefined for a usage without one.
+ */
+export function referenceSubsettingOf(symbol: SysMLSymbol): OwnedSpecialization | undefined {
+    return symbol.ownedSpecializations?.find(s => s.kind === 'referenceSubsetting');
 }
