@@ -3,8 +3,8 @@ import { DocumentManager } from '../documentManager.js';
 import { languageOf } from '../language/languages.js';
 import { getLibraryPackageNames, resolveLibraryType } from '../library/libraryIndex.js';
 import { SysMLModelProvider } from '../model/sysmlModelProvider.js';
-import { NamespaceResolver, SymbolIndexes, buildSymbolIndexes, describeConflictingDeclarations, findConflicts, otherDeclarations, ownerOf } from '../symbols/namespaceResolver.js';
-import { KerMLElementKind, SysMLSymbol, ambiguityLabel, clashLabel, clashRange, displayName, isAnonymous, isDefinition, isKerMLClassifier, isKerMLFeature, isUsage, memberNamesOf, nameText, SysMLElementKind } from '../symbols/sysmlElements.js';
+import { NamespaceResolver, SymbolIndexes, buildSymbolIndexes, clashNamesOf, describeConflictingDeclarations, findConflicts, otherDeclarations, ownerOf } from '../symbols/namespaceResolver.js';
+import { KerMLElementKind, SysMLSymbol, ambiguityLabel, clashRange, displayName, isAnonymous, isDefinition, isKerMLClassifier, isKerMLFeature, isUsage, memberNamesOf, nameText, SysMLElementKind } from '../symbols/sysmlElements.js';
 import { describeNamingIssue, NamingIssue, SymbolTable } from '../symbols/symbolTable.js';
 import { resolveTypeName } from '../symbols/typeResolution.js';
 import { escapedName, scanFeaturePaths, splitQualifiedName, stripComments } from '../utils/identUtils.js';
@@ -210,7 +210,6 @@ export class SemanticValidator {
             );
         }
 
-        diagnostics.push(...this.checkDuplicateDefinitions(symbols, indexes));
         diagnostics.push(...this.checkAmbiguousNamespaceName(symbols, indexes));
         diagnostics.push(...this.checkUnusedDefinitions(allSymbols, indexes, uri));
         diagnostics.push(...this.checkRedefinitionMultiplicity(symbols, indexes, text));
@@ -503,7 +502,7 @@ export class SemanticValidator {
             }
         }
 
-        diagnostics.push(...instance.checkDuplicateDefinitions(symbolsInUri, indexes));
+        diagnostics.push(...instance.checkAmbiguousNamespaceName(symbolsInUri, indexes));
         diagnostics.push(...instance.checkUnusedDefinitions(allSymbols, indexes));
         diagnostics.push(...instance.checkRedefinitionMultiplicity(symbolsInUri, indexes, opts?.text));
         diagnostics.push(...instance.checkCircularSpecialization(symbolsInUri, indexes));
@@ -1516,62 +1515,17 @@ export class SemanticValidator {
     }
 
     /**
-     * Definitions of the document that share a name, or short name, with
-     * another definition of the namespace they are declared in, counted over
-     * every document declaring that namespace (KerML 8.3.2.4.3).
-     */
-    private checkDuplicateDefinitions(symbols: SysMLSymbol[], indexes: SymbolIndexes): Diagnostic[] {
-        const diagnostics: Diagnostic[] = [];
-        // The definitions of each namespace, by its ID in the registry: one however many documents declare it.
-        const definitionsByScope = new Map<string, SysMLSymbol[]>();
-
-        for (const symbol of symbols) {
-            // An anonymous definition declares no name, so it can't duplicate one.
-            if (!isClassifierKind(symbol.kind) || isAnonymous(symbol)) continue;
-            const scope = this.namespaceResolver.ownerIdOf(symbol, indexes);
-            let definitions = definitionsByScope.get(scope);
-            if (!definitions) {
-                definitions = this.namespaceResolver.siblingsOf(symbol, indexes).filter(s => isClassifierKind(s.kind));
-                definitionsByScope.set(scope, definitions);
-            }
-            // By each name it is known by: `<A> X` and `<A> Y` both define `A` (KerML 8.3.2.4.3).
-            for (const name of memberNamesOf(symbol)) {
-                const count = definitions.filter(definition => memberNamesOf(definition).includes(name)).length;
-                if (count < 2) continue;
-                diagnostics.push({
-                    severity: DiagnosticSeverity.Warning,
-                    range: clashRange(symbol, name),
-                    message: `Duplicate ${isDefinition(symbol.kind) ? 'definition' : 'classifier'}: ${clashLabel(symbol, name)} is defined ${count} times in the same scope`,
-                    source: 'sysml',
-                    code: 'duplicate-definition',
-                    data: { symbolId: symbol.symbolId },
-                });
-            }
-        }
-
-        return diagnostics;
-    }
-
-    /**
      * Rule: Ambiguous namespace name.
      *
-     * A qualifiedName claimed by more than one symbol *of the same kind*
-     * (excluding Package, which may be legitimately reopened across files)
-     * is a genuine naming conflict per KerML's `Membership.isDistinguishableFrom`
-     * (v1.0 §8.3.2.4.4): two memberships are distinguishable -- not a
-     * conflict -- when their element kinds don't conform to each other,
-     * regardless of a name collision. A `package A` and an unrelated
-     * `part def A` sharing a name is therefore valid SysML and NOT flagged
-     * here; two `part def A` (or any other matching pair) sharing a name is
-     * (see `findConflictedQualifiedNames`'s own doc comment for the full
-     * rule and its "same kind" approximation of metaclass conformance).
-     * Workspace-wide (unlike `checkDuplicateDefinitions`, which only sees
-     * one document's own symbols), so a conflict spanning two files is
-     * still caught. The name resolver treats the whole conflicted
-     * qualifiedName as unresolvable while this holds (`buildSymbolIndexes`),
-     * so this is also the diagnostic explaining *why* references through
-     * that name -- including from inside one of the conflicting
-     * declarations to its own child -- are unexpectedly unresolved.
+     * Two members of one namespace, owned by the same element (or both top-level), that share a
+     * name or short name and whose kinds are indistinguishable: one's kind conforms to the other's,
+     * e.g. two definitions of one kind, or a part and an item (KerML 8.3.2.4.3 `isDistinguishableFrom`,
+     * 8.3.2.4.5 `validateNamespaceDistinguishibility`; SysML 7.2.2). Each such declaration is reported
+     * once per name it clashes on, so a clash is reported by this one diagnostic alone.
+     * A `package A` and a `part def A` sharing a name are distinguishable and not reported.
+     * Workspace-wide, so a clash spanning two files is caught. The name resolver treats the whole
+     * conflicted name as unresolvable while this holds (`buildSymbolIndexes`), so this is also the
+     * diagnostic explaining why references through that name are unexpectedly unresolved.
      */
     private checkAmbiguousNamespaceName(symbols: SysMLSymbol[], indexes: SymbolIndexes): Diagnostic[] {
         const diagnostics: Diagnostic[] = [];
@@ -1594,7 +1548,7 @@ export class SemanticValidator {
                     message: `Ambiguous ${ambiguityLabel(symbol, name)}: also declared as ${describeConflictingDeclarations(others, symbol.uri)}.`,
                     source: 'sysml',
                     code: 'ambiguous-namespace-name',
-                    data: { name: nameText(symbol), symbolId: symbol.symbolId },
+                    data: { name: nameText(symbol), symbolId: symbol.symbolId, clashNames: clashNamesOf(symbol, conflict) },
                 });
             }
         }

@@ -4,11 +4,19 @@
 
 ### Added
 
+- The `ambiguous-namespace-name` diagnostic, and its `sysml/model` counterpart, carry `clashNames` in their data: the names the element clashes on, its name, its short name or both (KerML 8.3.2.4.5).
 - The payload of a flow, succession flow or message, declared by `of`, is an element of its own in `sysml/model` and the outline, of type `payload feature`, a child of its flow, in SysML and KerML. It has its own `name`, `shortName`, `multiplicity` and its relationships of each kind of specialization: `typing`, `subsetting`, `redefinition`, `referenceSubsetting`, `crossSubsetting` (SysML 8.2.2.16, KerML 8.2.5.9.2, 8.3.4.9.5). `itemType` on the flow is unchanged. Inside its flow, the payload's name hides an outer feature of that name; a body member of the same name keeps its ID and its name. A typing of that name still names the body member; the payload hides a member of that name the flow inherits (KerML 7.2.5.4), so a typing or a subsetting names the payload.
+
+### Changed
+
+- Two members of a namespace with a common name, or short name, are a name clash when one's kind conforms to the other's (KerML 8.3.2.4.3, 8.3.2.4.5): a part and an item, a definition and a definition of a conforming kind, a state and an action. Each clashing declaration gets one `ambiguous-namespace-name` error per name it clashes on.
+- The `duplicate-definition` diagnostic is no longer reported. Its clashes are reported as `ambiguous-namespace-name`, which now covers two definitions or usages of one kind as well.
 
 ### Fixed
 
 - An unresolved type of a flow's payload (`message m of x : Missing from a.e to b.e;`) is reported as `unresolved-type`.
+- An analysis case usage and a verification case usage have their own metaclass, `AnalysisCaseUsage` and `VerificationCaseUsage` (SysML 8.3), not `Element`, in `sysml/model`, the outline and hovers.
+- A name resolving to indistinguishable members of conforming kinds (a part and an item of one name, for example) is unresolved, without a `targetId`, as it is for members of one kind.
 
 ## [0.51.0]
 

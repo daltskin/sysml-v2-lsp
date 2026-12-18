@@ -16,7 +16,7 @@
 import { canonicalUri, isSameDocumentUri } from '../utils/documentUri.js';
 import { joinQualifiedName, scanFeaturePaths, splitQualifiedName } from '../utils/identUtils.js';
 import { ElementRegistry, RegistryElement, RegistryRelationship } from './elementRegistry.js';
-import { FilterExpr, ImportTarget, ReferenceChain, KerMLElementKind, SysMLSymbol, isAnonymous, isDefinition, isType, memberNamesOf, SysMLElementKind, getKind, kindLanguage, isPayloadFeature } from './sysmlElements.js';
+import { FilterExpr, ImportTarget, ReferenceChain, KerMLElementKind, SysMLSymbol, isAnonymous, isDefinition, isType, memberNamesOf, SysMLElementKind, getKind, isPayloadFeature, areIndistinguishable } from './sysmlElements.js';
 
 /**
  * The symbols of the workspace, indexed for the requests that search them by
@@ -93,8 +93,9 @@ export function findConflictingDeclarations(indexes: SymbolIndexes): Map<SysMLSy
 /**
  * The declarations of the registry's elements that clash with another element
  * of the same namespace (KerML 8.3.2.4.3 `validateNamespaceDistinguishibility`),
- * with the names they clash on: two elements of one kind (kinds conforming
- * only to themselves here) sharing a name or short name (SysML 7.2.2), among
+ * with the names they clash on: two elements of indistinguishable kinds (one
+ * kind conforming to the other's, `areIndistinguishable`) sharing a name or
+ * short name (SysML 7.2.2), among
  * the members of one element, or the top-level elements of every document,
  * the root namespace of the workspace (SysML 7.5.5). A package is never in
  * conflict, since the same-named packages of a namespace are one element.
@@ -118,20 +119,24 @@ export function findConflicts(indexes: SymbolIndexes): Map<SysMLSymbol, Conflict
         }
     };
     const inspect = (members: readonly RegistryElement[]) => {
-        const byNameAndKind = new Map<string, Map<SysMLElementKind | KerMLElementKind, Set<RegistryElement>>>();
+        const byName = new Map<string, RegistryElement[]>();
         for (const member of members) {
             if (member.kind === KerMLElementKind.Package) continue;
             for (const name of new Set([member.name, member.shortName])) {
                 if (name === undefined) continue;
-                let byKind = byNameAndKind.get(name);
-                if (!byKind) byNameAndKind.set(name, byKind = new Map());
-                let group = byKind.get(member.kind);
-                if (!group) byKind.set(member.kind, group = new Set());
-                group.add(member);
+                const group = byName.get(name);
+                if (group) group.push(member);
+                else byName.set(name, [member]);
             }
         }
-        for (const [name, byKind] of byNameAndKind) {
-            for (const group of byKind.values()) if (group.size > 1) add(name, [...group]);
+        for (const [name, group] of byName) {
+            // The members of the name that clash with another one of them (KerML 8.3.2.4.3).
+            const clashing = group.filter(member => group.some(other => other !== member
+                && clashOf(
+                    { kind: member.kind, pending: [...registry.symbolsOf(member)].some(isPendingName) },
+                    { kind: other.kind, pending: [...registry.symbolsOf(other)].some(isPendingName) },
+                )));
+            if (clashing.length > 1) add(name, clashing);
         }
     };
     inspect(registry.getRootIds().map(id => registry.getElement(id)!));
@@ -140,6 +145,27 @@ export function findConflicts(indexes: SymbolIndexes): Map<SysMLSymbol, Conflict
     }
     conflictsByIndexes.set(indexes, conflicting);
     return conflicting;
+}
+
+/** Whether a usage is named after the feature it references, and has no name of its own yet (KerML 8.2.3.5.1). */
+function isPendingName(symbol: SysMLSymbol): boolean {
+    return symbol.namingReference !== undefined && !symbol.namedByRedefinition;
+}
+
+/**
+ * Whether two members of one namespace clash on a name they share (KerML 8.3.2.4.3): the same kind,
+ * or indistinguishable kinds, neither of them a flow's payload (SysML 8.2.2.16) or a usage whose name is
+ * still pending (KerML 8.2.3.5.1). A payload is shadowed by a body member of its flow, and no clash.
+ */
+function clashOf(member: { kind: SysMLElementKind | KerMLElementKind; pending: boolean }, other: { kind: SysMLElementKind | KerMLElementKind; pending: boolean }): boolean {
+    if (member.kind === other.kind) return true;
+    if (isPayloadFeature(member.kind) !== isPayloadFeature(other.kind)) return false;
+    return !member.pending && !other.pending && areIndistinguishable(member.kind, other.kind);
+}
+
+/** The names `symbol` clashes on in `conflict`, its name and short name among them, in `memberNamesOf` order. */
+export function clashNamesOf(symbol: SysMLSymbol, conflict: Conflict): string[] {
+    return memberNamesOf(symbol).filter(name => conflict.declarationsByName.has(name));
 }
 
 /** URI path segments joined and percent-decoded for display, or left encoded when malformed. */
@@ -920,24 +946,27 @@ export class NamespaceResolver {
 
     /**
      * Whether a name can't be resolved to one of `candidates`, the members of
-     * one namespace by that name: two of them are of the same kind and owned
-     * by the same element, so indistinguishable there (KerML 8.3.2.4.3, kinds
-     * conforming only to themselves here), whether the name is either one's
+     * one namespace by that name: two of them are owned by the same element and
+     * of indistinguishable kinds, so indistinguishable there (KerML 8.3.2.4.3),
+     * whether the name is either one's
      * name or short name (SysML 7.2.2), and whether this namespace owns them
      * or inherits or imports them from that one.
      */
     private isAmbiguous(candidates: ResolvedMember[], indexes: SymbolIndexes): boolean {
-        const seen = new Map<string, SysMLSymbol>();
-        for (const { symbol } of candidates) {
+        const members: { symbol: SysMLSymbol; element: RegistryElement }[] = [];
+        // A flow's payload that a body member of the flow shadows is not a clash with it (SysML 8.2.2.16).
+        for (const { symbol } of withoutShadowedPayload(candidates)) {
             const element = this.scopeOf(symbol, indexes);
             if (!element || element.kind === KerMLElementKind.Package) continue;
-            // Top-level elements, of every document, are owned by the one root namespace.
-            const key = `${element.ownerId ?? ''}\0${kindLanguage(element.kind)}\0${getKind(element.kind)}`;
-            const other = seen.get(key);
-            if (other && other !== symbol) return true;
-            seen.set(key, symbol);
+            members.push({ symbol, element });
         }
-        return false;
+        // Top-level elements, of every document, are owned by the one root namespace (`ownerId` undefined).
+        return members.some((member, index) => members.slice(index + 1).some(other => other.symbol !== member.symbol
+            && other.element.ownerId === member.element.ownerId
+            && clashOf(
+                { kind: member.element.kind, pending: isPendingName(member.symbol) },
+                { kind: other.element.kind, pending: isPendingName(other.symbol) },
+            )));
     }
 
     /**

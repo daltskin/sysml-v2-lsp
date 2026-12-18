@@ -250,7 +250,7 @@ describe('the structure of each declaration, not of its qualified name', () => {
 `)).toEqual([{ P: [{ A: ['x'] }, { A: ['y'] }, { Q: ['m'] }, { Q: ['n'] }] }]);
     });
 
-    it('checks the definitions of each of two same-named declarations for duplicates apart', async () => {
+    it('checks the clashes of each of two same-named declarations apart', async () => {
         const { DocumentManager } = await import('../../server/src/documentManager.js');
         const { SemanticValidator } = await import('../../server/src/providers/semanticValidator.js');
         const { TextDocument } = await import('vscode-languageserver-textdocument');
@@ -258,7 +258,7 @@ describe('the structure of each declaration, not of its qualified name', () => {
         const text = 'package P {\n    part def A {\n        part def X;\n    }\n    part def A {\n        part def X;\n    }\n    part def B {\n        part def Y;\n        part def Y;\n    }\n}\n';
         dm.parse(TextDocument.create('file:///w/a.sysml', 'sysml', 1, text));
         const duplicates = new SemanticValidator(dm).validate('file:///w/a.sysml')
-            .filter(d => d.code === 'duplicate-definition').map(d => d.range.start.line);
+            .filter(d => d.code === 'ambiguous-namespace-name').map(d => d.range.start.line);
         // The two `A`s are duplicates in `P`, the two `Y`s in `B`; each `X` is the only one in its `A`.
         expect([...new Set(duplicates)].sort((x, y) => x - y)).toEqual([1, 4, 8, 9]);
     });
@@ -408,8 +408,8 @@ describe('navigation through a package and a same-named definition, in either de
     });
 });
 
-describe('duplicate definitions over every declaration of a namespace (KerML 8.3.2.4.3)', () => {
-    /** The `duplicate-definition` diagnostics of each document, as `line message`. */
+describe('name clashes over every declaration of a namespace (KerML 8.3.2.4.3)', () => {
+    /** The `ambiguous-namespace-name` diagnostics of each document, as their line. */
     async function duplicates(documents: Array<{ uri: string; text: string }>): Promise<Record<string, string[]>> {
         const { DocumentManager } = await import('../../server/src/documentManager.js');
         const { SemanticValidator } = await import('../../server/src/providers/semanticValidator.js');
@@ -418,16 +418,16 @@ describe('duplicate definitions over every declaration of a namespace (KerML 8.3
         for (const { uri, text } of documents) dm.parse(TextDocument.create(uri, 'sysml', 1, text));
         const validator = new SemanticValidator(dm);
         return Object.fromEntries(documents.map(({ uri }) => [uri.split('/').pop(), validator.validate(uri)
-            .filter(d => d.code === 'duplicate-definition').map(d => `${d.range.start.line} ${d.message}`).sort()]));
+            .filter(d => d.code === 'ambiguous-namespace-name').map(d => `${d.range.start.line}`).sort()]));
     }
 
-    it('counts the definitions of a package declared in two documents in both', async () => {
+    it('reports the clashing definitions of a package declared in two documents, in both', async () => {
         expect(await duplicates([
             { uri: 'file:///w/a.sysml', text: 'package M {\n    part def D;\n    part def D;\n}\n' },
             { uri: 'file:///w/b.sysml', text: 'package M {\n    part def D;\n}\n' },
         ])).toEqual({
-            'a.sysml': [`1 Duplicate definition: 'D' is defined 3 times in the same scope`, `2 Duplicate definition: 'D' is defined 3 times in the same scope`],
-            'b.sysml': [`1 Duplicate definition: 'D' is defined 3 times in the same scope`],
+            'a.sysml': ['1', '2'],
+            'b.sysml': ['1'],
         });
     });
 
@@ -436,8 +436,8 @@ describe('duplicate definitions over every declaration of a namespace (KerML 8.3
             { uri: 'file:///w/a.sysml', text: 'part def W;\n' },
             { uri: 'file:///w/b.sysml', text: 'part def W;\n' },
         ])).toEqual({
-            'a.sysml': [`0 Duplicate definition: 'W' is defined 2 times in the same scope`],
-            'b.sysml': [`0 Duplicate definition: 'W' is defined 2 times in the same scope`],
+            'a.sysml': ['0'],
+            'b.sysml': ['0'],
         });
     });
 

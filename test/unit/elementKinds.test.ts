@@ -344,11 +344,9 @@ describe('case definitions and case usages (SysML 7.22, 8.2.2.22)', () => {
     case c : Unknown;
     case def D;
     case def D;
-}`, ['unresolved-type', 'ambiguous-namespace-name', 'duplicate-definition'])).toEqual([
+}`, ['unresolved-type', 'ambiguous-namespace-name'])).toEqual([
             'ambiguous-namespace-name 2:D',
             'ambiguous-namespace-name 3:D',
-            'duplicate-definition 2:D',
-            'duplicate-definition 3:D',
             'unresolved-type 1:c',
         ]);
     });

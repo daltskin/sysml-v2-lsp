@@ -4068,10 +4068,10 @@ package Demo {
         });
     }
 
-    /** The name in each name-clash diagnostic (ambiguous names and duplicate definitions). */
+    /** The name in each name-clash diagnostic (ambiguous names). */
     const clashingNames = async (text: string) =>
         (await getSemanticDiagnostics(text))
-            .filter((d) => d.code === 'ambiguous-namespace-name' || d.code === 'duplicate-definition')
+            .filter((d) => d.code === 'ambiguous-namespace-name')
             .map((d) => d.message.match(/'([^']+)'/)?.[1]);
 
     // `a.p→b.p` is how the anonymous connection is shown; `a.p-b.p` is the name formerly generated for it.
@@ -4296,15 +4296,16 @@ describe('specialization cycles, redefinition multiplicities and duplicates of d
         expect(checksOf('kerml', 'package P { classifier A { feature x [2]; } classifier B :> A { feature w [5] subsets x; } }').semantic('invalid-redefinition-multiplicity')).toEqual([]);
     });
 
-    it('reports duplicate classifiers in one namespace, but not same-named features or members of other namespaces', () => {
-        const { semantic } = checksOf('kerml', 'package P { classifier A; classifier A; package Q { classifier A; } feature f; feature f; }');
-        expect(semantic('duplicate-definition')).toEqual([
-            "Duplicate classifier: 'A' is defined 2 times in the same scope",
-            "Duplicate classifier: 'A' is defined 2 times in the same scope",
+    it('reports clashing classifiers in one namespace as ambiguous names, but not members of other namespaces', () => {
+        const { semantic } = checksOf('kerml', 'package P { classifier A; classifier A; package Q { classifier A; } }');
+        expect(semantic('duplicate-definition')).toEqual([]);
+        expect(semantic('ambiguous-namespace-name')).toEqual([
+            "Ambiguous name 'A': also declared as classifier in this document (line 1).",
+            "Ambiguous name 'A': also declared as classifier in this document (line 1).",
         ]);
-        expect(checksOf('sysml', 'package P { part def A; part def A; }').semantic('duplicate-definition')).toEqual([
-            "Duplicate definition: 'A' is defined 2 times in the same scope",
-            "Duplicate definition: 'A' is defined 2 times in the same scope",
+        expect(checksOf('sysml', 'package P { part def A; part def A; }').semantic('ambiguous-namespace-name')).toEqual([
+            "Ambiguous name 'A': also declared as part def in this document (line 1).",
+            "Ambiguous name 'A': also declared as part def in this document (line 1).",
         ]);
     });
 });
@@ -4687,5 +4688,90 @@ package Demo {
         expect(unresolved.map(d => [d.range.start.line, d.message])).toEqual([
             [6, "Type 'Unknown' is not defined in the current document or standard library"],
         ]);
+    });
+});
+
+describe('name clashes between conforming kinds (KerML 8.3.2.4.3, 8.3.2.4.5)', () => {
+    // Two members of one namespace with a common name are indistinguishable when one's kind conforms
+    // to the other's (SysML 8.3.11.3 `PartUsage` specializes `ItemUsage`; 8.3.11.2 `PartDefinition`
+    // specializes `ItemDefinition`). Each such declaration gets one `ambiguous-namespace-name` error per
+    // name it clashes on; `duplicate-definition` is no longer reported.
+    const clashesOf = async (text: string) => {
+        const diags = await getSemanticDiagnostics(text);
+        return {
+            ambiguous: diags.filter(d => d.code === 'ambiguous-namespace-name'),
+            duplicates: diags.filter(d => d.code === 'duplicate-definition'),
+        };
+    };
+
+    const indistinguishable: string[] = [
+        'package Q { part g; item g; }',
+        'package Q { action w; state w; }',
+        'package Q { calc c; action c; }',
+        'package Q { occurrence o; part o; }',
+        'package Q { part def D; item def D; }',
+        'package Q { part def F; part def F; }',
+        'package Q { part k; part k; }',
+        'package Q { part <h> x; item <h> y; }',
+    ];
+    for (const text of indistinguishable) {
+        it(`reports each declaration of an indistinguishable pair as an ambiguous name: ${text}`, async () => {
+            const { ambiguous, duplicates } = await clashesOf(text);
+            expect(ambiguous).toHaveLength(2);
+            expect(duplicates).toEqual([]);
+        });
+    }
+
+    const distinguishable: string[] = [
+        'package Q { part def E; attribute def E; }',
+        'package Q { part def M; part m; }',
+        'package Q { package A; part def A; }',
+        'package Q { port def S; part def S; }',
+    ];
+    for (const text of distinguishable) {
+        it(`reports no clash for a distinguishable pair: ${text}`, async () => {
+            const { ambiguous, duplicates } = await clashesOf(text);
+            expect(ambiguous).toEqual([]);
+            expect(duplicates).toEqual([]);
+        });
+    }
+
+    it('lists the names a declaration clashes on in its data, a short name included', async () => {
+        const { ambiguous } = await clashesOf('package P { part def <A> X1; part def <A> Y1; }');
+        expect(ambiguous.map(d => d.data.clashNames)).toEqual([['A'], ['A']]);
+    });
+
+    it('reports a classifier of a KerML document and a part definition of a SysML document, one name in one package, in both', async () => {
+        // A part definition is a classifier: it specializes `ItemDefinition`, a `Structure`, a `Class` (SysML 8.3.11.2, 8.3.10.2; KerML 8.3.4.3).
+        const dm = new DocumentManager();
+        dm.parse(TextDocument.create('file:///ws/a.kerml', 'kerml', 1, 'package P {\n    classifier A;\n}\n'));
+        dm.parse(TextDocument.create('file:///ws/b.sysml', 'sysml', 1, 'package P {\n    part def A;\n}\n'));
+        const ambiguous = (uri: string) => new SemanticValidator(dm).validate(uri).filter(d => d.code === 'ambiguous-namespace-name');
+        expect(ambiguous('file:///ws/a.kerml').map(d => d.message)).toEqual([
+            "Ambiguous name 'A': also declared as part def in document b.sysml (line 2).",
+        ]);
+        expect(ambiguous('file:///ws/b.sysml').map(d => d.message)).toEqual([
+            "Ambiguous name 'A': also declared as classifier in document a.kerml (line 2).",
+        ]);
+    });
+
+    it('reports a clash in a document when a document declaring the same name is added, and stops when it is removed', () => {
+        // The validator is kept across the steps, so a clash found in one step can't linger into the next.
+        const dm = new DocumentManager();
+        const validator = new SemanticValidator(dm);
+        const uriA = 'file:///ws/a.sysml';
+        const uriB = 'file:///ws/b.sysml';
+        const ambiguousInA = () => validator.validate(uriA).filter(d => d.code === 'ambiguous-namespace-name').map(d => d.message);
+        dm.parse(TextDocument.create(uriA, 'sysml', 1, 'package P {\n    part def A;\n}\n'));
+        expect(ambiguousInA()).toEqual([]);
+
+        dm.parse(TextDocument.create(uriB, 'sysml', 1, 'package P {\n    part def A;\n}\n'));
+        expect(ambiguousInA()).toEqual(["Ambiguous name 'A': also declared as part def in document b.sysml (line 2)."]);
+
+        dm.remove(uriB);
+        expect(ambiguousInA()).toEqual([]);
+
+        dm.parse(TextDocument.create(uriB, 'sysml', 1, 'package P {\n    part def A;\n}\n'));
+        expect(ambiguousInA()).toEqual(["Ambiguous name 'A': also declared as part def in document b.sysml (line 2)."]);
     });
 });

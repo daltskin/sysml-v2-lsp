@@ -11,13 +11,19 @@ export interface ElementKindInfo {
      * feature or relationship (KerML 8.3.3, 8.3.4), or another element.
      */
     readonly role: 'definition' | 'usage' | 'classifier' | 'feature' | 'relationship' | 'other';
+    /**
+     * Its direct general classes, by metaclass name, in its language's abstract syntax (SysML 8.3,
+     * KerML 8.3, "General Classes"); empty for a kind with none beyond `Element`. A kind conforms to
+     * each of its generals, transitively (`conformsTo`).
+     */
+    readonly generals: readonly string[];
 }
 
 /** A kind object, written as its keyword when made a string. */
 function kindOf<K extends string, M extends string, R extends ElementKindInfo['role']>(
-    keyword: K, metaclass: M, role: R,
-): { readonly keyword: K; readonly metaclass: M; readonly role: R } {
-    return Object.freeze({ keyword, metaclass, role, toString: () => keyword });
+    keyword: K, metaclass: M, role: R, generals: readonly string[],
+): { readonly keyword: K; readonly metaclass: M; readonly role: R; readonly generals: readonly string[] } {
+    return Object.freeze({ keyword, metaclass, role, generals, toString: () => keyword });
 }
 
 /**
@@ -26,50 +32,50 @@ function kindOf<K extends string, M extends string, R extends ElementKindInfo['r
  * the same keyword (`flow`); its language is the table that declares it.
  */
 export const KerMLElementKind = {
-    Package: kindOf('package', 'Package', 'other'),
-    Namespace: kindOf('namespace', 'Namespace', 'other'),
-    Comment: kindOf('comment', 'Comment', 'other'),
-    Doc: kindOf('doc', 'Documentation', 'other'),
-    TextualRepresentation: kindOf('rep', 'TextualRepresentation', 'other'),
-    Alias: kindOf('alias', 'Alias', 'other'),
-    Import: kindOf('import', 'Import', 'other'),
-    Dependency: kindOf('dependency', 'Dependency', 'relationship'),
-    Type: kindOf('type', 'Type', 'other'),
-    Classifier: kindOf('classifier', 'Classifier', 'classifier'),
-    Class: kindOf('class', 'Class', 'classifier'),
-    DataType: kindOf('datatype', 'DataType', 'classifier'),
-    Structure: kindOf('struct', 'Structure', 'classifier'),
-    Association: kindOf('assoc', 'Association', 'classifier'),
-    AssociationStructure: kindOf('assoc struct', 'AssociationStructure', 'classifier'),
-    Behavior: kindOf('behavior', 'Behavior', 'classifier'),
-    Function: kindOf('function', 'Function', 'classifier'),
-    Predicate: kindOf('predicate', 'Predicate', 'classifier'),
-    Interaction: kindOf('interaction', 'Interaction', 'classifier'),
-    Metaclass: kindOf('metaclass', 'Metaclass', 'classifier'),
-    Feature: kindOf('feature', 'Feature', 'feature'),
-    Step: kindOf('step', 'Step', 'feature'),
-    Expression: kindOf('expr', 'Expression', 'feature'),
-    BooleanExpression: kindOf('bool', 'BooleanExpression', 'feature'),
-    Invariant: kindOf('inv', 'Invariant', 'feature'),
-    Connector: kindOf('connector', 'Connector', 'feature'),
-    BindingConnector: kindOf('binding', 'BindingConnector', 'feature'),
-    Succession: kindOf('succession', 'Succession', 'feature'),
-    Flow: kindOf('flow', 'Flow', 'feature'),
-    SuccessionFlow: kindOf('succession flow', 'SuccessionFlow', 'feature'),
-    PayloadFeature: kindOf('payload feature', 'PayloadFeature', 'feature'),
-    Multiplicity: kindOf('multiplicity', 'Multiplicity', 'feature'),
-    MetadataFeature: kindOf('metadata', 'MetadataFeature', 'feature'),
-    Specialization: kindOf('specialization', 'Specialization', 'relationship'),
-    Conjugation: kindOf('conjugation', 'Conjugation', 'relationship'),
-    Disjoining: kindOf('disjoining', 'Disjoining', 'relationship'),
-    Subclassification: kindOf('subclassifier', 'Subclassification', 'relationship'),
-    FeatureTyping: kindOf('typing', 'FeatureTyping', 'relationship'),
-    Subsetting: kindOf('subset', 'Subsetting', 'relationship'),
-    Redefinition: kindOf('redefinition', 'Redefinition', 'relationship'),
-    FeatureInverting: kindOf('inverting', 'FeatureInverting', 'relationship'),
-    TypeFeaturing: kindOf('featuring', 'TypeFeaturing', 'relationship'),
+    Package: kindOf('package', 'Package', 'other', ['Namespace']),
+    Namespace: kindOf('namespace', 'Namespace', 'other', ['Element']),
+    Comment: kindOf('comment', 'Comment', 'other', ['AnnotatingElement']),
+    Doc: kindOf('doc', 'Documentation', 'other', ['Comment']),
+    TextualRepresentation: kindOf('rep', 'TextualRepresentation', 'other', ['AnnotatingElement']),
+    Alias: kindOf('alias', 'Alias', 'other', []),
+    Import: kindOf('import', 'Import', 'other', ['Relationship']),
+    Dependency: kindOf('dependency', 'Dependency', 'relationship', ['Relationship']),
+    Type: kindOf('type', 'Type', 'other', ['Namespace']),
+    Classifier: kindOf('classifier', 'Classifier', 'classifier', ['Type']),
+    Class: kindOf('class', 'Class', 'classifier', ['Classifier']),
+    DataType: kindOf('datatype', 'DataType', 'classifier', ['Classifier']),
+    Structure: kindOf('struct', 'Structure', 'classifier', ['Class']),
+    Association: kindOf('assoc', 'Association', 'classifier', ['Classifier', 'Relationship']),
+    AssociationStructure: kindOf('assoc struct', 'AssociationStructure', 'classifier', ['Association', 'Structure']),
+    Behavior: kindOf('behavior', 'Behavior', 'classifier', ['Class']),
+    Function: kindOf('function', 'Function', 'classifier', ['Behavior']),
+    Predicate: kindOf('predicate', 'Predicate', 'classifier', ['Function']),
+    Interaction: kindOf('interaction', 'Interaction', 'classifier', ['Behavior', 'Association']),
+    Metaclass: kindOf('metaclass', 'Metaclass', 'classifier', ['Structure']),
+    Feature: kindOf('feature', 'Feature', 'feature', ['Type']),
+    Step: kindOf('step', 'Step', 'feature', ['Feature']),
+    Expression: kindOf('expr', 'Expression', 'feature', ['Step']),
+    BooleanExpression: kindOf('bool', 'BooleanExpression', 'feature', ['Expression']),
+    Invariant: kindOf('inv', 'Invariant', 'feature', ['BooleanExpression']),
+    Connector: kindOf('connector', 'Connector', 'feature', ['Relationship', 'Feature']),
+    BindingConnector: kindOf('binding', 'BindingConnector', 'feature', ['Connector']),
+    Succession: kindOf('succession', 'Succession', 'feature', ['Connector']),
+    Flow: kindOf('flow', 'Flow', 'feature', ['Step', 'Connector']),
+    SuccessionFlow: kindOf('succession flow', 'SuccessionFlow', 'feature', ['Flow', 'Succession']),
+    PayloadFeature: kindOf('payload feature', 'PayloadFeature', 'feature', ['Feature']),
+    Multiplicity: kindOf('multiplicity', 'Multiplicity', 'feature', ['Feature']),
+    MetadataFeature: kindOf('metadata', 'MetadataFeature', 'feature', ['AnnotatingElement', 'Feature']),
+    Specialization: kindOf('specialization', 'Specialization', 'relationship', ['Relationship']),
+    Conjugation: kindOf('conjugation', 'Conjugation', 'relationship', ['Relationship']),
+    Disjoining: kindOf('disjoining', 'Disjoining', 'relationship', ['Relationship']),
+    Subclassification: kindOf('subclassifier', 'Subclassification', 'relationship', ['Specialization']),
+    FeatureTyping: kindOf('typing', 'FeatureTyping', 'relationship', ['Specialization']),
+    Subsetting: kindOf('subset', 'Subsetting', 'relationship', ['Specialization']),
+    Redefinition: kindOf('redefinition', 'Redefinition', 'relationship', ['Subsetting']),
+    FeatureInverting: kindOf('inverting', 'FeatureInverting', 'relationship', ['Relationship']),
+    TypeFeaturing: kindOf('featuring', 'TypeFeaturing', 'relationship', ['Relationship']),
     /** An element of no kind the server tracks: KerML's `Element`. */
-    Unknown: kindOf('unknown', 'Element', 'other'),
+    Unknown: kindOf('unknown', 'Element', 'other', []),
 } as const satisfies Record<string, ElementKindInfo>;
 
 /** A KerML element kind. */
@@ -80,70 +86,70 @@ export type KerMLElementKind = (typeof KerMLElementKind)[keyof typeof KerMLEleme
  * (SysML 8.3). KerML's own kinds are `KerMLElementKind`'s.
  */
 export const SysMLElementKind = {
-    PartDef: kindOf('part def', 'PartDefinition', 'definition'),
-    PartUsage: kindOf('part', 'PartUsage', 'usage'),
-    AttributeDef: kindOf('attribute def', 'AttributeDefinition', 'definition'),
-    AttributeUsage: kindOf('attribute', 'AttributeUsage', 'usage'),
-    PortDef: kindOf('port def', 'PortDefinition', 'definition'),
-    PortUsage: kindOf('port', 'PortUsage', 'usage'),
-    ConnectionDef: kindOf('connection def', 'ConnectionDefinition', 'definition'),
-    ConnectionUsage: kindOf('connection', 'ConnectionUsage', 'usage'),
-    InterfaceDef: kindOf('interface def', 'InterfaceDefinition', 'definition'),
-    InterfaceUsage: kindOf('interface', 'InterfaceUsage', 'usage'),
-    FlowDef: kindOf('flow def', 'FlowDefinition', 'definition'),
-    FlowUsage: kindOf('flow', 'FlowUsage', 'usage'),
-    SuccessionFlowUsage: kindOf('succession flow', 'SuccessionFlowUsage', 'usage'),
-    ActionDef: kindOf('action def', 'ActionDefinition', 'definition'),
-    ActionUsage: kindOf('action', 'ActionUsage', 'usage'),
-    PerformActionUsage: kindOf('perform action', 'PerformActionUsage', 'usage'),
-    ForkNode: kindOf('fork', 'ForkNode', 'usage'),
-    JoinNode: kindOf('join', 'JoinNode', 'usage'),
-    MergeNode: kindOf('merge', 'MergeNode', 'usage'),
-    DecisionNode: kindOf('decide', 'DecisionNode', 'usage'),
-    StateDef: kindOf('state def', 'StateDefinition', 'definition'),
-    StateUsage: kindOf('state', 'StateUsage', 'usage'),
-    ExhibitStateUsage: kindOf('exhibit state', 'ExhibitStateUsage', 'usage'),
-    TransitionUsage: kindOf('transition', 'TransitionUsage', 'usage'),
-    RequirementDef: kindOf('requirement def', 'RequirementDefinition', 'definition'),
-    RequirementUsage: kindOf('requirement', 'RequirementUsage', 'usage'),
-    ConcernDef: kindOf('concern def', 'ConcernDefinition', 'definition'),
-    ConcernUsage: kindOf('concern', 'ConcernUsage', 'usage'),
-    ConstraintDef: kindOf('constraint def', 'ConstraintDefinition', 'definition'),
-    ConstraintUsage: kindOf('constraint', 'ConstraintUsage', 'usage'),
-    AssertConstraintUsage: kindOf('assert constraint', 'AssertConstraintUsage', 'usage'),
-    RequirementConstraintUsage: kindOf('requirement constraint', 'RequirementConstraintUsage', 'usage'),
-    SatisfyRequirementUsage: kindOf('satisfy requirement', 'SatisfyRequirementUsage', 'usage'),
-    ItemDef: kindOf('item def', 'ItemDefinition', 'definition'),
-    ItemUsage: kindOf('item', 'ItemUsage', 'usage'),
-    AllocationDef: kindOf('allocation def', 'AllocationDefinition', 'definition'),
-    AllocationUsage: kindOf('allocation', 'AllocationUsage', 'usage'),
-    UseCaseDef: kindOf('use case def', 'UseCaseDefinition', 'definition'),
-    UseCaseUsage: kindOf('use case', 'UseCaseUsage', 'usage'),
-    IncludeUseCaseUsage: kindOf('include use case', 'IncludeUseCaseUsage', 'usage'),
-    ActorUsage: kindOf('actor', 'ActorUsage', 'usage'),
-    SubjectUsage: kindOf('subject', 'SubjectUsage', 'usage'),
-    StakeholderUsage: kindOf('stakeholder', 'StakeholderUsage', 'usage'),
-    EnumDef: kindOf('enum def', 'EnumerationDefinition', 'definition'),
-    EnumUsage: kindOf('enum', 'EnumerationUsage', 'usage'),
-    CalcDef: kindOf('calc def', 'CalculationDefinition', 'definition'),
-    CalcUsage: kindOf('calc', 'CalculationUsage', 'usage'),
-    ViewDef: kindOf('view def', 'ViewDefinition', 'definition'),
-    ViewUsage: kindOf('view', 'ViewUsage', 'usage'),
-    ViewpointDef: kindOf('viewpoint def', 'ViewpointDefinition', 'definition'),
-    ViewpointUsage: kindOf('viewpoint', 'ViewpointUsage', 'usage'),
-    OccurrenceDef: kindOf('occurrence def', 'OccurrenceDefinition', 'definition'),
-    OccurrenceUsage: kindOf('occurrence', 'OccurrenceUsage', 'usage'),
-    EventOccurrenceUsage: kindOf('event occurrence', 'EventOccurrenceUsage', 'usage'),
-    RefUsage: kindOf('ref', 'ReferenceUsage', 'usage'),
-    MetadataDef: kindOf('metadata def', 'MetadataDefinition', 'definition'),
-    RenderingDef: kindOf('rendering def', 'RenderingDefinition', 'definition'),
-    RenderingUsage: kindOf('rendering', 'RenderingUsage', 'usage'),
-    CaseDef: kindOf('case def', 'CaseDefinition', 'definition'),
-    CaseUsage: kindOf('case', 'CaseUsage', 'usage'),
-    AnalysisCaseDef: kindOf('analysis case def', 'AnalysisCaseDefinition', 'definition'),
-    AnalysisCaseUsage: kindOf('analysis case', 'Element', 'usage'),
-    VerificationCaseDef: kindOf('verification case def', 'VerificationCaseDefinition', 'definition'),
-    VerificationCaseUsage: kindOf('verification case', 'Element', 'usage'),
+    PartDef: kindOf('part def', 'PartDefinition', 'definition', ['ItemDefinition']),
+    PartUsage: kindOf('part', 'PartUsage', 'usage', ['ItemUsage']),
+    AttributeDef: kindOf('attribute def', 'AttributeDefinition', 'definition', ['Definition', 'DataType']),
+    AttributeUsage: kindOf('attribute', 'AttributeUsage', 'usage', ['Usage']),
+    PortDef: kindOf('port def', 'PortDefinition', 'definition', ['Structure', 'OccurrenceDefinition']),
+    PortUsage: kindOf('port', 'PortUsage', 'usage', ['OccurrenceUsage']),
+    ConnectionDef: kindOf('connection def', 'ConnectionDefinition', 'definition', []),
+    ConnectionUsage: kindOf('connection', 'ConnectionUsage', 'usage', ['PartUsage', 'ConnectorAsUsage']),
+    InterfaceDef: kindOf('interface def', 'InterfaceDefinition', 'definition', ['ConnectionDefinition']),
+    InterfaceUsage: kindOf('interface', 'InterfaceUsage', 'usage', ['ConnectionUsage']),
+    FlowDef: kindOf('flow def', 'FlowDefinition', 'definition', ['ActionDefinition', 'Interaction']),
+    FlowUsage: kindOf('flow', 'FlowUsage', 'usage', ['Flow', 'ActionUsage', 'ConnectorAsUsage']),
+    SuccessionFlowUsage: kindOf('succession flow', 'SuccessionFlowUsage', 'usage', ['FlowUsage', 'SuccessionFlow']),
+    ActionDef: kindOf('action def', 'ActionDefinition', 'definition', ['Behavior', 'OccurrenceDefinition']),
+    ActionUsage: kindOf('action', 'ActionUsage', 'usage', ['Step', 'OccurrenceUsage']),
+    PerformActionUsage: kindOf('perform action', 'PerformActionUsage', 'usage', ['ActionUsage', 'EventOccurrenceUsage']),
+    ForkNode: kindOf('fork', 'ForkNode', 'usage', ['ControlNode']),
+    JoinNode: kindOf('join', 'JoinNode', 'usage', ['ControlNode']),
+    MergeNode: kindOf('merge', 'MergeNode', 'usage', ['ControlNode']),
+    DecisionNode: kindOf('decide', 'DecisionNode', 'usage', ['ControlNode']),
+    StateDef: kindOf('state def', 'StateDefinition', 'definition', ['ActionDefinition']),
+    StateUsage: kindOf('state', 'StateUsage', 'usage', ['ActionUsage']),
+    ExhibitStateUsage: kindOf('exhibit state', 'ExhibitStateUsage', 'usage', ['PerformActionUsage', 'StateUsage']),
+    TransitionUsage: kindOf('transition', 'TransitionUsage', 'usage', ['ActionUsage']),
+    RequirementDef: kindOf('requirement def', 'RequirementDefinition', 'definition', ['ConstraintDefinition']),
+    RequirementUsage: kindOf('requirement', 'RequirementUsage', 'usage', ['ConstraintUsage']),
+    ConcernDef: kindOf('concern def', 'ConcernDefinition', 'definition', ['RequirementDefinition']),
+    ConcernUsage: kindOf('concern', 'ConcernUsage', 'usage', ['RequirementUsage']),
+    ConstraintDef: kindOf('constraint def', 'ConstraintDefinition', 'definition', ['Predicate', 'OccurrenceDefinition']),
+    ConstraintUsage: kindOf('constraint', 'ConstraintUsage', 'usage', ['BooleanExpression', 'OccurrenceUsage']),
+    AssertConstraintUsage: kindOf('assert constraint', 'AssertConstraintUsage', 'usage', ['Invariant', 'ConstraintUsage']),
+    RequirementConstraintUsage: kindOf('requirement constraint', 'RequirementConstraintUsage', 'usage', ['ConstraintUsage']),
+    SatisfyRequirementUsage: kindOf('satisfy requirement', 'SatisfyRequirementUsage', 'usage', ['AssertConstraintUsage', 'RequirementUsage']),
+    ItemDef: kindOf('item def', 'ItemDefinition', 'definition', ['Structure', 'OccurrenceDefinition']),
+    ItemUsage: kindOf('item', 'ItemUsage', 'usage', ['OccurrenceUsage']),
+    AllocationDef: kindOf('allocation def', 'AllocationDefinition', 'definition', ['ConnectionDefinition']),
+    AllocationUsage: kindOf('allocation', 'AllocationUsage', 'usage', ['ConnectionUsage']),
+    UseCaseDef: kindOf('use case def', 'UseCaseDefinition', 'definition', ['CaseDefinition']),
+    UseCaseUsage: kindOf('use case', 'UseCaseUsage', 'usage', ['CaseUsage']),
+    IncludeUseCaseUsage: kindOf('include use case', 'IncludeUseCaseUsage', 'usage', []),
+    ActorUsage: kindOf('actor', 'ActorUsage', 'usage', ['PartUsage']),
+    SubjectUsage: kindOf('subject', 'SubjectUsage', 'usage', ['ReferenceUsage']),
+    StakeholderUsage: kindOf('stakeholder', 'StakeholderUsage', 'usage', ['PartUsage']),
+    EnumDef: kindOf('enum def', 'EnumerationDefinition', 'definition', ['AttributeDefinition']),
+    EnumUsage: kindOf('enum', 'EnumerationUsage', 'usage', ['AttributeUsage']),
+    CalcDef: kindOf('calc def', 'CalculationDefinition', 'definition', ['ActionDefinition', 'Function']),
+    CalcUsage: kindOf('calc', 'CalculationUsage', 'usage', ['ActionUsage', 'Expression']),
+    ViewDef: kindOf('view def', 'ViewDefinition', 'definition', ['PartDefinition']),
+    ViewUsage: kindOf('view', 'ViewUsage', 'usage', ['PartUsage']),
+    ViewpointDef: kindOf('viewpoint def', 'ViewpointDefinition', 'definition', ['RequirementDefinition']),
+    ViewpointUsage: kindOf('viewpoint', 'ViewpointUsage', 'usage', ['RequirementUsage']),
+    OccurrenceDef: kindOf('occurrence def', 'OccurrenceDefinition', 'definition', ['Definition', 'Class']),
+    OccurrenceUsage: kindOf('occurrence', 'OccurrenceUsage', 'usage', ['Usage']),
+    EventOccurrenceUsage: kindOf('event occurrence', 'EventOccurrenceUsage', 'usage', ['OccurrenceUsage']),
+    RefUsage: kindOf('ref', 'ReferenceUsage', 'usage', ['Usage']),
+    MetadataDef: kindOf('metadata def', 'MetadataDefinition', 'definition', ['ItemDefinition', 'Metaclass']),
+    RenderingDef: kindOf('rendering def', 'RenderingDefinition', 'definition', ['PartDefinition']),
+    RenderingUsage: kindOf('rendering', 'RenderingUsage', 'usage', ['PartUsage']),
+    CaseDef: kindOf('case def', 'CaseDefinition', 'definition', ['CalculationDefinition']),
+    CaseUsage: kindOf('case', 'CaseUsage', 'usage', ['CalculationUsage']),
+    AnalysisCaseDef: kindOf('analysis case def', 'AnalysisCaseDefinition', 'definition', ['CaseDefinition']),
+    AnalysisCaseUsage: kindOf('analysis case', 'AnalysisCaseUsage', 'usage', ['CaseUsage']),
+    VerificationCaseDef: kindOf('verification case def', 'VerificationCaseDefinition', 'definition', ['CaseDefinition']),
+    VerificationCaseUsage: kindOf('verification case', 'VerificationCaseUsage', 'usage', ['CaseUsage']),
 } as const satisfies Record<string, ElementKindInfo>;
 
 /** A SysML element kind. */
@@ -550,4 +556,44 @@ export function getKind(kind: SysMLElementKind | KerMLElementKind): string {
 /** An element kind's metaclass name in its language's abstract syntax (KerML 8.3, SysML 8.3). */
 export function toMetaclassName(kind: SysMLElementKind | KerMLElementKind): string {
     return kind.metaclass;
+}
+
+/** Every kind by its metaclass, which is unique across both languages (`metaclassesOf`). */
+const KINDS_BY_METACLASS = new Map<string, SysMLElementKind | KerMLElementKind>(
+    [...Object.values(SysMLElementKind), ...Object.values(KerMLElementKind)].map(kind => [kind.metaclass, kind]),
+);
+
+const ancestorsByMetaclass = new Map<string, ReadonlySet<string>>();
+
+/** A metaclass and every general class it has, directly or indirectly (KerML 8.3.2.4.3 `oclKindOf`). */
+function metaclassesOf(metaclass: string): ReadonlySet<string> {
+    let ancestors = ancestorsByMetaclass.get(metaclass);
+    if (!ancestors) {
+        const found = new Set<string>([metaclass]);
+        const queue = [metaclass];
+        for (const current of queue) {
+            for (const general of KINDS_BY_METACLASS.get(current)?.generals ?? []) {
+                if (found.has(general)) continue;
+                found.add(general);
+                queue.push(general);
+            }
+        }
+        ancestors = found;
+        ancestorsByMetaclass.set(metaclass, ancestors);
+    }
+    return ancestors;
+}
+
+/** Whether a kind conforms to another: its metaclass is that metaclass or one of its specializations (SysML 8.3, KerML 8.3). */
+export function conformsTo(kind: SysMLElementKind | KerMLElementKind, general: SysMLElementKind | KerMLElementKind): boolean {
+    return metaclassesOf(kind.metaclass).has(general.metaclass);
+}
+
+/**
+ * Whether two members of one namespace that share a name, or short name, are indistinguishable by
+ * their kinds: one's kind conforms to the other's (KerML 8.3.2.4.3 `isDistinguishableFrom`). Two
+ * kinds conform to themselves, so two members of one kind are indistinguishable.
+ */
+export function areIndistinguishable(kind: SysMLElementKind | KerMLElementKind, other: SysMLElementKind | KerMLElementKind): boolean {
+    return conformsTo(kind, other) || conformsTo(other, kind);
 }

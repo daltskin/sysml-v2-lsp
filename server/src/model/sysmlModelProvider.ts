@@ -12,9 +12,9 @@ import { analyseComplexity, type ComplexityReport } from '../analysis/complexity
 import { DocumentManager } from '../documentManager.js';
 import { getLibraryPackageNames } from '../library/libraryIndex.js';
 import type { Declaration } from '../symbols/elementRegistry.js';
-import { describeConflictingDeclarations, findConflicts, otherDeclarations } from '../symbols/namespaceResolver.js';
+import { clashNamesOf, describeConflictingDeclarations, findConflicts, otherDeclarations } from '../symbols/namespaceResolver.js';
 import { describeNamingIssue, SymbolTable } from '../symbols/symbolTable.js';
-import { OwnedSpecialization, KerMLElementKind, SysMLSymbol, ambiguityLabel, clashRange, declaredNamesOf, isDefinition, memberNamesOf, displayName, isAnonymous, isFlow, isUsage, nameText, toMetaclassName, SysMLElementKind, getKind, specializationLanguage } from '../symbols/sysmlElements.js';
+import { OwnedSpecialization, KerMLElementKind, SysMLSymbol, ambiguityLabel, clashRange, declaredNamesOf, isDefinition, displayName, isAnonymous, isFlow, isUsage, nameText, toMetaclassName, SysMLElementKind, getKind, specializationLanguage } from '../symbols/sysmlElements.js';
 import { resolveTypeName } from '../symbols/typeResolution.js';
 
 import type {
@@ -1308,7 +1308,8 @@ export class SysMLModelProvider {
             const conflict = conflicts.get(symbol.symbolId);
             // One per name it clashes on, which may be its short name (`<A> X` and `<A> Y` clash on `A`),
             // its name first.
-            for (const name of conflict ? memberNamesOf(symbol) : []) {
+            const clashNames = conflict ? clashNamesOf(symbol, conflict) : [];
+            for (const name of clashNames) {
                 const declarations = conflict?.declarationsByName.get(name);
                 if (!declarations) continue;
                 const others = otherDeclarations(declarations, symbol);
@@ -1319,6 +1320,7 @@ export class SysMLModelProvider {
                     range: this.rangeToDTO(clashRange(symbol, name)),
                     elementName: nameText(symbol),
                     id: symbol.symbolId,
+                    clashNames,
                 });
             }
 
