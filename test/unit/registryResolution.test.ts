@@ -418,7 +418,7 @@ describe('name clashes over every declaration of a namespace (KerML 8.3.2.4.3)',
         for (const { uri, text } of documents) dm.parse(TextDocument.create(uri, 'sysml', 1, text));
         const validator = new SemanticValidator(dm);
         return Object.fromEntries(documents.map(({ uri }) => [uri.split('/').pop(), validator.validate(uri)
-            .filter(d => d.code === 'ambiguous-namespace-name').map(d => `${d.range.start.line}`).sort()]));
+            .filter(d => d.code === 'ambiguous-namespace-name').map(d => `${d.range.start.line} ${d.message}`).sort()]));
     }
 
     it('reports the clashing definitions of a package declared in two documents, in both', async () => {
@@ -426,8 +426,11 @@ describe('name clashes over every declaration of a namespace (KerML 8.3.2.4.3)',
             { uri: 'file:///w/a.sysml', text: 'package M {\n    part def D;\n    part def D;\n}\n' },
             { uri: 'file:///w/b.sysml', text: 'package M {\n    part def D;\n}\n' },
         ])).toEqual({
-            'a.sysml': ['1', '2'],
-            'b.sysml': ['1'],
+            'a.sysml': [
+                "1 Ambiguous name 'D': also declared as part def in this document (line 3) and 1 other occurrence.",
+                "2 Ambiguous name 'D': also declared as part def in this document (line 2) and 1 other occurrence.",
+            ],
+            'b.sysml': ["1 Ambiguous name 'D': also declared as part def in document a.sysml (line 2) and 1 other occurrence."],
         });
     });
 
@@ -436,8 +439,8 @@ describe('name clashes over every declaration of a namespace (KerML 8.3.2.4.3)',
             { uri: 'file:///w/a.sysml', text: 'part def W;\n' },
             { uri: 'file:///w/b.sysml', text: 'part def W;\n' },
         ])).toEqual({
-            'a.sysml': ['0'],
-            'b.sysml': ['0'],
+            'a.sysml': ["0 Ambiguous name 'W': also declared as part def in document b.sysml (line 1)."],
+            'b.sysml': ["0 Ambiguous name 'W': also declared as part def in document a.sysml (line 1)."],
         });
     });
 
