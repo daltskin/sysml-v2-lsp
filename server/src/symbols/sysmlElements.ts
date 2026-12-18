@@ -566,6 +566,21 @@ const KINDS_BY_METACLASS = new Map<string, SysMLElementKind | KerMLElementKind>(
     [...Object.values(SysMLElementKind), ...Object.values(KerMLElementKind)].map(kind => [kind.metaclass, kind]),
 );
 
+/**
+ * The general classes of the abstract metaclasses that no kind has, and that a kind's conformance walk reaches:
+ * each is read from its clause, so the walk does not stop at it.
+ */
+const ABSTRACT_GENERALS: ReadonlyMap<string, readonly string[]> = new Map([
+    ['Usage', ['Feature']],                       // SysML 8.3.6.4
+    ['ConnectorAsUsage', ['Connector', 'Usage']], // SysML 8.3.13.5
+    ['ControlNode', ['ActionUsage']],             // SysML 8.3.17.6
+]);
+
+/** The general classes of a metaclass: its kind's, or for an abstract metaclass, its own. */
+function generalsOf(metaclass: string): readonly string[] {
+    return KINDS_BY_METACLASS.get(metaclass)?.generals ?? ABSTRACT_GENERALS.get(metaclass) ?? [];
+}
+
 const ancestorsByMetaclass = new Map<string, ReadonlySet<string>>();
 
 /** A metaclass and every general class it has, directly or indirectly (KerML 8.3.2.4.3 `oclKindOf`). */
@@ -575,7 +590,7 @@ function metaclassesOf(metaclass: string): ReadonlySet<string> {
         const found = new Set<string>([metaclass]);
         const queue = [metaclass];
         for (const current of queue) {
-            for (const general of KINDS_BY_METACLASS.get(current)?.generals ?? []) {
+            for (const general of generalsOf(current)) {
                 if (found.has(general)) continue;
                 found.add(general);
                 queue.push(general);

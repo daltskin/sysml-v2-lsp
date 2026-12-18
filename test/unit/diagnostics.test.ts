@@ -4755,6 +4755,51 @@ describe('name clashes between conforming kinds (KerML 8.3.2.4.3, 8.3.2.4.5)', (
         ]);
     });
 
+    it('reports a feature of a KerML document and a part of a SysML document, one name in one package, in both (a usage is a feature, SysML 8.3.6.4)', () => {
+        // A usage's general class is `Feature` through `OccurrenceUsage`, `ItemUsage` and `PartUsage` (SysML 8.3.9.4, 8.3.10.3, 8.3.11.3).
+        const dm = new DocumentManager();
+        dm.parse(TextDocument.create('file:///ws/a.kerml', 'kerml', 1, 'package MK {\n    feature g;\n}\n'));
+        dm.parse(TextDocument.create('file:///ws/b.sysml', 'sysml', 1, 'package MK {\n    part g;\n}\n'));
+        const ambiguous = (uri: string) => new SemanticValidator(dm).validate(uri).filter(d => d.code === 'ambiguous-namespace-name');
+        expect(ambiguous('file:///ws/a.kerml').map(d => d.message)).toEqual([
+            "Ambiguous name 'g': also declared as part in document b.sysml (line 2).",
+        ]);
+        expect(ambiguous('file:///ws/b.sysml').map(d => d.message)).toEqual([
+            "Ambiguous name 'g': also declared as feature in document a.kerml (line 2).",
+        ]);
+    });
+
+    // Each usage kind's general classes reach `Feature` (SysML 8.3.6.4 `Usage`, 8.3.9.4, 8.3.6.3), and a connection usage is a connector (8.3.13.5, 8.3.13.4).
+    const usageAndFeature: [string, string, string, string][] = [
+        ['attribute g;', 'attribute', 'feature g;', 'feature'],
+        ['occurrence g;', 'occurrence', 'feature g;', 'feature'],
+        ['ref g;', 'ref', 'feature g;', 'feature'],
+        ['connection g;', 'connection', 'connector g;', 'connector'],
+    ];
+    for (const [sysmlDecl, sysmlKeyword, kermlDecl, kermlKeyword] of usageAndFeature) {
+        it(`reports a ${sysmlKeyword} of a SysML document and a ${kermlKeyword} of a KerML document, one name in one package, in both: ${sysmlDecl} / ${kermlDecl}`, () => {
+            const dm = new DocumentManager();
+            dm.parse(TextDocument.create('file:///ws/a.kerml', 'kerml', 1, `package MK {\n    ${kermlDecl}\n}\n`));
+            dm.parse(TextDocument.create('file:///ws/b.sysml', 'sysml', 1, `package MK {\n    ${sysmlDecl}\n}\n`));
+            const ambiguous = (uri: string) => new SemanticValidator(dm).validate(uri).filter(d => d.code === 'ambiguous-namespace-name');
+            expect(ambiguous('file:///ws/a.kerml').map(d => d.message)).toEqual([
+                `Ambiguous name 'g': also declared as ${sysmlKeyword} in document b.sysml (line 2).`,
+            ]);
+            expect(ambiguous('file:///ws/b.sysml').map(d => d.message)).toEqual([
+                `Ambiguous name 'g': also declared as ${kermlKeyword} in document a.kerml (line 2).`,
+            ]);
+        });
+    }
+
+    // A control node is an action usage (SysML 8.3.17.6), so it clashes with an action of its name in one action body.
+    for (const node of ['fork g;', 'join g;', 'merge g;', 'decide g;']) {
+        it(`reports a control node and an action of one name in one action body: ${node}`, async () => {
+            const { ambiguous, duplicates } = await clashesOf(`package Q { action def A { action g; ${node} } }`);
+            expect(ambiguous).toHaveLength(2);
+            expect(duplicates).toEqual([]);
+        });
+    }
+
     it('reports a clash in a document when a document declaring the same name is added, and stops when it is removed', () => {
         // The validator is kept across the steps, so a clash found in one step can't linger into the next.
         const dm = new DocumentManager();
