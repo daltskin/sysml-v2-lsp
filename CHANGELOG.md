@@ -5,6 +5,7 @@
 ### Added
 
 - The `ambiguous-namespace-name` diagnostic, and its `sysml/model` counterpart, carry `clashNames` in their data: the names the element clashes on, its name, its short name or both (KerML 8.3.2.4.5).
+- An action node in `activityDiagrams` has an optional `symbolId`, the ID of the element it is, when it is a declared element; the start and done nodes and the anonymous decision node have none. A flow has optional `fromId` and `toId`, the IDs of the elements its ends are (SysML 7.6.1). Both are additive: existing fields keep their names and types.
 - The payload of a flow, succession flow or message, declared by `of`, is an element of its own in `sysml/model` and the outline, of type `payload feature`, a child of its flow, in SysML and KerML. It has its own `name`, `shortName`, `multiplicity` and its relationships of each kind of specialization: `typing`, `subsetting`, `redefinition`, `referenceSubsetting`, `crossSubsetting` (SysML 8.2.2.16, KerML 8.2.5.9.2, 8.3.4.9.5). `itemType` on the flow is unchanged. Inside its flow, the payload's name hides an outer feature of that name; a body member of the same name keeps its ID and its name. A typing of that name still names the body member; the payload hides a member of that name the flow inherits (KerML 7.2.5.4), so a typing or a subsetting names the payload.
 
 ### Changed
@@ -14,11 +15,18 @@
 
 ### Fixed
 
+- A succession usage's declared type is checked like any usage's type: an undefined type gives the "not defined" warning, named or anonymous (SysML 8.2.2.13.3, 8.3.13.6).
+- Definition and hover resolve names inside the body of a shorthand succession that declares its target (`then action x { … }`), as they do in the body of any action. Before, the succession took the name lookup away from the action it declares.
+- A `perform action` that only names an action of the diagram (`perform action a;`) is one node of the owner's diagram, not two (SysML 7.17.2).
 - An unresolved type of a flow's payload (`message m of x : Missing from a.e to b.e;`) is reported as `unresolved-type`.
 - An analysis case usage and a verification case usage have their own metaclass, `AnalysisCaseUsage` and `VerificationCaseUsage` (SysML 8.3), not `Element`, in `sysml/model`, the outline and hovers.
 - A name resolving to indistinguishable members of conforming kinds (a part and an item of one name, for example) is unresolved, without a `targetId`, as it is for members of one kind.
 - A usage and a feature of one name in one namespace, in one document or in two, are indistinguishable and clash, as a usage is a feature (SysML 8.3.6.4). Usages, connector usages and control nodes conform to the kinds they specialize through the abstract general classes of usages, connector usages and control nodes, which were missing.
 - A part usage's type is narrowed to the part definitions among the types of its name (SysML 8.3.11.3), so `part y : E` with a part definition and an attribute definition `E` is typed by the part definition.
+
+### Changed
+
+- An anonymous succession, SysML or KerML, has no name in `sysml/model` (KerML 8.3.2.1.2): its `displayName` is its ends (`a→b`), or, for a KerML succession with a type, its type; a succession that does not name its ends is shown by its declaration without the body. Before, its name was its ends, and the display name could contain the body.
 
 ## [0.51.0]
 
@@ -30,6 +38,13 @@
 
 ### Fixed
 
+- A succession shorthand in an action body (`then b;`, `if g then c;`, `else a;`, SysML 7.17.4, 7.17.5) has a symbol of element kind `succession` with no name (see Changed), and a `succession` relationship with language `sysml` from the action before it (or, for a conditional or default one, the source of its group) to the action it names.
+- A succession usage (`succession s first a then b;`, or anonymous `first a then b;`, SysML 8.2.2.13.3) has a symbol, in the outline and `sysml/model`, of element kind `succession` (metaclass `SuccessionAsUsage`), named by its declaration, and an anonymous one has no name (see Changed). Its two ends are a `succession` relationship with language `sysml` (SysML 8.3.13.6), in `sysml/model`'s relationships and its element's. Before, it had no symbol and no relationship; `activityDiagrams` is unchanged. KerML's succession (KerML 8.2.5.5.3) is unchanged: it keeps its own kind and relationship. Both are reported with type `succession`, told apart by `language` (`sysml` or `kerml`).
+- An action's `activityDiagrams` flows come from the parse tree, not the source text: successions and shorthands (`first a; then b;`, `if g then c;`, `else a;`, SysML 7.17.4, 7.17.5), explicit `succession` usages and `succession flow from a to b;` (SysML 8.2.2.13.3, 8.3.13.6), decisions (`decide;`, `decide d;`) with their branches, and merges (`merge m;`). A chain written on one line, as shorthands or as explicit successions (`succession first a then b;`), gives the same flows as the same chain over several lines, with `start` and `done` (SysML 7.17.4); each action with no successor ends in `done`. A word in a comment no longer creates a flow.
+- A `then` with no source before a decision, merge or action in an action body (`then decide d;`, `then decide;`, `then merge m;`, SysML 7.17.3, 7.17.4) is a succession from the action before it to that node. The standard shows it (SysML 7.17.3, 7.17.4), and the textual grammar (SysML 8.2.2.17) accepts it.
+- A `perform action` with successions in its body has its own activity diagram, and is a node of its owner's diagram, as an action usage is (SysML 7.17.2). A perform action without successions gets no diagram of its own, and a nested one gets its own.
+- A succession end that is a qualified name or feature chain (`first p.q then a2;`, SysML 7.6.1) is the action it reaches, as a flow node with its ID. An action reached outside the owner's own actions is added to the owner's diagram. A succession end that reaches a port is its part (SysML 8.2.2.13.3).
+- Names of succession ends, shorthand targets and first actions are read without their quotes: `first 'a b' then c;` gives `a b` (KerML 8.2.2.3), in `activityDiagrams` and in the succession relationship.
 - The body members of an assert constraint, an assumed or required constraint and a satisfy requirement are members of that element, not of the element around it: a redefinition there no longer makes its owner ambiguous (SysML 7.20.3, 7.21.2).
 - A satisfy requirement usage is a `satisfy` relationship from its parse tree: its requirement is the typing of its declaration (`satisfy requirement x : R`) or its shorthand reference, its source the `by` subject, else its owner (SysML 7.21.4, 7.26.2). It is reported once, and never for a usage without a requirement.
 - A negated satisfy requirement usage (`not satisfy`, `assert not satisfy`) is no `satisfy` relationship, and satisfies nothing: its requirement is reported as not satisfied (SysML 7.21.4, 7.20.3).
