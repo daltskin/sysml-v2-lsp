@@ -1201,6 +1201,9 @@ export class SymbolTable {
             if (feature.ownedSpecializations) {
                 copy.ownedSpecializations = feature.ownedSpecializations.map(specialization => ({ ...specialization }));
             }
+            // Conjugation reverses direction only (SysML 8.3.12.4): the copy keeps the feature's multiplicity bounds.
+            if (feature.multiplicity !== undefined) copy.multiplicity = feature.multiplicity;
+            if (feature.multiplicityRange !== undefined) copy.multiplicityRange = { ...feature.multiplicityRange };
             copies.set(feature, copy);
             this.owners.set(copy, copyOwner);
             this.registerSymbol(copy, uri);
@@ -1208,15 +1211,12 @@ export class SymbolTable {
     }
 
     /**
-     * The specialization of a conjugated port definition to the conjugate of `general`: the general's written name
-     * with `~` appended to its last name, as `P::'~P'` names the conjugate of `P` (SysML 8.2.2.12 Note 2).
+     * The specialization of a conjugated port definition to the conjugate of `general`: the general's written name,
+     * flagged conjugated, so it resolves to the conjugate of the port definition it names, however that name is
+     * written, short name included (SysML 8.2.2.12 Note 2, 8.3.12.2).
      */
     private conjugatedGeneral(general: OwnedSpecialization & { chain: ReferenceChain }): OwnedSpecialization {
-        const last = general.chain.length - 1;
-        const chain = general.chain.map((segment, i) => i < last
-            ? segment
-            : { ...segment, names: [...segment.names, `~${segment.names[segment.names.length - 1]}`] });
-        return { ...general, chain, target: joinReference(chain, false, this.language.reservedKeywords) };
+        return { ...general, conjugated: true };
     }
 
     /**
@@ -1481,6 +1481,7 @@ export class SymbolTable {
             redefinedFeatureTargetRanges: redefinitions.length > 0 ? redefinitions.map(contextToRange) : undefined,
             namingReference,
             namedByRedefinition: naming?.byRedefinition || undefined,
+            aliasTarget: kind === KerMLElementKind.Alias ? this.aliasTarget(ctx) : undefined,
             documentation,
             visibility,
             featureValue,
@@ -2021,6 +2022,18 @@ export class SymbolTable {
             ...(shortName && { shortName: this.extractTextFromSubtree(shortName) }),
             ...(name && { name: this.extractTextFromSubtree(name) }),
         };
+    }
+
+    /**
+     * An alias's target: the qualified name after `for` (SysML 8.2.2.5.1, KerML 8.2.3.4.1 `AliasMember`), with a
+     * global `$::` (KerML 7.2.5.1). Undefined for a name missing after a syntax error.
+     */
+    private aliasTarget(ctx: ParserRuleContext): SysMLSymbol['aliasTarget'] {
+        const g = this.language.grammar;
+        const qualifiedName = g.child(ctx, g.kermlRule(KerMLParser.RULE_qualifiedName));
+        const names = g.children(qualifiedName, g.kermlRule(KerMLParser.RULE_name)).map(name => name.getText());
+        if (!qualifiedName || names.length === 0 || names.some(name => !name)) return undefined;
+        return { global: g.token(qualifiedName, g.kermlToken(KerMLLexer.DOLLAR)) !== null, names: names.map(decodeName) };
     }
 
     /** The `name` nodes of an alias's own short name and name (SysML 8.2.2.5.1 `AliasMember`). */

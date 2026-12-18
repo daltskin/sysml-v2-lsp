@@ -240,6 +240,11 @@ export interface SysMLSymbol {
     namingReference?: string;
     /** Whether `namingReference` is the feature its first owned redefinition redefines (KerML 8.3.3.3.4). */
     namedByRedefinition?: boolean;
+    /**
+     * For an alias: the qualified name after `for`, as written (KerML 7.2.5.2,
+     * 8.2.3.4.1 `AliasMember`), which names the alias's member element.
+     */
+    aliasTarget?: { readonly global: boolean; readonly names: readonly string[] };
     /** Documentation string if available */
     documentation?: string;
     /** Visibility declared on the owning membership; omitted for default public visibility. */

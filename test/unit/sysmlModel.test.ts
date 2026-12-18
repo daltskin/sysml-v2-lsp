@@ -3226,6 +3226,70 @@ package Demo {
                 expect(subsettingTargetId(model, ['Demo', 'H', 'u', 'f'])).toBeUndefined();
             });
 
+            it('gives a conjugate inheriting from a general written by its short name the general\'s conjugated features (SysML 8.3.12.2, 8.2.2.5.1)', async () => {
+                const model = await getModelForText(`
+package Demo {
+    port def <b> Base { in item f : Anything; }
+    port def Derived :> b;
+    part def H { port p : ~Derived { in item x :> f; } }
+}
+`, ['elements']);
+                expect(subsettingTargetId(model, ['Demo', 'H', 'p', 'x'])).toBe(find(model, ['Demo', 'Base', '~Base', 'f']).symbolId);
+            });
+
+            it('types a usage by, and specializes a conjugate from, a port definition written through an alias as its conjugate (SysML 8.2.2.12 Note 2, 8.3.12.2)', async () => {
+                const model = await getModelForText(`
+package Demo {
+    port def P { in item f : Anything; }
+    alias AP for P;
+    part a : ~AP;
+    part b : AP::'~AP';
+    port def D :> AP;
+    part def H { port p : ~D { in item x :> f; } }
+}
+`, ['elements']);
+                const typingTargetId = (path: string[]) => (find(model, path).relationships as any[]).find(r => r.type === 'typing')?.targetId;
+                const conjugateId = find(model, ['Demo', 'P', '~P']).symbolId;
+                expect(typingTargetId(['Demo', 'a'])).toBe(conjugateId);
+                expect(typingTargetId(['Demo', 'b'])).toBe(conjugateId);
+                expect(subsettingTargetId(model, ['Demo', 'H', 'p', 'x'])).toBe(find(model, ['Demo', 'P', '~P', 'f']).symbolId);
+            });
+
+            it('types a usage by, and specializes from, the element an alias is for, not the alias, through an alias for an alias (KerML 7.2.5.2, 8.2.3.5.1)', async () => {
+                const model = await getModelForText(`
+package Demo {
+    port def P { in item f : Anything; }
+    alias AP for P;
+    alias AAP for AP;
+    alias Loop for Loop;
+    part x : AP;
+    part y : AAP;
+    part w : Loop;
+    port def D :> AP;
+}
+`, ['elements']);
+                const typingTargetId = (path: string[]) => (find(model, path).relationships as any[]).find(r => r.type === 'typing')?.targetId;
+                const portId = find(model, ['Demo', 'P']).symbolId;
+                expect(typingTargetId(['Demo', 'x'])).toBe(portId);
+                expect(typingTargetId(['Demo', 'y'])).toBe(portId);
+                expect((find(model, ['Demo', 'D']).relationships as any[]).find(r => r.type === 'specializes')?.targetId).toBe(portId);
+                expect(typingTargetId(['Demo', 'w'])).toBeUndefined();
+            });
+
+            it('keeps the multiplicity of a feature in its conjugated copy, as conjugation reverses only its direction (SysML 8.3.12.2, 8.3.12.4)', async () => {
+                const model = await getModelForText(`
+package Demo {
+    port def P { in item f : Anything [2..4]; in item g : Anything [*]; in item h : Anything [1..*]; }
+    part def H { port p : ~P; }
+}
+`, ['elements']);
+                expect(find(model, ['Demo', 'P', 'f']).attributes['multiplicity']).toBe('2..4');
+                expect(find(model, ['Demo', 'P', '~P', 'f']).attributes['multiplicity']).toBe('2..4');
+                expect(find(model, ['Demo', 'P', '~P', 'f']).attributes['direction']).toBe('out');
+                expect(find(model, ['Demo', 'P', '~P', 'g']).attributes['multiplicity']).toBe('*');
+                expect(find(model, ['Demo', 'P', '~P', 'h']).attributes['multiplicity']).toBe('1..*');
+            });
+
             it('gives a conjugate of a diamond or of several generals the features of each general once (SysML 8.3.12.2)', async () => {
                 const model = await getModelForText(`
 package Demo {
