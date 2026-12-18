@@ -47,13 +47,17 @@ describe('element kinds by defining language', () => {
         expect(getKind(KerMLElementKind.SuccessionFlow)).toBe(getKind(SysMLElementKind.SuccessionFlowUsage));
         expect(toMetaclassName(KerMLElementKind.Flow)).toBe('Flow');
         expect(toMetaclassName(SysMLElementKind.FlowUsage)).toBe('FlowUsage');
-        // Within one language, each keyword names one kind; only these two keywords occur in both.
+        // KerML's Succession (KerML 8.2.5.5.3) and SysML's SuccessionAsUsage (SysML 8.3.13.6) are both written `succession`.
+        expect(getKind(KerMLElementKind.Succession)).toBe(getKind(SysMLElementKind.SuccessionAsUsage));
+        expect<SysMLElementKind | KerMLElementKind>(KerMLElementKind.Succession).not.toBe(SysMLElementKind.SuccessionAsUsage);
+        expect(toMetaclassName(SysMLElementKind.SuccessionAsUsage)).toBe('SuccessionAsUsage');
+        // Within one language, each keyword names one kind; only these keywords occur in both.
         for (const language of ['kerml', 'sysml']) {
             const keywords = kinds.filter(k => kindLanguage(k) === language).map(k => k.keyword);
             expect(new Set(keywords).size, language).toBe(keywords.length);
         }
         const shared = kinds.filter(k => kindLanguage(k) === 'kerml' && kinds.some(o => kindLanguage(o) === 'sysml' && o.keyword === k.keyword));
-        expect(shared).toEqual([KerMLElementKind.Flow, KerMLElementKind.SuccessionFlow]);
+        expect(shared).toEqual([KerMLElementKind.Succession, KerMLElementKind.Flow, KerMLElementKind.SuccessionFlow]);
     });
 
     it('keeps SysML definitions and usages apart from KerML classifiers and features', () => {

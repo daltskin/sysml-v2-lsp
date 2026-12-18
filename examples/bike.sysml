@@ -188,16 +188,12 @@ package Bike {
         in item bike : Bicycle;
 
         action mount;
-        action pedal;
-        action steer;
-        action applyBrakes;
-        action dismount;
 
         first mount;
-        then pedal;
-        then steer;
-        then applyBrakes;
-        then dismount;
+        then action pedal;
+        then action steer;
+        then action applyBrakes;
+        then action dismount;
     }
 
     // ─── Requirements ────────────────────────────────────────────

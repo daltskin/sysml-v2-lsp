@@ -44,11 +44,9 @@ package SmartHome {
         in item system : SmartHomeSystem;
 
         action checkTemperature;
-        action adjustLights;
-        action recordVideo;
 
         first checkTemperature;
-        then adjustLights;
-        then recordVideo;
+        then action adjustLights;
+        then action recordVideo;
     }
 }
