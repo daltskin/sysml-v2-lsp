@@ -558,7 +558,10 @@ export function toMetaclassName(kind: SysMLElementKind | KerMLElementKind): stri
     return kind.metaclass;
 }
 
-/** Every kind by its metaclass, which is unique across both languages (`metaclassesOf`). */
+/**
+ * A kind for each metaclass, for `metaclassesOf`. Kinds may share a metaclass (an objective, a verify requirement and a
+ * requirement are all `RequirementUsage`); such kinds have the same generals, so the one kept gives the same answer.
+ */
 const KINDS_BY_METACLASS = new Map<string, SysMLElementKind | KerMLElementKind>(
     [...Object.values(SysMLElementKind), ...Object.values(KerMLElementKind)].map(kind => [kind.metaclass, kind]),
 );
