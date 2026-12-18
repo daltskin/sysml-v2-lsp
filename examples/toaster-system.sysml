@@ -59,26 +59,21 @@ package ToasterSystem {
         out item toast : Toast;
 
         action lowerBread;
-        action heatElements;
-        action monitorTime;
-        action raiseToast;
 
         // Sequential flow
         first lowerBread;
-        then heatElements;
-        then monitorTime;
-        then raiseToast;
+        then action heatElements;
+        then action monitorTime;
+        then action raiseToast;
     }
 
     action def CleanToaster {
         doc /* Maintenance operation */
         action removeTray;
-        action emptyTray;
-        action replaceTray;
 
         first removeTray;
-        then emptyTray;
-        then replaceTray;
+        then action emptyTray;
+        then action replaceTray;
     }
 
     part def Bread {

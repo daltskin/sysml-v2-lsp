@@ -888,6 +888,171 @@ package Demo {
     // -------------------------------------------------------------------
 
     describe('activityDiagrams', () => {
+        it('gives a flow for a succession chain written on one line, as for the same chain over several lines (SysML 7.17.4)', async () => {
+            const model = await getModelForText(`
+package Test {
+    action def Seq { action a; action b; action c; first a; then b; then c; }
+}
+`, ['activityDiagrams']);
+            const flows = model.activityDiagrams?.find(d => d.name === 'Seq')?.flows ?? [];
+            // Both `then` successions start from `a`, the action `first` names (SysML 7.17.4).
+            expect(flows.map(f => [f.from, f.to])).toEqual(expect.arrayContaining([['a', 'b'], ['a', 'c'], ['start', 'a'], ['b', 'done'], ['c', 'done']]));
+        });
+
+        it('takes the source of a then from the nearest occurrence before it: the action a first item names, or the last one declared (SysML 7.17.4)', async () => {
+            const model = await getModelForText(`
+package Test {
+    action def Ride {
+        action mount; action pedal; action steer; action dismount;
+        first mount;
+        then pedal;
+        then steer;
+        then dismount;
+    }
+    action def Declared {
+        action x; action y;
+        then x;
+        then y;
+    }
+    action def Loose {
+        action p; action q; action r;
+        first p;
+        action s;
+        then q;
+        then r;
+    }
+}
+`, ['relationships']);
+            const ends = model.relationships!.filter(r => r.type === 'succession').map(r => `${r.source}->${r.target}`);
+            // A `then` naming an action is no occurrence, so `steer` and `dismount` follow `mount` like `pedal`.
+            expect(ends).toEqual(expect.arrayContaining(['mount->pedal', 'mount->steer', 'mount->dismount']));
+            // Without a `first` item, the last action declared before them.
+            expect(ends).toEqual(expect.arrayContaining(['y->x', 'y->y']));
+            // An action declared after `first p;` is the nearest occurrence.
+            expect(ends).toEqual(expect.arrayContaining(['s->q', 's->r']));
+            expect(ends).not.toContain('p->q');
+        });
+
+        it('gives the branches of a decide (SysML 7.17.3, 7.17.5) from the parse tree, on one line or several', async () => {
+            const oneLine = await getModelForText(`
+package Test {
+    action def Dec { attribute g : Boolean; action a1; action a2; action a3; decide; if g then a2; else a3; }
+}
+`, ['activityDiagrams']);
+            const several = await getModelForText(`
+package Test {
+    action def Dec {
+        attribute g : Boolean;
+        action a1;
+        action a2;
+        action a3;
+        decide;
+        if g then a2;
+        else a3;
+    }
+}
+`, ['activityDiagrams']);
+            for (const model of [oneLine, several]) {
+                const diagram = model.activityDiagrams?.find(d => d.name === 'Dec');
+                expect(diagram?.flows.filter(f => f.from === 'decide').map(f => [f.to, f.guard])).toEqual([['a2', 'g'], ['a3', undefined]]);
+                expect(diagram?.decisions?.find(d => d.name === 'decide')?.branches).toEqual([
+                    { condition: 'g', target: 'a2' },
+                    { condition: 'else', target: 'a3' },
+                ]);
+            }
+        });
+
+        it('gives the flows of a merge (SysML 7.17.3, 7.17.4) from the parse tree: each branch\'s succession to it, and on to the next target', async () => {
+            const model = await getModelForText(`
+package Test {
+    action def Mrg {
+        attribute g : Boolean;
+        action a1; action a2; action a3; action a4;
+        first a1; decide; if g then a2; else a3;
+        // A branch flows to the merge node by its own succession, not by the decision alone (SysML 7.17.3).
+        first a2 then m;
+        first a3 then m;
+        merge m;
+        then a4;
+    }
+}
+`, ['activityDiagrams']);
+            const flows = model.activityDiagrams?.find(d => d.name === 'Mrg')?.flows ?? [];
+            expect(flows.map(f => [f.from, f.to])).toEqual(expect.arrayContaining([['a2', 'm'], ['a3', 'm'], ['m', 'a4']]));
+            expect(flows.some(f => f.from === 'm' && f.to === 'done')).toBe(false);
+            expect(flows.some(f => f.from === 'a3' && f.to === 'done')).toBe(false);
+        });
+
+        it('names a quoted action in a succession and in its flows without the quotes (KerML 8.2.2.3)', async () => {
+            const model = await getModelForText(`
+package Test {
+    action def Q {
+        action 'a b'; action 'c d';
+        succession first 'a b' then 'c d';
+    }
+}
+`, ['activityDiagrams', 'relationships']);
+            const flows = model.activityDiagrams?.find(d => d.name === 'Q')?.flows ?? [];
+            expect(flows.map(f => [f.from, f.to])).toEqual(expect.arrayContaining([['a b', 'c d']]));
+            const succession = model.relationships?.find(r => r.type === 'succession');
+            expect([succession?.source, succession?.target]).toEqual(['a b', 'c d']);
+        });
+
+        it('gives a one-line explicit succession the start and done flows of its chain (SysML 7.17.4)', async () => {
+            const model = await getModelForText(`
+package Test {
+    action def Ex { action a; action b; action c; succession first a then b; succession first b then c; }
+}
+`, ['activityDiagrams']);
+            const flows = model.activityDiagrams?.find(d => d.name === 'Ex')?.flows.map(f => [f.from, f.to]) ?? [];
+            expect(flows).toEqual(expect.arrayContaining([['a', 'b'], ['b', 'c'], ['start', 'a'], ['c', 'done']]));
+        });
+
+        it('gives the flows of an explicit succession and of a succession flow (SysML 8.2.2.13.3, 8.3.13.6)', async () => {
+            const model = await getModelForText(`
+package Test {
+    action def Exp {
+        action a; action b; action c;
+        succession first a then b;
+        succession flow from b to c;
+    }
+}
+`, ['activityDiagrams']);
+            const flows = model.activityDiagrams?.find(d => d.name === 'Exp')?.flows ?? [];
+            expect(flows.map(f => [f.from, f.to])).toEqual(expect.arrayContaining([['a', 'b'], ['b', 'c']]));
+        });
+
+        it('gives the flow into a decision written after a bare then, named or anonymous (SysML 7.17.3, 7.17.4)', async () => {
+            const named = await getModelForText(`
+package Test {
+    action def Th {
+        attribute g : Boolean;
+        action a1; action a2; action a3;
+        first a1;
+        then decide d;
+        if g then a2;
+        else a3;
+    }
+}
+`, ['activityDiagrams']);
+            const anonymous = await getModelForText(`
+package Test {
+    action def Th {
+        attribute g : Boolean;
+        action a1; action a2; action a3;
+        first a1;
+        then decide;
+        if g then a2;
+        else a3;
+    }
+}
+`, ['activityDiagrams']);
+            const namedFlows = named.activityDiagrams?.find(d => d.name === 'Th')?.flows.map(f => [f.from, f.to]) ?? [];
+            expect(namedFlows).toEqual(expect.arrayContaining([['a1', 'd'], ['d', 'a2'], ['d', 'a3']]));
+            const anonFlows = anonymous.activityDiagrams?.find(d => d.name === 'Th')?.flows.map(f => [f.from, f.to]) ?? [];
+            expect(anonFlows).toEqual(expect.arrayContaining([['a1', 'decide'], ['decide', 'a2'], ['decide', 'a3']]));
+        });
+
         it('should extract action definitions as activity diagrams', async () => {
             const model = await getModelForText(`
 package Test {
@@ -910,6 +1075,22 @@ package Test {
                 expect(diagram.name).toBe('ProcessOrder');
                 expect(diagram.actions.length).toBeGreaterThanOrEqual(1);
             }
+        });
+
+        it('ignores the words decide and if in a comment (no decision flow)', async () => {
+            const model = await getModelForText(`
+package Test {
+    action def Dec {
+        action a1;
+        action a2;
+        // decide; if x then a2;
+        first a1 then a2;
+    }
+}
+`, ['activityDiagrams']);
+            const flows = model.activityDiagrams?.find(d => d.name === 'Dec')?.flows ?? [];
+            expect(flows.some(f => f.from === 'decide')).toBe(false);
+            expect(flows.map(f => [f.from, f.to])).toEqual(expect.arrayContaining([['a1', 'a2']]));
         });
 
         it('should extract succession flows', async () => {
@@ -938,14 +1119,11 @@ package Test {
 package Test {
     action def ToastBread {
         action lowerBread;
-        action heatElements;
-        action monitorTime;
-        action raiseToast;
 
         first lowerBread;
-        then heatElements;
-        then monitorTime;
-        then raiseToast;
+        then action heatElements;
+        then action monitorTime;
+        then action raiseToast;
     }
 }
 `, ['activityDiagrams']);
@@ -958,11 +1136,11 @@ package Test {
 
             const flows = diagram!.flows;
             // Should have complete chain with synthetic start/done
-            expect(flows.find(f => f.from === 'start' && f.to === 'lowerBread')).toBeDefined();
-            expect(flows.find(f => f.from === 'lowerBread' && f.to === 'heatElements')).toBeDefined();
-            expect(flows.find(f => f.from === 'heatElements' && f.to === 'monitorTime')).toBeDefined();
-            expect(flows.find(f => f.from === 'monitorTime' && f.to === 'raiseToast')).toBeDefined();
-            expect(flows.find(f => f.from === 'raiseToast' && f.to === 'done')).toBeDefined();
+            // `then action x;` declares `x`, the nearest occurrence for the next `then`: a strict order (SysML 7.17.4).
+            expect(flows.map(f => `${f.from}->${f.to}`).sort()).toEqual([
+                'heatElements->monitorTime', 'lowerBread->heatElements', 'monitorTime->raiseToast',
+                'raiseToast->done', 'start->lowerBread',
+            ]);
         });
 
         it('should include synthetic start and done action nodes', async () => {
@@ -1108,6 +1286,21 @@ package Test {
                 const msg = seqDiagram.messages.find(m => m.from === 'stepA' && m.to === 'stepB');
                 expect(msg).toBeDefined();
             }
+        });
+
+        it('should keep a self-loop succession as a message from the action to itself', async () => {
+            const model = await getModelForText(`
+package M {
+    action def A {
+        action a1;
+        first a1 then a1;
+    }
+}
+`, ['sequenceDiagrams']);
+
+            const diagram = model.sequenceDiagrams!.find(d => d.name === 'A');
+            expect(diagram).toBeDefined();
+            expect(diagram!.messages.map(m => `${m.from}->${m.to}`)).toEqual(['a1->a1']);
         });
 
         it('should take an anonymous interface\'s participants from its own members only', async () => {
@@ -1322,24 +1515,19 @@ package ToasterSystem {
         out item toast : Toast;
 
         action lowerBread;
-        action heatElements;
-        action monitorTime;
-        action raiseToast;
 
         first lowerBread;
-        then heatElements;
-        then monitorTime;
-        then raiseToast;
+        then action heatElements;
+        then action monitorTime;
+        then action raiseToast;
     }
 
     action def CleanToaster {
         action removeTray;
-        action emptyTray;
-        action replaceTray;
 
         first removeTray;
-        then emptyTray;
-        then replaceTray;
+        then action emptyTray;
+        then action replaceTray;
     }
 
     part def Bread;
@@ -1356,9 +1544,11 @@ package ToasterSystem {
             expect(toast!.flows.length).toBeGreaterThanOrEqual(5); // start + 4 chain edges + done
             expect(toast!.flows.find(f => f.from === 'start' && f.to === 'lowerBread')).toBeDefined();
             expect(toast!.flows.find(f => f.from === 'lowerBread' && f.to === 'heatElements')).toBeDefined();
+            // `then action x;` declares `x`, the nearest occurrence for the next `then`: a strict order (SysML 7.17.4).
             expect(toast!.flows.find(f => f.from === 'heatElements' && f.to === 'monitorTime')).toBeDefined();
             expect(toast!.flows.find(f => f.from === 'monitorTime' && f.to === 'raiseToast')).toBeDefined();
             expect(toast!.flows.find(f => f.from === 'raiseToast' && f.to === 'done')).toBeDefined();
+            expect(toast!.flows.find(f => f.from === 'lowerBread' && f.to === 'monitorTime')).toBeUndefined();
 
             // CleanToaster flows
             const clean = diagrams.find(d => d.name === 'CleanToaster');
@@ -1368,6 +1558,7 @@ package ToasterSystem {
             expect(clean!.flows.find(f => f.from === 'removeTray' && f.to === 'emptyTray')).toBeDefined();
             expect(clean!.flows.find(f => f.from === 'emptyTray' && f.to === 'replaceTray')).toBeDefined();
             expect(clean!.flows.find(f => f.from === 'replaceTray' && f.to === 'done')).toBeDefined();
+            expect(clean!.flows.find(f => f.from === 'removeTray' && f.to === 'replaceTray')).toBeUndefined();
 
             // Verify synthetic nodes
             expect(toast!.actions.find(a => a.name === 'start' && a.type === 'initial')).toBeDefined();
@@ -4450,6 +4641,600 @@ package Test {
             expect(specs.length).toBeGreaterThanOrEqual(2);
         });
 
+        describe('SysML succession usages (SysML 8.2.2.13.3, 8.3.13.6)', () => {
+            it('keeps bindings and successions distinct in the same action body', async () => {
+                const model = await getModelForText(`
+package M {
+    action def A {
+        action a; action b;
+        binding eq bind a = b;
+        succession order first a then b;
+    }
+}
+`, ['relationships', 'activityDiagrams']);
+                expect(model.relationships!
+                    .filter(r => r.type === 'binding' || r.type === 'succession')
+                    .map(({ type, language, source, target }) => ({ type, language, source, target })))
+                    .toEqual([
+                        { type: 'binding', language: 'sysml', source: 'a', target: 'b' },
+                        { type: 'succession', language: 'sysml', source: 'a', target: 'b' },
+                    ]);
+                expect(model.activityDiagrams!.find(d => d.name === 'A')!.flows.map(({ from, to }) => [from, to]))
+                    .toEqual([['a', 'b'], ['start', 'a'], ['b', 'done']]);
+            });
+
+            /** The succession usages of action definition `A` in package `M`, by name, else display name. */
+            const successionsOf = async (body: string) => {
+                const model = await getModelForText(`
+package M {
+    action def A {
+        action a; action b; action c;
+${body}
+    }
+}
+`, ['elements', 'relationships']);
+                const owner = model.elements![0].children.find((e: any) => e.name === 'A')!;
+                return new Map<string, any>(owner.children
+                    .filter((e: any) => e.type === 'succession')
+                    .map((e: any) => [e.name || e.displayName, e]));
+            };
+            /** The succession relationships of the model, as their ends and language. */
+            const successionRelationships = async (body: string) => {
+                const model = await getModelForText(`
+package M {
+    action def A {
+        action a; action b; action c;
+${body}
+    }
+}
+`, ['relationships']);
+                return model.relationships!.filter(r => r.type === 'succession')
+                    .map(r => ({ source: r.source, target: r.target, language: r.language }));
+            };
+
+            it('gives a named and an anonymous succession usage a symbol, with no name when anonymous', async () => {
+                const successions = await successionsOf(`
+        succession s1 first a then b;
+        first b then c;
+`);
+                expect([...successions.keys()]).toEqual(['s1', 'b→c']);
+                expect(successions.get('s1')).toMatchObject({ type: 'succession', language: 'sysml' });
+                expect(successions.get('b→c')).toMatchObject({ type: 'succession', language: 'sysml' });
+            });
+
+            it('keeps a succession whose two ends are the same action as a self-loop flow and relationship', async () => {
+                const model = await getModelForText(`
+package M {
+    action def A {
+        action a1;
+        first a1 then a1;
+    }
+}
+`, ['activityDiagrams', 'relationships']);
+                const flows = model.activityDiagrams?.find(d => d.name === 'A')?.flows ?? [];
+                expect(flows.map(f => `${f.from}->${f.to}`)).toContain('a1->a1');
+                const relationships = model.relationships!.filter(r => r.type === 'succession').map(r => `${r.source}->${r.target}`);
+                expect(relationships).toEqual(['a1->a1']);
+            });
+
+            it('gives an anonymous succession usage no name in sysml/model, and its ends as display name, as in documentSymbol', async () => {
+                const model = await getModelForText(`
+package M {
+    action def A {
+        action a1; action a2;
+        first a1 then a2;
+    }
+}
+`, ['elements']);
+                const owner = model.elements![0].children.find((e: any) => e.name === 'A')!;
+                expect(owner.children.find((e: any) => e.type === 'succession')).toMatchObject({ name: '', displayName: 'a1→a2' });
+            });
+
+            it('gives an anonymous KerML succession with a type no name, its type as display name, and keeps its relationship', async () => {
+                const model = await getModelForText(`
+package P {
+    behavior B {
+        step a;
+        step b;
+        succession : NoSuchType first a then b;
+    }
+}
+`, ['elements', 'relationships'], 'test://kerml-succession-typed-name.kerml');
+                const owner = model.elements![0].children.find((e: any) => e.name === 'B')!;
+                expect(owner.children.find((e: any) => e.type === 'succession')).toMatchObject({ name: '', displayName: ': NoSuchType', language: 'kerml' });
+                expect(model.relationships!.filter(r => r.type === 'succession').map(r => [r.language, r.source, r.target])).toEqual([['kerml', 'a', 'b']]);
+            });
+
+            it('gives an anonymous KerML succession a symbol with no name and its ends as display name, and no diagram entry for its behavior', async () => {
+                const model = await getModelForText(`
+package P {
+    behavior B {
+        composite step focus;
+        composite step shoot;
+        succession first focus then shoot;
+    }
+}
+`, ['elements', 'activityDiagrams', 'relationships'], 'test://kerml-succession-name.kerml');
+                const owner = model.elements![0].children.find((e: any) => e.name === 'B')!;
+                expect(owner.children.find((e: any) => e.type === 'succession')).toMatchObject({ name: '', displayName: 'focus→shoot', language: 'kerml' });
+                expect(model.relationships!.filter(r => r.type === 'succession').map(r => [r.language, r.source, r.target])).toEqual([['kerml', 'focus', 'shoot']]);
+                expect(model.activityDiagrams!.find(d => d.name === 'B')).toBeUndefined();
+            });
+
+            it('types an action node by its own declaration, not by words near it (SysML 7.17.3)', async () => {
+                const model = await getModelForText(`
+package M {
+    action def A {
+        action a1;
+        action a3; then merge1;
+        action a4; then merge1;
+        merge merge1;
+        action merge_all;
+    }
+}
+`, ['activityDiagrams']);
+                const actions = model.activityDiagrams!.find(d => d.name === 'A')!.actions;
+                expect(actions.find(a => a.name === 'a3')).toMatchObject({ type: 'action' });
+                expect(actions.find(a => a.name === 'a4')).toMatchObject({ type: 'action' });
+                expect(actions.find(a => a.name === 'merge_all')).toMatchObject({ type: 'action' });
+                expect(actions.find(a => a.name === 'merge1')).toMatchObject({ type: 'merge' });
+            });
+
+            it('types only the fork as a fork when a fork and its actions are on one line (SysML 7.17.3)', async () => {
+                const model = await getModelForText(`
+package M { action def A { fork f1; action a1; action a2; first f1 then a1; first f1 then a2; } }
+`, ['activityDiagrams']);
+                const actions = model.activityDiagrams!.find(d => d.name === 'A')!.actions;
+                expect(actions.find(a => a.name === 'f1')).toMatchObject({ type: 'fork' });
+                expect(actions.find(a => a.name === 'a1')).toMatchObject({ type: 'action' });
+                expect(actions.find(a => a.name === 'a2')).toMatchObject({ type: 'action' });
+            });
+
+            it('does not make a parse-error item a succession element (a `then` after a full succession, SysML 8.2.2.17)', async () => {
+                const model = await getModelForText(`
+package M { action def A { action a1; action a2; action a3; first a1 then a2; then a3; } }
+`, ['elements']);
+                expect(JSON.stringify(model.elements)).not.toContain('then a3');
+            });
+
+            it('relates a succession usage\'s two ends, named or anonymous, with the language sysml', async () => {
+                expect(await successionRelationships(`
+        succession s1 first a then b;
+        first b then c;
+        succession sc :> s1 first a then c;
+`)).toEqual([
+                    { source: 'a', target: 'b', language: 'sysml' },
+                    { source: 'b', target: 'c', language: 'sysml' },
+                    { source: 'a', target: 'c', language: 'sysml' },
+                ]);
+            });
+
+            it('relates a succession usage\'s ends written with cross multiplicities, by their references', async () => {
+                expect(await successionRelationships(`
+        succession first [0..1] a then [0..1] b;
+`)).toEqual([{ source: 'a', target: 'b', language: 'sysml' }]);
+            });
+
+            it('takes the ends from the usage\'s own header, never from its body', async () => {
+                expect(await successionRelationships(`
+        succession s2 first a then b {
+            connect c to a;
+        }
+`)).toEqual([{ source: 'a', target: 'b', language: 'sysml' }]);
+            });
+
+            it('lists the succession usage\'s relationship with the element, too', async () => {
+                const successions = await successionsOf(`
+        succession s1 first a then b;
+`);
+                const s1 = successions.get('s1');
+                expect(s1.relationships
+                    .filter((r: any) => r.type === 'succession')
+                    .map((r: any) => ({ source: r.source, target: r.target, symbolId: r.symbolId })))
+                    .toEqual([{ source: 'a', target: 'b', symbolId: s1.symbolId }]);
+            });
+
+            it('gives each action-body shorthand a succession from the action before it, a conditional or default one from the group\'s source', async () => {
+                const model = await getModelForText(`
+package M {
+    action def A {
+        attribute g : Boolean;
+        action a; action b; action c;
+        first a;
+        then b;
+        if g then c;
+        else b;
+    }
+}
+`, ['elements', 'relationships']);
+                const owner = model.elements![0].children.find((e: any) => e.name === 'A')!;
+                const names = owner.children.filter((e: any) => e.type === 'succession').map((e: any) => e.displayName);
+                // A succession is not an occurrence: `then b;` does not make b the source of the conditional ones.
+                expect(names).toEqual(['a→b', 'a→c', 'a→b']);
+                expect(model.relationships!.filter(r => r.type === 'succession')
+                    .map(r => ({ source: r.source, target: r.target, language: r.language }))).toEqual([
+                    { source: 'a', target: 'b', language: 'sysml' },
+                    { source: 'a', target: 'c', language: 'sysml' },
+                    { source: 'a', target: 'b', language: 'sysml' },
+                ]);
+            });
+
+            it('shows a shorthand that declares its target by its ends, else by its header without the body (SysML 7.17.4, KerML 8.3.2.1.2)', async () => {
+                const model = await getModelForText(`
+package M {
+    action def A {
+        action init;
+        then action x { in item i; }
+        private action loopy assign v := 1;
+        then private action whileLoop while v <= 3 { assign v := v + 1; }
+        then terminate;
+    }
+}
+`, ['elements']);
+                const owner = model.elements![0].children.find((e: any) => e.name === 'A')!;
+                const successions = owner.children.filter((e: any) => e.type === 'succession');
+                // An anonymous succession has no name; its display name is its ends, or its header when an end is no element.
+                expect(successions.map((e: any) => e.name)).toEqual(['', '', '']);
+                expect(successions.map((e: any) => e.displayName)).toEqual(['init→x', 'then private action whileLoop while v <= 3', 'then terminate']);
+            });
+
+            it('gives a named then decide shorthand a succession element and relationship from the action before it to the decision, and on to each branch (SysML 7.17.3, 7.17.4, 7.17.5)', async () => {
+                const body = `
+        attribute g : Boolean;
+        first a;
+        then decide d;
+        if g then b;
+        else c;
+`;
+                const successions = await successionsOf(body);
+                expect([...successions.keys()]).toEqual(['a→d', 'd→b', 'd→c']);
+                expect(successions.get('a→d')).toMatchObject({ type: 'succession', language: 'sysml' });
+                expect(await successionRelationships(body)).toEqual([
+                    { source: 'a', target: 'd', language: 'sysml' },
+                    { source: 'd', target: 'b', language: 'sysml' },
+                    { source: 'd', target: 'c', language: 'sysml' },
+                ]);
+            });
+
+            it('gives a bare then decide shorthand a succession element and relationship from the action before it to the decision (SysML 7.17.4)', async () => {
+                const body = `
+        attribute g : Boolean;
+        first a;
+        then decide;
+        if g then b;
+        else c;
+`;
+                const successions = await successionsOf(body);
+                expect([...successions.keys()]).toEqual(['a→decide', 'decide→b', 'decide→c']);
+                expect(await successionRelationships(body)).toEqual([
+                    { source: 'a', target: 'decide', language: 'sysml' },
+                    { source: 'decide', target: 'b', language: 'sysml' },
+                    { source: 'decide', target: 'c', language: 'sysml' },
+                ]);
+            });
+
+            it('gives a then merge shorthand a succession from the action before it to the merge, and from the merge to the next action (SysML 7.17.3, 7.17.4)', async () => {
+                const body = `
+        first a;
+        then merge m;
+        then b;
+`;
+                const successions = await successionsOf(body);
+                expect([...successions.keys()]).toEqual(['a→m', 'm→b']);
+                expect(successions.get('a→m')).toMatchObject({ type: 'succession', language: 'sysml' });
+                expect(await successionRelationships(body)).toEqual([
+                    { source: 'a', target: 'm', language: 'sysml' },
+                    { source: 'm', target: 'b', language: 'sysml' },
+                ]);
+            });
+
+            it('gives a then merge shorthand the same succession for a quoted merge name (SysML 7.17.4 loop example)', async () => {
+                expect(await successionRelationships(`
+        first a;
+        then merge 'loop';
+        then b;
+`)).toEqual([
+                    { source: 'a', target: 'loop', language: 'sysml' },
+                    { source: 'loop', target: 'b', language: 'sysml' },
+                ]);
+            });
+
+            it('takes the target of a then perform from the performed action, not from an action nested in it (SysML 7.17.4)', async () => {
+                const model = await getModelForText(`
+package M {
+    action def A {
+        action a1;
+        first a1;
+        then perform action p { action inner; }
+    }
+}
+`, ['elements', 'relationships', 'activityDiagrams']);
+                const flows = model.activityDiagrams!.find(d => d.name === 'A')!.flows.map(f => [f.from, f.to]);
+                expect(flows).toEqual(expect.arrayContaining([['a1', 'p']]));
+                expect(flows).not.toContainEqual(['a1', 'inner']);
+                expect(model.relationships!.filter(r => r.type === 'succession').map(r => [r.source, r.target])).toEqual([['a1', 'p']]);
+            });
+
+            it('takes a member-prefixed inline action after a then as a declaration, the source of the next shorthand (SysML 7.17.4)', async () => {
+                const body = `
+        action a1;
+        action a;
+        first a1 then a;
+        then private action b;
+        then action c;
+`;
+                const successions = await successionsOf(body);
+                expect([...successions.keys()]).toEqual(['a1→a', 'a→b', 'b→c']);
+                expect(await successionRelationships(body)).toEqual([
+                    { source: 'a1', target: 'a', language: 'sysml' },
+                    { source: 'a', target: 'b', language: 'sysml' },
+                    { source: 'b', target: 'c', language: 'sysml' },
+                ]);
+            });
+
+            it('takes a public or protected inline action after a then as a declaration, as a private one (SysML 7.17.4)', async () => {
+                for (const visibility of ['public', 'protected']) {
+                    const body = `
+        action a1;
+        action a;
+        first a1 then a;
+        then ${visibility} action b;
+        then action c;
+`;
+                    const successions = await successionsOf(body);
+                    expect([...successions.keys()]).toEqual(['a1→a', 'a→b', 'b→c']);
+                    expect(await successionRelationships(body)).toEqual([
+                        { source: 'a1', target: 'a', language: 'sysml' },
+                        { source: 'a', target: 'b', language: 'sysml' },
+                        { source: 'b', target: 'c', language: 'sysml' },
+                    ]);
+                }
+            });
+
+            it('takes an action after a then as a declaration whatever its occurrence prefix, as the source of the next shorthand (SysML 7.17.2, 7.17.4, 8.2.2.6.2)', async () => {
+                for (const prefix of ['ref', 'in', 'abstract', 'private ref']) {
+                    const body = `
+        action a1;
+        action a;
+        first a1 then a;
+        then ${prefix} action b;
+        then action c;
+`;
+                    const successions = await successionsOf(body);
+                    expect([...successions.keys()]).toEqual(['a1→a', 'a→b', 'b→c']);
+                    expect(await successionRelationships(body)).toEqual([
+                        { source: 'a1', target: 'a', language: 'sysml' },
+                        { source: 'a', target: 'b', language: 'sysml' },
+                        { source: 'b', target: 'c', language: 'sysml' },
+                    ]);
+                    const model = await getModelForText(`
+package P {
+    action def A {${body}    }
+}
+`, ['elements', 'relationships', 'activityDiagrams']);
+                    const flows = model.activityDiagrams!.find(d => d.name === 'A')!.flows.map(f => [f.from, f.to]);
+                    expect(flows).toEqual(expect.arrayContaining([['a1', 'a'], ['a', 'b'], ['b', 'c']]));
+                    expect(flows).not.toContainEqual(['a', 'c']);
+                }
+            });
+
+            it('gives no done flow to an action a succession flow leaves, and no start flow to one it enters (SysML 7.17.4, 8.3.13.6)', async () => {
+                const model = await getModelForText(`
+package M {
+    action def A {
+        action a; action b; action c;
+        first a then b;
+        succession flow from b to c;
+    }
+}
+`, ['activityDiagrams']);
+                const flows = model.activityDiagrams!.find(d => d.name === 'A')!.flows.map(f => [f.from, f.to]);
+                expect(flows).toEqual(expect.arrayContaining([['start', 'a'], ['a', 'b'], ['b', 'c'], ['c', 'done']]));
+                expect(flows).not.toContainEqual(['b', 'done']);
+                expect(flows).not.toContainEqual(['start', 'b']);
+            });
+
+            it('gives a merge with an outgoing succession flow no done flow (SysML 7.17.3, 8.3.13.6)', async () => {
+                const model = await getModelForText(`
+package M {
+    action def A {
+        action x; action y;
+        merge m;
+        first x then m;
+        succession flow from m to y;
+    }
+}
+`, ['activityDiagrams']);
+                const flows = model.activityDiagrams!.find(d => d.name === 'A')!.flows.map(f => [f.from, f.to]);
+                expect(flows).toContainEqual(['m', 'y']);
+                expect(flows).not.toContainEqual(['m', 'done']);
+            });
+
+            it('keeps the spacing of a guard, as written, in a conditional succession (SysML 7.17.5)', async () => {
+                const model = await getModelForText(`
+package M {
+    action def A {
+        action a1; action a2;
+        first a1 if x and y then a2;
+    }
+}
+`, ['activityDiagrams']);
+                const flows = model.activityDiagrams!.find(d => d.name === 'A')!.flows;
+                expect(flows.find(f => f.from === 'a1' && f.to === 'a2')?.guard).toBe('x and y');
+            });
+
+            it('flows each decision branch to its own target, and only the merge\'s successions reach a merge node (SysML 7.17.3, 7.17.4)', async () => {
+                const model = await getModelForText(`
+package M {
+    action def A {
+        attribute g : Boolean;
+        decide d;
+        if g then p; else q;
+        action p; then m;
+        action q; then z;
+        action z;
+        merge m;
+    }
+}
+`, ['activityDiagrams']);
+                const flows = model.activityDiagrams!.find(d => d.name === 'A')!.flows.map(f => [f.from, f.to]);
+                expect(flows).toEqual(expect.arrayContaining([['d', 'p'], ['d', 'q'], ['p', 'm'], ['q', 'z'], ['m', 'done'], ['z', 'done']]));
+                expect(flows).not.toContainEqual(['q', 'm']);
+            });
+
+            it('gives an action declared as start or done its own start or done flow, not the initial or final node (SysML 7.17.4)', async () => {
+                const model = await getModelForText(`
+package M {
+    action def A {
+        action start; action done; action x;
+        first start then x;
+        first x then done;
+    }
+}
+`, ['activityDiagrams']);
+                const flows = model.activityDiagrams!.find(d => d.name === 'A')!.flows.map(f => [f.from, f.to]);
+                expect(flows).toEqual(expect.arrayContaining([['start', 'x'], ['x', 'done'], ['start', 'start'], ['done', 'done']]));
+            });
+
+            it('gives no self-loop on the initial or final node when no action is declared as start or done (SysML 7.17.4)', async () => {
+                const model = await getModelForText(`
+package M {
+    action def A {
+        action x; action y;
+        first start then x;
+        first x then done;
+    }
+}
+`, ['activityDiagrams']);
+                const flows = model.activityDiagrams!.find(d => d.name === 'A')!.flows.map(f => [f.from, f.to]);
+                expect(flows).toEqual(expect.arrayContaining([['start', 'x'], ['x', 'done']]));
+                expect(flows).not.toContainEqual(['start', 'start']);
+                expect(flows).not.toContainEqual(['done', 'done']);
+            });
+
+            it('gives start to each chain with no shorthand before it, not only to the first (SysML 7.17.4)', async () => {
+                const model = await getModelForText(`
+package M {
+    action def A { action a1; action a2; action b1; action b2; first a1 then a2; first b1 then b2; }
+}
+`, ['activityDiagrams']);
+                const flows = model.activityDiagrams!.find(d => d.name === 'A')!.flows.map(f => [f.from, f.to]);
+                expect(flows).toEqual(expect.arrayContaining([['start', 'a1'], ['start', 'b1']]));
+            });
+
+            it('gives every succession from a decision a branch, a plain one with no condition (SysML 7.17.3, 7.17.5)', async () => {
+                const model = await getModelForText(`
+package M {
+    action def A {
+        attribute g : Boolean;
+        action a1; action a2; action a3;
+        decide d;
+        if g then a2;
+        else a3;
+        first d then a1;
+    }
+}
+`, ['activityDiagrams']);
+                const diagram = model.activityDiagrams!.find(d => d.name === 'A')!;
+                expect(diagram.decisions!.find(d => d.name === 'd')!.branches).toEqual([
+                    { condition: 'g', target: 'a2' },
+                    { condition: 'else', target: 'a3' },
+                    { condition: '', target: 'a1' },
+                ]);
+                expect(diagram.flows.find(f => f.from === 'd' && f.to === 'a1')?.guard).toBeUndefined();
+            });
+
+            it('gives an unmerged branch of a chain the done flow, and no flow from a merge branch to a merge node (SysML 7.17.3, 7.17.4)', async () => {
+                const model = await getModelForText(`
+package M {
+    action def A {
+        attribute g : Boolean;
+        merge 'loop';
+        action checkLevel;
+        decide;
+        if g then refill;
+        else continue;
+        action refill; then 'loop';
+        action continue;
+    }
+}
+`, ['activityDiagrams']);
+                const flows = model.activityDiagrams!.find(d => d.name === 'A')!.flows.map(f => [f.from, f.to]);
+                expect(flows).toContainEqual(['continue', 'done']);
+                expect(flows).not.toContainEqual(['continue', 'loop']);
+            });
+
+            it('names an anonymous fork and gives its shorthand successions the fork as their source (SysML 7.17.3, 7.17.4)', async () => {
+                const model = await getModelForText(`
+package M {
+    action def A {
+        action a0;
+        fork;
+        then action a1;
+        then action a2;
+    }
+}
+`, ['activityDiagrams']);
+                const flows = model.activityDiagrams!.find(d => d.name === 'A')!.flows.map(f => [f.from, f.to]);
+                expect(flows).toContainEqual(['fork', 'a1']);
+            });
+
+            it('keeps a quoted name with a dot whole in a succession, as its flow end (KerML 8.2.2.3)', async () => {
+                const model = await getModelForText(`
+package M {
+    action def A {
+        action 'a.b'; action c;
+        first 'a.b' then c;
+    }
+}
+`, ['activityDiagrams']);
+                const flows = model.activityDiagrams!.find(d => d.name === 'A')!.flows.map(f => [f.from, f.to]);
+                expect(flows).toEqual(expect.arrayContaining([['a.b', 'c'], ['start', 'a.b']]));
+                expect(flows).not.toContainEqual(['a', 'c']);
+            });
+
+            it('gives a port its part\'s flow end in a succession flow and a succession usage (SysML 8.3.13.6, 8.2.2.13.3)', async () => {
+                const model = await getModelForText(`
+package M {
+    action def A {
+        action x { port p; }
+        action y;
+        succession flow from x.p to y;
+        succession first x.p then y;
+    }
+}
+`, ['activityDiagrams']);
+                const flows = model.activityDiagrams!.find(d => d.name === 'A')!.flows.map(f => [f.from, f.to]);
+                expect(flows).toContainEqual(['x', 'y']);
+                expect(flows).not.toContainEqual(['x.p', 'y']);
+            });
+
+            it('names a typed or subsetted anonymous succession by its ends, and relates its type from that name', async () => {
+                const model = await getModelForText(`
+package M {
+    action def T;
+    action def A {
+        action a1; action a2;
+        succession :> T first a1 then a2;
+        succession : T first a2 then a1;
+    }
+}
+`, ['elements', 'relationships']);
+                const owner = model.elements![0].children.find((e: any) => e.name === 'A')!;
+                expect(owner.children.filter((e: any) => e.type === 'succession').map((e: any) => e.displayName))
+                    .toEqual(['a1→a2', 'a2→a1']);
+                expect(model.relationships!.filter(r => r.source === 'a1→a2' && r.type !== 'succession').map(r => r.target)).toEqual(['T']);
+                expect(model.relationships!.filter(r => r.source === 'a2→a1' && r.type !== 'succession').map(r => r.target)).toEqual(['T']);
+            });
+
+            it('gives a long conditional succession a symbol and a relationship from its first feature to its target', async () => {
+                expect(await successionRelationships(`
+        attribute g : Boolean;
+        first a if g then b;
+`)).toEqual([{ source: 'a', target: 'b', language: 'sysml' }]);
+            });
+        });
+
         describe('KerML connectors, bindings, successions and flows (KerML 8.2.5.5, 8.2.5.9.2)', () => {
             const KERML_URI = 'test://model-test.kerml';
             const head = `
@@ -4494,7 +5279,7 @@ package M {
 
             it('reads ends spelled like keywords as names', async () => {
                 expect(await relationshipsOf('        connector \'var\' to \'const\';\n        connector k from \'in\'.e1 to \'end\';\n', 'connection'))
-                    .toEqual([end("'var'", "'const'", ''), end("'in'.e1", "'end'", 'k')]);
+                    .toEqual([end('var', 'const', ''), end('in.e1', 'end', 'k')]);
             });
 
             it('reports the multiplicity part of a connector, binding and succession with ends, never an end\'s', async () => {
@@ -4812,6 +5597,127 @@ package Test {
     // -------------------------------------------------------------------
     // Sequence diagram send/accept regression
     // -------------------------------------------------------------------
+
+    describe('perform action diagrams and qualified succession ends', () => {
+        it('gives a perform action with successions its own activity diagram, with their flows', async () => {
+            const model = await getModelForText(`
+package P {
+    action def A {
+        perform action p {
+            action q1; action q2;
+            first q1 then q2;
+        }
+    }
+}
+`, ['activityDiagrams']);
+            const diagram = model.activityDiagrams!.find(d => d.name === 'p');
+            expect(diagram?.flows.map(f => `${f.from}->${f.to}`).sort()).toEqual(['q1->q2', 'q2->done', 'start->q1'].sort());
+        });
+
+        it('lists a perform action that only names an action of the diagram once, as that action (SysML 7.17.2)', async () => {
+            const model = await getModelForText(`
+package P {
+    action def A {
+        action body;
+        action loop {
+            then perform body;
+        }
+        action other;
+        perform other;
+        perform action own;
+        perform notDeclared;
+    }
+}
+`, ['activityDiagrams']);
+            const owner = model.activityDiagrams!.find(d => d.name === 'A')!;
+            const names = owner.actions.map(a => a.name);
+            // `body` and `other` are each one node; `own` declares a performed action of its own; `notDeclared` names no action.
+            expect(names.filter(n => n === 'body')).toHaveLength(1);
+            expect(names.filter(n => n === 'other')).toHaveLength(1);
+            expect(names.filter(n => n === 'own')).toHaveLength(1);
+            expect(names.filter(n => n === 'notDeclared')).toHaveLength(1);
+        });
+
+        it('lists a perform action with successions as a node of its owner', async () => {
+            const model = await getModelForText(`
+package P {
+    action def A {
+        perform action p {
+            action q1; action q2;
+            first q1 then q2;
+        }
+    }
+}
+`, ['activityDiagrams']);
+            const owner = model.activityDiagrams!.find(d => d.name === 'A')!;
+            expect(owner.actions.filter(a => a.name === 'p').map(a => a.type)).toEqual(['action']);
+        });
+
+        it('gives a perform action nested in a perform action its own activity diagram', async () => {
+            const model = await getModelForText(`
+package P {
+    action def A {
+        perform action p {
+            perform action r {
+                action q1; action q2;
+                first q1 then q2;
+            }
+        }
+    }
+}
+`, ['activityDiagrams']);
+            const diagram = model.activityDiagrams!.find(d => d.name === 'r');
+            expect(diagram?.flows.map(f => `${f.from}->${f.to}`)).toContain('q1->q2');
+        });
+
+        it('gives no activity diagram to a perform action without successions', async () => {
+            const model = await getModelForText(`
+package P {
+    action def A {
+        perform action p {
+            action q;
+        }
+    }
+}
+`, ['activityDiagrams']);
+            expect(model.activityDiagrams!.find(d => d.name === 'p')).toBeUndefined();
+        });
+
+        it('takes a qualified end `p.q` as the action q of part p, by its ID, not as the part', async () => {
+            const model = await getModelForText(`
+package P {
+    action def A {
+        part p { action q; }
+        action a2;
+        first p.q then a2;
+    }
+}
+`, ['activityDiagrams']);
+            const diagram = model.activityDiagrams!.find(d => d.name === 'A')!;
+            const q = diagram.actions.find(a => a.name === 'q');
+            expect(q).toBeDefined();
+            expect(q!.symbolId).toBeDefined();
+            const flow = diagram.flows.find(f => f.from === 'q' && f.to === 'a2');
+            expect(flow).toBeDefined();
+            expect(flow!.fromId).toBe(q!.symbolId);
+            expect(diagram.flows.some(f => f.from === 'p')).toBe(false);
+        });
+
+        it('keeps the part as the flow node of a port end `p.o`, as a port flows as its part (SysML 8.2.2.13.3)', async () => {
+            const model = await getModelForText(`
+package P {
+    action def A {
+        part p { port o; }
+        action a2;
+        first p.o then a2;
+    }
+}
+`, ['activityDiagrams']);
+            const diagram = model.activityDiagrams!.find(d => d.name === 'A')!;
+            expect(diagram.flows.map(f => `${f.from}->${f.to}`)).toContain('p->a2');
+            expect(diagram.actions.some(a => a.name === 'o')).toBe(false);
+        });
+    });
 
     describe('sequence diagram messages', () => {
         it('should synthesize messages from action flows', async () => {

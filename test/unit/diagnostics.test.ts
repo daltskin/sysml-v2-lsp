@@ -108,7 +108,7 @@ package Bikes {
 /** Create a TextDocument from raw SysML text */
 async function makeDoc(text: string, uri = 'test://test.sysml') {
     const mod = await import('../../server/node_modules/vscode-languageserver-textdocument/lib/esm/main.js');
-    return mod.TextDocument.create(uri, 'sysml', 1, text);
+    return mod.TextDocument.create(uri, uri.endsWith('.kerml') ? 'kerml' : 'sysml', 1, text);
 }
 
 // Helper to get semantic diagnostics for a given SysML text
@@ -140,6 +140,89 @@ async function getSemanticDiagnosticsForUri(entries: Array<{ uri: string; text: 
 }
 
 describe('Semantic Validation', () => {
+    describe('succession usage typed by a library association', () => {
+        it('should not report a library association named with its library package', async () => {
+            const text = `
+package M {
+    action def A {
+        action a; action b;
+        succession : Occurrences::HappensJustBefore first a then b;
+    }
+}
+`;
+            const diags = await getSemanticDiagnostics(text);
+            expect(diags.filter(d => d.message?.includes("Type 'HappensJustBefore'"))).toEqual([]);
+        });
+
+        it('should report an association name the document does not import, as it does for a part', async () => {
+            const text = `
+package M {
+    action def A {
+        action a; action b;
+        succession : HappensJustBefore first a then b;
+        part q : HappensJustBefore;
+    }
+}
+`;
+            const diags = await getSemanticDiagnostics(text);
+            expect(diags.filter(d => d.message?.includes("Type 'HappensJustBefore'")).length).toBeGreaterThanOrEqual(2);
+        });
+
+        it('should report an undefined type on a named SysML succession', async () => {
+            const text = `
+package P {
+    action def A {
+        action a1; action a2;
+        succession s : NoSuchType first a1 then a2;
+    }
+}
+`;
+            const diags = await getSemanticDiagnostics(text);
+            expect(diags.filter(d => d.message?.includes("Type 'NoSuchType'")).length).toBeGreaterThan(0);
+        });
+
+        it('should report an undefined type on an anonymous SysML succession', async () => {
+            const text = `
+package P {
+    action def A {
+        action a1; action a2;
+        succession : NoSuchType first a1 then a2;
+    }
+}
+`;
+            const diags = await getSemanticDiagnostics(text);
+            expect(diags.filter(d => d.message?.includes("Type 'NoSuchType'")).length).toBeGreaterThan(0);
+        });
+
+        it('should still report an undefined type on a KerML succession (its type is not a SysML library association)', async () => {
+            const uri = 'file:///succession-type.kerml';
+            const text = `
+package M {
+    behavior B {
+        step a; step b;
+        succession s : NoSuchAssoc first a then b;
+    }
+}
+`;
+            const diags = await getSemanticDiagnosticsForUri([{ uri, text }], uri);
+            expect(diags.filter(d => d.message?.includes("Type 'NoSuchAssoc'")).length).toBeGreaterThan(0);
+        });
+
+        it('should still report an undefined type on a part usage in the same document', async () => {
+            const text = `
+package M {
+    action def A {
+        action a; action b;
+        succession : HappensJustBefore first a then b;
+        part p : NoSuchType;
+    }
+}
+`;
+            const diags = await getSemanticDiagnostics(text);
+            expect(diags.filter(d => d.message?.includes("Type 'NoSuchType'")).length).toBeGreaterThan(0);
+        });
+    });
+
     describe('import inside package body', () => {
         it('should NOT produce syntax errors for import inside package body', async () => {
             const text = `
