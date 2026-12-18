@@ -88,6 +88,7 @@ export const SysMLElementKind = {
     PortUsage: kindOf('port', 'PortUsage', 'usage'),
     ConnectionDef: kindOf('connection def', 'ConnectionDefinition', 'definition'),
     ConnectionUsage: kindOf('connection', 'ConnectionUsage', 'usage'),
+    BindingConnectorAsUsage: kindOf('binding', 'BindingConnectorAsUsage', 'usage'),
     InterfaceDef: kindOf('interface def', 'InterfaceDefinition', 'definition'),
     InterfaceUsage: kindOf('interface', 'InterfaceUsage', 'usage'),
     FlowDef: kindOf('flow def', 'FlowDefinition', 'definition'),
@@ -172,8 +173,8 @@ export interface SysMLSymbol {
      */
     specialization?: string;
     /**
-     * For a connection, interface or allocation usage, and a KerML connector,
-     * binding connector or succession: the reference paths of its ends, in
+     * For a connection, interface, allocation or binding usage, and a KerML
+     * connector, binding connector or succession: the reference paths of its ends, in
      * declaration order (`['a.p', 'b.p']` for `connect a.p to b.p;`; an end
      * with its own name, `e ::> d.p`, gives `d.p`).
      */

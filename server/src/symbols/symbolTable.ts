@@ -2093,7 +2093,7 @@ export class SymbolTable {
     }
 
     /**
-     * A connection, interface or allocation usage's, a SysML succession usage's, or a
+     * A connection, interface, allocation, binding or succession usage's, or a
      * KerML connector's, binding connector's or succession's end reference paths, in declaration
      * order, read from its own end part. Undefined for any other element, one
      * without ends, or one with an end member that has a syntax error or lacks
@@ -2101,6 +2101,16 @@ export class SymbolTable {
      */
     private extractConnectorEnds(ctx: ParserRuleContext, kind: SysMLElementKind | KerMLElementKind): string[] | undefined {
         const g = this.language.grammar;
+        // SysML 8.2.2.13.2 `BindingConnectorAsUsage`: its two `connectorEndMember`s are its own
+        // children, never those of its declaration or body.
+        if (kind === SysMLElementKind.BindingConnectorAsUsage) {
+            const own: ParserRuleContext[] = [];
+            for (let i = 0; i < ctx.getChildCount(); i++) {
+                const child = ctx.getChild(i);
+                if (child instanceof ParserRuleContext && child.ruleIndex === g.kermlRule(KerMLParser.RULE_connectorEndMember)) own.push(child);
+            }
+            return this.endReferences(own);
+        }
         if (ctx.ruleIndex === g.sysmlRule(SysMLv2Parser.RULE_actionBodyItem)) {
             // A bare `then` (SysML 7.17.4): from the action before it, to the node its behavior member declares.
             const flow = this.bareThenFlow(ctx);
@@ -2143,8 +2153,15 @@ export class SymbolTable {
             this.collectDescendantRules(endPart, g.kermlRule(KerMLParser.RULE_connectorEndMember), members);
             this.collectDescendantRules(endPart, g.sysmlRule(SysMLv2Parser.RULE_interfaceEndMember), members);
         }
-        // An end member with a syntax error, or without its reference, leaves the
-        // element without ends, so no end takes the place of one written wrongly.
+        return this.endReferences(members);
+    }
+
+    /**
+     * The reference path of each end member, as written. Undefined when there is none, or when a
+     * member has a syntax error or lacks its reference, so no end takes the place of one written wrongly.
+     */
+    private endReferences(members: ParserRuleContext[]): string[] | undefined {
+        const g = this.language.grammar;
         const ends: string[] = [];
         for (const member of members) {
             const references: ParserRuleContext[] = [];
@@ -2875,8 +2892,10 @@ export class SymbolTable {
         // declaration's types come from its parse tree only, and so do a view's
         // rendering usage's (the text would read a qualified reference as its last
         // name, losing its qualifier).
+        // A binding's ends follow its declaration directly (SysML 8.2.2.13.2), so the text would read them too.
         if (names.length > 0 || this.language.id === 'kerml'
-            || ctx.ruleIndex === this.language.grammar.sysmlRule(SysMLv2Parser.RULE_viewRenderingUsage)) return names;
+            || ctx.ruleIndex === this.language.grammar.sysmlRule(SysMLv2Parser.RULE_viewRenderingUsage)
+            || ctx.ruleIndex === this.language.grammar.sysmlRule(SysMLv2Parser.RULE_bindingConnectorAsUsage)) return names;
         // A shorthand reference is the usage's type, read as a reference subsetting (see
         // SHORTHAND_REFERENCE_TYPE_RULES); the text below would read its `by` clause as a name.
         if (SHORTHAND_REFERENCE_TYPE_RULES.has(this.language.grammar, ctx.ruleIndex)
