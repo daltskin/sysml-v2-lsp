@@ -132,6 +132,7 @@ const KERML_RULE_KINDS: RuleKinds = {
         [KerMLParser.RULE_succession, KerMLElementKind.Succession],                 // 136
         [KerMLParser.RULE_flow, KerMLElementKind.Flow],                             // 154
         [KerMLParser.RULE_successionFlow, KerMLElementKind.SuccessionFlow],         // 155
+        [KerMLParser.RULE_payloadFeature, KerMLElementKind.PayloadFeature],         // 158
         [KerMLParser.RULE_multiplicity, KerMLElementKind.Multiplicity],             // 167
         [KerMLParser.RULE_metadataFeature, KerMLElementKind.MetadataFeature],       // 178
         // Relationships declared on their own (8.2.4.2, 8.2.4.3)
