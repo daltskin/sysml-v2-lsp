@@ -63,8 +63,9 @@ export class NameReferences {
                 else hi = mid;
             }
             const body = braces[lo];
-            return body === undefined || body >= end ? [] : [{ symbol, body, end }];
-        }).sort((a, b) => (a.end - a.body) - (b.end - b.body));
+            return body === undefined || body >= end ? [] : [{ symbol, body, end, start }];
+            // A shorthand succession (`then action a { ... }`) and the action it declares share the body: the action, declared later, is the namespace (SysML 7.17.4).
+        }).sort((a, b) => (a.end - a.body) - (b.end - b.body) || b.start - a.start);
         const refs: NameReference[] = [];
         const cursor = position ? doc.offsetAt(position) : undefined;
         for (const path of scanFeaturePaths(text)) {
