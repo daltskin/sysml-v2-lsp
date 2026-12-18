@@ -14,7 +14,7 @@ import { getLibraryPackageNames } from '../library/libraryIndex.js';
 import type { Declaration } from '../symbols/elementRegistry.js';
 import { describeConflictingDeclarations, findConflicts, otherDeclarations } from '../symbols/namespaceResolver.js';
 import { describeNamingIssue, SymbolTable } from '../symbols/symbolTable.js';
-import { OwnedSpecialization, KerMLElementKind, SysMLSymbol, ambiguityLabel, clashRange, declaredNamesOf, isDefinition, memberNamesOf, displayName, ReferenceChain, isAnonymous, isFlow, isUsage, nameText, toMetaclassName, SysMLElementKind, getKind, specializationLanguage } from '../symbols/sysmlElements.js';
+import { OwnedSpecialization, KerMLElementKind, SysMLSymbol, ambiguityLabel, clashRange, declaredNamesOf, isDefinition, memberNamesOf, displayName, ReferenceChain, isAnonymous, isFlow, isUsage, nameText, toMetaclassName, SysMLElementKind, getKind, specializationLanguage, referenceSubsettingOf, verifyingCaseOf } from '../symbols/sysmlElements.js';
 import { resolveTypeName } from '../symbols/typeResolution.js';
 
 import type {
@@ -36,7 +36,7 @@ import type {
     SysMLModelScope,
 } from './sysmlModelTypes.js';
 
-import { escapedQualifiedName, isIdentPart as isWordChar, stripComments } from '../utils/identUtils.js';
+import { escapedQualifiedName, isIdentPart as isWordChar } from '../utils/identUtils.js';
 
 /**
  * Maps SysML v2 control-node element kinds to their activity-diagram node type.
@@ -179,6 +179,10 @@ interface ModelContext {
     subjectIdOf(symbol: SysMLSymbol): string | undefined;
     /** The `symbolId` of the requirement a satisfy requirement usage satisfies (`SymbolTable.satisfiedRequirementIdOf`). */
     satisfiedRequirementIdOf(symbol: SysMLSymbol): string | undefined;
+    /** The `symbolId` of the requirement a verify requirement usage verifies (`SymbolTable.verifiedRequirementIdOf`). */
+    verifiedRequirementIdOf(symbol: SysMLSymbol): string | undefined;
+    /** The subject a case inherits from the types it specializes, in any document (`SymbolTable.inheritedSubjectOf`). */
+    inheritedSubjectOf(symbol: SysMLSymbol): SysMLSymbol | undefined;
     /** The declarations of the element `symbol` is a declaration of, when it has more than one. */
     declarationsOf(symbol: SysMLSymbol): readonly Declaration[] | undefined;
 }
@@ -517,6 +521,8 @@ export class SysMLModelProvider {
             },
             subjectIdOf: symbol => symbolTable.satisfyingFeatureIdOf(symbol),
             satisfiedRequirementIdOf: symbol => symbolTable.satisfiedRequirementIdOf(symbol),
+            verifiedRequirementIdOf: symbol => symbolTable.verifiedRequirementIdOf(symbol),
+            inheritedSubjectOf: symbol => symbolTable.inheritedSubjectOf(symbol),
             declarationsOf: symbol => {
                 const declarations = registry.elementOf(symbol)?.declarations;
                 return declarations && declarations.length > 1 ? declarations : undefined;
@@ -643,6 +649,11 @@ export class SysMLModelProvider {
     ): RelationshipDTO[] {
         const symbols = symbolTable.getSymbolsForUri(uri);
         const symbolsById = new Map(symbols.map(s => [s.symbolId, s] as const));
+        // The first subject usage of each owner: the subject of a verification case (SysML 7.24.2).
+        const subjectByOwner = new Map<string, SysMLSymbol>();
+        for (const s of symbols) {
+            if (s.kind === SysMLElementKind.SubjectUsage && s.parentId && !subjectByOwner.has(s.parentId)) subjectByOwner.set(s.parentId, s);
+        }
         const relationships: RelationshipDTO[] = [];
 
         for (const symbol of symbols) {
@@ -709,27 +720,18 @@ export class SysMLModelProvider {
                 }
             }
 
-            // Scan for relationship keywords in the element text
-            const elementText = this.getElementText(symbol, lines);
-            const additionalRels = this.extractKeywordRelationships(symbol, elementText);
-            relationships.push(...additionalRels);
-
             // A satisfy requirement usage (SysML 7.21.4): its requirement, from its
             // parse tree; its source, the `by` subject, else the usage's owner.
             const satisfy = this.satisfyRelationship(symbol, symbolsById, context);
             if (satisfy) relationships.push(satisfy);
-        }
 
-        // Scan for standalone satisfy/verify statements that aren't part of any
-        // symbol (e.g. top-level `satisfy X by Y;` inside a package).
-        const fullText = lines.join('\n');
-        const standaloneSatisfy = this.extractStandaloneSatisfyVerify(stripComments(fullText));
-        for (const rel of standaloneSatisfy) {
-            // Avoid duplicates — only add if not already present
-            const isDup = relationships.some(
-                r => r.type === rel.type && r.source === rel.source && r.target === rel.target,
-            );
-            if (!isDup) relationships.push(rel);
+            // A verify requirement usage (SysML 7.24.2): its requirement, from its parse tree.
+            const verify = this.verifyRelationship(symbol, symbolsById, context);
+            if (verify) relationships.push(verify);
+
+            // The subject binding of an objective and of a verify usage (SysML 7.24.2).
+            const binding = this.verificationSubjectBinding(symbol, symbolsById, subjectByOwner, context);
+            if (binding) relationships.push(binding);
         }
 
         return relationships;
@@ -1563,73 +1565,47 @@ export class SysMLModelProvider {
     }
 
     /**
-     * Scan full source text for standalone `verify X by Y`
-     * statements that aren't nested inside another symbol's declaration.
+     * The subject binding of an objective and of a verify usage in it (SysML 7.24.2, 7.22.2). Each is bound to the
+     * subject it declares itself; a verify usage without one is bound by default to its objective's subject, and an
+     * objective without one to the subject of its verification case. Undefined when no subject is found.
      */
-    private extractStandaloneSatisfyVerify(text: string): RelationshipDTO[] {
-        const rels: RelationshipDTO[] = [];
-        const keywords = ['verify'] as const;
-
-        for (const kw of keywords) {
-            const positions = findWordPositions(text, kw);
-            for (const { afterPos } of positions) {
-                let pos = skipWS(text, afterPos);
-                // Skip optional 'requirement' keyword
-                const [nextWord, afterWord] = readNameOrQuoted(text, pos);
-                if (nextWord === 'requirement') {
-                    pos = skipWS(text, afterWord);
-                } else {
-                    pos = skipWS(text, afterPos);
-                }
-                const [reqName, afterReq] = readNameOrQuoted(text, pos);
-                if (!reqName || reqName === 'requirement') continue;
-
-                // Optional 'by <satisfier>' clause
-                const byPos = skipWS(text, afterReq);
-                const [byWord, afterBy] = readIdent(text, byPos);
-                let source: string | undefined;
-                if (byWord === 'by') {
-                    const [byTarget] = readNameOrQuoted(text, skipWS(text, afterBy));
-                    if (!byTarget) continue;
-                    source = byTarget;
-                }
-
-                rels.push({ type: kw, language: 'sysml', source, target: reqName });
-            }
-        }
-        return rels;
+    private verificationSubjectBinding(
+        symbol: SysMLSymbol,
+        symbolsById: Map<string, SysMLSymbol>,
+        subjectByOwner: Map<string, SysMLSymbol>,
+        context: ModelContext,
+    ): RelationshipDTO | undefined {
+        const owner = symbol.parentId ? symbolsById.get(symbol.parentId) : undefined;
+        const objective = symbol.kind === SysMLElementKind.ObjectiveRequirementUsage ? symbol
+            : symbol.kind === SysMLElementKind.VerifyRequirementUsage && owner?.kind === SysMLElementKind.ObjectiveRequirementUsage ? owner
+                : undefined;
+        if (!objective) return undefined;
+        const verificationCase = objective.parentId ? symbolsById.get(objective.parentId) : undefined;
+        if (verificationCase?.kind !== SysMLElementKind.VerificationCaseDef && verificationCase?.kind !== SysMLElementKind.VerificationCaseUsage) return undefined;
+        // A case that declares no subject inherits one (SysML 7.24.2, 7.22.2): the subject of its definition, or of
+        // a type that definition or the case specializes, in this document or another one.
+        const caseSubject = subjectByOwner.get(verificationCase.symbolId) ?? context.inheritedSubjectOf(verificationCase);
+        // The own subject of the usage, else of its objective, else the case's (SysML 7.24.2: a verify usage is bound
+        // by default to the subject of its objective). For an objective, the first lookup is its own subject.
+        const subject = subjectByOwner.get(symbol.symbolId) ?? subjectByOwner.get(objective.symbolId) ?? caseSubject;
+        if (!subject) return undefined;
+        return { type: 'binding', language: 'sysml', source: nameText(symbol), sourceId: symbol.symbolId, target: nameText(subject), targetId: subject.symbolId };
     }
 
-    /** Extract relationship keywords from the text of `element`, the relationships' default source. */
-    private extractKeywordRelationships(element: SysMLSymbol, elementText: string): RelationshipDTO[] {
-        const fromElement = { source: nameText(element), sourceId: element.symbolId };
-        elementText = stripComments(elementText);
-        const rels: RelationshipDTO[] = [];
-
-        // verify: `verify [requirement] X [by Y]`
-        const verifyPositions = findWordPositions(elementText, 'verify');
-        if (verifyPositions.length > 0) {
-            let pos = skipWS(elementText, verifyPositions[0].afterPos);
-            // Skip optional 'requirement' keyword
-            const [nextWord, afterWord] = readNameOrQuoted(elementText, pos);
-            if (nextWord === 'requirement') {
-                pos = skipWS(elementText, afterWord);
-            }
-            const [reqName, afterReq] = readNameOrQuoted(elementText, pos);
-            if (reqName && reqName !== 'requirement') {
-                // Check for 'by <verifier>' clause
-                let verifier: Pick<RelationshipDTO, 'source' | 'sourceId'> = fromElement;
-                const byPos = skipWS(elementText, afterReq);
-                const [byWord, afterBy] = readIdent(elementText, byPos);
-                if (byWord === 'by') {
-                    const [byTarget] = readNameOrQuoted(elementText, skipWS(elementText, afterBy));
-                    if (byTarget) verifier = { source: byTarget };
-                }
-                rels.push({ type: 'verify', language: 'sysml', ...verifier, target: reqName });
-            }
-        }
-
-        return rels;
+    /**
+     * The verify relationship of a verify requirement usage (SysML 7.24.2): its requirement is its target, the
+     * verification case whose objective holds it its source. A usage outside the objective of a verification case
+     * verifies nothing (SysML 8.3.24.2). The target text is the name of the requirement the usage references, else
+     * the usage's own name, else its typing (SysML 8.3.21.7).
+     */
+    private verifyRelationship(symbol: SysMLSymbol, symbolsById: Map<string, SysMLSymbol>, context: ModelContext): RelationshipDTO | undefined {
+        const requirement = symbol.verification?.requirement;
+        const verifier = verifyingCaseOf(symbol, id => symbolsById.get(id));
+        if (!verifier) return undefined;
+        const targetId = context.verifiedRequirementIdOf(symbol);
+        const reference = referenceSubsettingOf(symbol);
+        const target = { target: reference?.target ?? (nameText(symbol) || requirement || displayName(symbol)), ...(targetId !== undefined ? { targetId } : {}) };
+        return { type: 'verify', language: 'sysml', source: nameText(verifier), sourceId: verifier.symbolId, ...target };
     }
 
     /**

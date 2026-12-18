@@ -1913,8 +1913,12 @@ package Test {
         requirement a;
         requirement b;
     }
-    verification case def T;
-    verify r by T;
+    verification def T;
+    verification t : T {
+        objective {
+            verify r;
+        }
+    }
 }
 `;
         // The same lines, without the satisfy block, and with nothing satisfied or verified.
@@ -1971,8 +1975,12 @@ package Test {
     }
     part vehicle_a : Vehicle;
     satisfy vehicleSpec by vehicle_a;
-    verification case def VehicleTest { }
-    verify vehicleSpec by VehicleTest;
+    verification def VehicleTest;
+    verification vehicleTest : VehicleTest {
+        objective {
+            verify vehicleSpec;
+        }
+    }
 }
 `;
             const diags = await getSemanticDiagnostics(text);
@@ -2012,8 +2020,12 @@ package Design {
 `;
             const verifyText = `
 package Verification {
-    verification case def EngineTest { }
-    verify Requirements::engineSpec by EngineTest;
+    verification def EngineTest;
+    verification engineTest : EngineTest {
+        objective {
+            verify Requirements::engineSpec;
+        }
+    }
 }
 `;
             const diags = await getSemanticDiagnosticsForUri(
@@ -2044,7 +2056,12 @@ package Design {
 `;
             const verifyText = `
 package Verification {
-    verify Requirements::engineSpec;
+    verification def EngineTest;
+    verification engineTest : EngineTest {
+        objective {
+            verify Requirements::engineSpec;
+        }
+    }
 }
 `;
             const diags = await getSemanticDiagnosticsForUri(
@@ -2098,8 +2115,12 @@ package Test {
     }
     part vehicle_a : Vehicle;
     satisfy vehicleSpec by vehicle_a;
-    verify vehicleSpec by VehicleTest;
-    verification case def VehicleTest { }
+    verification def VehicleTest;
+    verification vehicleTest : VehicleTest {
+        objective {
+            verify vehicleSpec;
+        }
+    }
 }
 `;
             const diags = await getSemanticDiagnostics(text);

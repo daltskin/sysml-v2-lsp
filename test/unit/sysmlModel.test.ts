@@ -291,25 +291,30 @@ package Demo {
             ]);
         });
 
-        it('should report the satisfying or verifying symbol\'s ID, but none for a `by` name', async () => {
+        it('should report the satisfying symbol\'s ID, and the verifying case\'s ID for a verify in its objective', async () => {
             const model = await getModelForText(`
 package Demo {
     requirement def R;
     requirement r : R;
     part sys {
         satisfy r;
-        verify r;
     }
-    verify requirement r by sys;
+    verification def VC;
+    verification vc : VC {
+        objective {
+            verify r;
+        }
+    }
 }
 `, ['elements', 'relationships']);
 
-            const sys = model.elements!.find(e => e.name === 'Demo')!.children.find(e => e.name === 'sys')!;
+            const demo = model.elements!.find(e => e.name === 'Demo')!;
+            const sys = demo.children.find(e => e.name === 'sys')!;
+            const vc = demo.children.find(e => e.name === 'vc')!;
             const rels = model.relationships!.filter(r => r.type === 'satisfy' || r.type === 'verify');
-            expect(rels).toContainEqual({ type: 'satisfy', language: 'sysml', source: 'sys', sourceId: sys.symbolId, target: 'r' });
-            expect(rels).toContainEqual({ type: 'verify', language: 'sysml', source: 'sys', sourceId: sys.symbolId, target: 'r' });
-            // `by sys` gives the source as written: a name, without a symbol ID.
-            expect(rels.filter(r => r.type === 'verify' && r.source === 'sys' && r.sourceId === undefined)).toHaveLength(1);
+            expect(rels).toContainEqual(expect.objectContaining({ type: 'satisfy', language: 'sysml', source: 'sys', sourceId: sys.symbolId, target: 'r', targetId: expect.any(String) }));
+            expect(rels).toContainEqual(expect.objectContaining({ type: 'verify', source: 'vc', sourceId: vc.symbolId, target: 'r', targetId: expect.any(String) }));
+            expect(rels.filter(r => r.type === 'verify')).toHaveLength(1);
         });
 
         it('should report a usage without a kind keyword as `ref`, and an action\'s parameters as its children', async () => {

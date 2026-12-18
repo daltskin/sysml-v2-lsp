@@ -2,13 +2,13 @@ import { Diagnostic, DiagnosticSeverity, Position, Range } from 'vscode-language
 import { DocumentManager } from '../documentManager.js';
 import { languageOf } from '../language/languages.js';
 import { getLibraryPackageNames, resolveLibraryType } from '../library/libraryIndex.js';
-import { SysMLModelProvider } from '../model/sysmlModelProvider.js';
 import { NamespaceResolver, SymbolIndexes, buildSymbolIndexes, describeConflictingDeclarations, findConflicts, otherDeclarations, ownerOf } from '../symbols/namespaceResolver.js';
-import { KerMLElementKind, SysMLSymbol, ambiguityLabel, clashLabel, clashRange, displayName, isAnonymous, isDefinition, isKerMLClassifier, isKerMLFeature, isUsage, memberNamesOf, nameText, SysMLElementKind } from '../symbols/sysmlElements.js';
+import { KerMLElementKind, SysMLSymbol, ambiguityLabel, clashLabel, clashRange, displayName, isAnonymous, isDefinition, isKerMLClassifier, isKerMLFeature, isUsage, memberNamesOf, nameText, SysMLElementKind, verifyingCaseOf } from '../symbols/sysmlElements.js';
 import { describeNamingIssue, NamingIssue, SymbolTable } from '../symbols/symbolTable.js';
 import { resolveTypeName } from '../symbols/typeResolution.js';
-import { escapedName, scanFeaturePaths, splitQualifiedName, stripComments } from '../utils/identUtils.js';
+import { escapedName, scanFeaturePaths, splitQualifiedName } from '../utils/identUtils.js';
 import { SYSML_RESERVED_KEYWORDS } from '../utils/sysmlKeywords.js';
+import { VERIFY_OUTSIDE_OBJECTIVE_CODE, VERIFY_OUTSIDE_OBJECTIVE_MESSAGE } from '../parser/verifyPlacement.js';
 
 const CONSTRAINT_KEYWORDS = new Set([
     'and', 'or', 'not', 'xor', 'implies', 'if', 'then', 'else', 'true', 'false', 'null',
@@ -28,11 +28,10 @@ const CONNECTOR_KINDS: ReadonlySet<SysMLElementKind | KerMLElementKind> = new Se
 
 /**
  * What the static path (`SemanticValidator.validateSymbols`, used by the MCP tools) has beyond the symbols
- * it checks: the source texts, for verify references; the symbol table, to resolve each satisfy usage's
- * requirement to its element (SysML 7.21.4); and the one document whose requirements are reported.
+ * it checks: the symbol table, to resolve each satisfy and verify usage's requirement to its element (SysML 7.21.4,
+ * 7.24.2); and the one document whose requirements are reported.
  */
 interface StaticRequirementContext {
-    texts: string[];
     symbolTable?: SymbolTable;
     reportUri?: string;
 }
@@ -62,20 +61,6 @@ function isKerMLSpecializingType(kind: SysMLElementKind | KerMLElementKind): boo
  * - Mandatory features with unresolved types
  */
 export class SemanticValidator {
-    private readonly modelProvider: SysMLModelProvider;
-
-    /**
-     * The satisfied IDs and verified names of the workspace, from one scan. Invalidated when any document text changes
-     * (`DocumentManager.getRevision`) or its symbols are rebuilt (`DocumentManager.getSymbolGeneration`), since the
-     * symbol IDs it holds then change.
-     */
-    private workspaceCache?: {
-        revisionKey: string;
-        satisfiedIds: Set<string>;
-        verifiedNames: Set<string>;
-    };
-
-
     /** Cached library package names — never changes after init. */
     private libraryNamesCache?: Set<string>;
 
@@ -93,89 +78,26 @@ export class SemanticValidator {
     }
 
     constructor(private readonly documentManager: DocumentManager) {
-        this.modelProvider = new SysMLModelProvider(documentManager);
-    }
-
-    private addRequirementNameVariants(out: Set<string>, ref: string | undefined): void {
-        if (!ref) return;
-        const trimmed = ref.trim();
-        if (!trimmed) return;
-        out.add(trimmed);
-        out.add(splitQualifiedName(trimmed).pop()!);
     }
 
     /**
-     * The requirements the satisfy relationships of the workspace satisfy, by element ID (`targetId`, SysML 7.21.4),
-     * and the requirement names the verify relationships name.
+     * The IDs of the requirements the satisfy requirement usages of the workspace satisfy (SysML 7.21.4). Read from the
+     * symbol table's cache: the static path's own table for a static context, else the workspace table.
      */
-    private collectWorkspaceRequirementRelationshipNames(): {
-        satisfiedIds: Set<string>;
-        verifiedNames: Set<string>;
-    } {
-        const satisfiedIds = new Set<string>();
-        const verifiedNames = new Set<string>();
-        const uris = this.documentManager.getUris();
-
-        for (const uri of uris) {
-            const version = this.documentManager.getVersion(uri);
-            if (version < 0) continue;
-
-            const model = this.modelProvider.getModel(uri, version, ['relationships']);
-            const rels = model.relationships ?? [];
-            for (const rel of rels) {
-                if (rel.type === 'satisfy') {
-                    if (rel.targetId !== undefined) satisfiedIds.add(rel.targetId);
-                } else if (rel.type === 'verify') {
-                    this.addRequirementNameVariants(verifiedNames, rel.target);
-                }
-            }
-        }
-
-        return { satisfiedIds, verifiedNames };
-    }
-
-    /**
-     * A fingerprint of the workspace the workspace caches were built from: every cached document's text revision,
-     * and the symbol generation, which changes when symbols are rebuilt without a text change (e.g. a projectId change).
-     */
-    private workspaceRevisionKey(documentManager: DocumentManager): string {
-        const revisions = documentManager.getUris().map(u => u + ':' + documentManager.getRevision(u)).join('|');
-        return revisions + '#' + documentManager.getSymbolGeneration();
-    }
-
-    /**
-     * The satisfied IDs and verified names of the workspace, from the workspace cache, which one scan fills and
-     * which is rebuilt once its revision key changes.
-     */
-    private workspaceRelationshipNames(documentManager: DocumentManager): { satisfiedIds: Set<string>; verifiedNames: Set<string> } {
-        const revisionKey = this.workspaceRevisionKey(documentManager);
-        const cached = this.workspaceCache;
-        if (cached && cached.revisionKey === revisionKey) return cached;
-        const fresh = { revisionKey, ...this.collectWorkspaceRequirementRelationshipNames() };
-        this.workspaceCache = fresh;
-        return fresh;
-    }
-
-    /**
-     * The IDs of the requirements the satisfy requirement usages of the workspace satisfy (SysML 7.21.4). The static
-     * path resolves them through its symbol table; the document path reads the satisfy relationships of the
-     * workspace, from the workspace cache.
-     */
-    private satisfiedIds(allSymbols: SysMLSymbol[], staticContext?: StaticRequirementContext): Set<string> {
-        if (staticContext) return this.satisfiedIdsFromSymbols(allSymbols, staticContext.symbolTable);
+    private satisfiedIds(staticContext?: StaticRequirementContext): ReadonlySet<string> {
+        if (staticContext) return staticContext.symbolTable?.satisfiedRequirementIds() ?? new Set<string>();
         if (!this.documentManager) return new Set<string>();
-        return this.workspaceRelationshipNames(this.documentManager).satisfiedIds;
+        return this.documentManager.getWorkspaceSymbolTable().satisfiedRequirementIds();
     }
 
-    /** The IDs of the requirements that the satisfy requirement usages in `symbols` satisfy, each resolved by `symbolTable`. */
-    private satisfiedIdsFromSymbols(symbols: SysMLSymbol[], symbolTable: SymbolTable | undefined): Set<string> {
-        const ids = new Set<string>();
-        for (const symbol of symbols) {
-            if (symbol.kind !== SysMLElementKind.SatisfyRequirementUsage) continue;
-            const id = symbolTable?.satisfiedRequirementIdOf(symbol);
-            if (id !== undefined) ids.add(id);
-        }
-        return ids;
+    /**
+     * The IDs of the requirements the verify requirement usages of the workspace verify (SysML 7.24.2). Read from the
+     * symbol table's cache, which the static path's own table provides for its symbols.
+     */
+    private verifiedIds(staticContext?: StaticRequirementContext): ReadonlySet<string> {
+        if (staticContext) return staticContext.symbolTable?.verifiedRequirementIds() ?? new Set<string>();
+        if (!this.documentManager) return new Set<string>();
+        return this.documentManager.getWorkspaceSymbolTable().verifiedRequirementIds();
     }
 
     /**
@@ -222,6 +144,8 @@ export class SemanticValidator {
         diagnostics.push(...this.checkUnsatisfiedRequirements(symbols, indexes));
         diagnostics.push(...this.checkUnverifiedRequirements(symbols, indexes));
         diagnostics.push(...this.checkSatisfyWithoutAssert(symbols));
+        diagnostics.push(...this.checkVerifyPlacement(symbols));
+        diagnostics.push(...this.checkUnresolvedRequirements(symbols, symbolTable));
         diagnostics.push(...this.checkViewpointSatisfaction(symbols, indexes));
 
         return this.dedupeDiagnostics(diagnostics);
@@ -509,13 +433,14 @@ export class SemanticValidator {
         diagnostics.push(...instance.checkRedefinitionMultiplicity(symbolsInUri, indexes, opts?.text));
         diagnostics.push(...instance.checkCircularSpecialization(symbolsInUri, indexes));
         const staticContext: StaticRequirementContext = {
-            texts: opts?.text ? [opts.text] : [],
             symbolTable: opts?.symbolTable,
             reportUri: opts?.uri,
         };
         diagnostics.push(...instance.checkUnsatisfiedRequirements(allSymbols, indexes, staticContext));
         diagnostics.push(...instance.checkUnverifiedRequirements(allSymbols, indexes, staticContext));
         diagnostics.push(...instance.checkSatisfyWithoutAssert(symbolsInUri));
+        diagnostics.push(...instance.checkVerifyPlacement(symbolsInUri));
+        diagnostics.push(...instance.checkUnresolvedRequirements(symbolsInUri, opts?.symbolTable));
 
         if (opts?.text && opts.uri) {
             diagnostics.push(...instance.checkPortCompatibility(opts.text, opts.uri, symbolsInUri, indexes));
@@ -648,7 +573,7 @@ export class SemanticValidator {
         staticContext?: StaticRequirementContext,
     ): Diagnostic[] {
         const diagnostics: Diagnostic[] = [];
-        const satisfiedIds = this.satisfiedIds(allSymbols, staticContext);
+        const satisfiedIds = this.satisfiedIds(staticContext);
 
         // Find all requirement usages, nested ones and those inside satisfy blocks included (not defs; SysML 7.21.1).
         // With `reportUri`, only those of that document are reported; the satisfied IDs above come from all of them.
@@ -694,6 +619,45 @@ export class SemanticValidator {
     }
 
     /**
+     * A satisfy or verify usage's requirement, written as a shorthand reference, must be defined (SysML 7.21.4, 7.24.2):
+     * a reference to no element is reported as an error. A typed usage's typing is checked by the unresolved-type rule.
+     */
+    private checkUnresolvedRequirements(symbolsInUri: SysMLSymbol[], symbolTable: SymbolTable | undefined): Diagnostic[] {
+        if (!symbolTable) return [];
+        return symbolsInUri.flatMap(s => {
+            const name = symbolTable.unresolvedShorthandRequirementOf(s);
+            if (name === undefined) return [];
+            const clause = s.kind === SysMLElementKind.SatisfyRequirementUsage ? '7.21.4' : '7.24.2';
+            return [{
+                severity: DiagnosticSeverity.Error,
+                range: s.selectionRange,
+                message: `Requirement '${name}' is not defined (SysML ${clause})`,
+                source: 'sysml',
+                code: 'unresolved-requirement',
+                data: { uri: s.uri, name, symbolId: s.symbolId },
+            }];
+        });
+    }
+
+    /**
+     * A verify requirement usage must be in the objective of a verification case (SysML 8.3.21.9, 8.4.20.1): the
+     * grammar accepts it in any requirement body, but its semantics do not. It is reported as an error.
+     */
+    private checkVerifyPlacement(symbolsInUri: SysMLSymbol[]): Diagnostic[] {
+        const byId = new Map(symbolsInUri.map(s => [s.symbolId, s] as const));
+        return symbolsInUri
+            .filter(s => s.kind === SysMLElementKind.VerifyRequirementUsage && verifyingCaseOf(s, id => byId.get(id)) === undefined)
+            .map(s => ({
+                severity: DiagnosticSeverity.Error,
+                range: s.selectionRange,
+                message: VERIFY_OUTSIDE_OBJECTIVE_MESSAGE,
+                source: 'sysml',
+                code: VERIFY_OUTSIDE_OBJECTIVE_CODE,
+                data: { uri: s.uri },
+            }));
+    }
+
+    /**
      * Rule: unverified requirements.
      *
      * In SysML v2, `satisfy` declares that a design element fulfills a
@@ -706,7 +670,7 @@ export class SemanticValidator {
      * SysML v2 verify patterns detected:
      *   verify <requirement> by <verificationCase>;
      *   verify <qualifiedName>;
-     *   verification case def X { verify <requirement>; }
+     *   verification def X { objective { verify <requirement>; } }
      */
     private checkUnverifiedRequirements(
         allSymbols: SysMLSymbol[],
@@ -714,20 +678,10 @@ export class SemanticValidator {
         staticContext?: StaticRequirementContext,
     ): Diagnostic[] {
         const diagnostics: Diagnostic[] = [];
-        const satisfiedIds = this.satisfiedIds(allSymbols, staticContext);
+        const satisfiedIds = this.satisfiedIds(staticContext);
 
-        // The verified names: from the verify references of the static texts, or from the workspace's verify relationships.
-        let verifiedNames: Set<string>;
-        if (staticContext) {
-            verifiedNames = new Set<string>();
-            for (const text of staticContext.texts) {
-                this.extractVerifyReferences(stripComments(text), verifiedNames);
-            }
-        } else if (this.documentManager) {
-            verifiedNames = this.workspaceRelationshipNames(this.documentManager).verifiedNames;
-        } else {
-            verifiedNames = new Set<string>();
-        }
+        // The verified IDs: from the verify requirement usages of the static symbols, or from the workspace's verify relationships.
+        const verifiedIds = this.verifiedIds(staticContext);
 
         // Check requirement usages, nested ones and those inside satisfy blocks included, that are not verified (SysML 7.21.1, 7.24.2).
         // With `reportUri`, only those of that document are reported; the verified names above come from all of them.
@@ -739,16 +693,14 @@ export class SemanticValidator {
         for (const req of requirementUsages) {
             const isSatisfied = satisfiedIds.has(req.symbolId);
 
-            const isVerified =
-                memberNamesOf(req).some(name => verifiedNames.has(name)) ||
-                (req.qualifiedName !== undefined && verifiedNames.has(req.qualifiedName));
+            const isVerified = verifiedIds.has(req.symbolId);
 
             if (!isVerified) {
                 const message = isSatisfied
                     ? `Requirement '${displayName(req)}' is satisfied but has no verification case — ` +
-                      `consider adding: verify ${escapedName(nameText(req), SYSML_RESERVED_KEYWORDS)} by <VerificationCase>;`
+                      `consider adding: verify ${escapedName(nameText(req), SYSML_RESERVED_KEYWORDS)}; in an objective of a verification case (SysML 7.24.2)`
                     : `Requirement '${displayName(req)}' has no verification case — ` +
-                      `consider adding: verify ${escapedName(nameText(req), SYSML_RESERVED_KEYWORDS)} by <VerificationCase>;`;
+                      `consider adding: verify ${escapedName(nameText(req), SYSML_RESERVED_KEYWORDS)}; in an objective of a verification case (SysML 7.24.2)`;
                 diagnostics.push({
                     severity: DiagnosticSeverity.Warning,
                     range: req.selectionRange,
@@ -762,27 +714,6 @@ export class SemanticValidator {
 
         return diagnostics;
     }
-
-    /**
-     * Extract requirement references from `verify` statements in text.
-     * Adds both the full qualified name and the simple (last segment) name.
-     *
-     * Patterns matched:
-     *   verify QualifiedName by ...
-     *   verify QualifiedName;
-     *   verify requirement QualifiedName by ...
-     */
-    private extractVerifyReferences(stripped: string, out: Set<string>): void {
-        const re = /\bverify\s+(?:requirement\s+)?([\w]+(?:::[\w]+)*)\s*(?:by\b|;|:|\{)/g;
-        let m: RegExpExecArray | null;
-        while ((m = re.exec(stripped)) !== null) {
-            const ref = m[1];
-            out.add(ref);
-            const lastSeg = ref.includes('::') ? ref.split('::').pop()! : ref;
-            out.add(lastSeg);
-        }
-    }
-
 
     /**
      * Rule: viewpoint satisfaction checking.
