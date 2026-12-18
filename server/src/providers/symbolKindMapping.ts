@@ -36,6 +36,7 @@ export function toSysMLSymbolKind(kind: SysMLElementKind | KerMLElementKind): Sy
         // Connections, and flow definitions (declared like connection definitions, 7.16.2)
         case SysMLElementKind.ConnectionDef:
         case SysMLElementKind.ConnectionUsage:
+        case SysMLElementKind.BindingConnectorAsUsage:
         case SysMLElementKind.FlowDef:
             return SymbolKind.Interface;
 

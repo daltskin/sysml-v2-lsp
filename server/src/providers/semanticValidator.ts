@@ -18,6 +18,7 @@ const CONSTRAINT_KEYWORDS = new Set([
 /** Usages that connect features: never the namespace their ends are resolved in. */
 const CONNECTOR_KINDS: ReadonlySet<SysMLElementKind | KerMLElementKind> = new Set([
     SysMLElementKind.ConnectionUsage,
+    SysMLElementKind.BindingConnectorAsUsage,
     SysMLElementKind.InterfaceUsage,
     SysMLElementKind.AllocationUsage,
     SysMLElementKind.FlowUsage,

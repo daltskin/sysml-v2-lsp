@@ -4647,6 +4647,27 @@ package Test {
         });
 
         describe('SysML succession usages (SysML 8.2.2.13.3, 8.3.13.6)', () => {
+            it('keeps bindings and successions distinct in the same action body', async () => {
+                const model = await getModelForText(`
+package M {
+    action def A {
+        action a; action b;
+        binding eq bind a = b;
+        succession order first a then b;
+    }
+}
+`, ['relationships', 'activityDiagrams']);
+                expect(model.relationships!
+                    .filter(r => r.type === 'binding' || r.type === 'succession')
+                    .map(({ type, language, source, target }) => ({ type, language, source, target })))
+                    .toEqual([
+                        { type: 'binding', language: 'sysml', source: 'a', target: 'b' },
+                        { type: 'succession', language: 'sysml', source: 'a', target: 'b' },
+                    ]);
+                expect(model.activityDiagrams!.find(d => d.name === 'A')!.flows.map(({ from, to }) => [from, to]))
+                    .toEqual([['a', 'b'], ['start', 'a'], ['b', 'done']]);
+            });
+
             /** The succession usages of action definition `A` in package `M`, by name, else display name. */
             const successionsOf = async (body: string) => {
                 const model = await getModelForText(`

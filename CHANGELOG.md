@@ -33,6 +33,7 @@
 - A `verify` relationship is no longer read from the text. For `verify X by Y`, which the grammar does not accept, the relationship is the verify usage before the `by` clause, its source the verification case, not `Y` (SysML 7.24.2).
 - A verify usage outside the objective of a verification case verifies nothing (SysML 8.3.24.2): its requirement is reported as unverified, and it gives no verify relationship. Before, the requirement counted as verified and the relationship named the owner as its source.
 - An anonymous verify usage is named by its requirement, unquoted and without any clause the parser recovered: `verify 'my req';` shows `my req`, and `verify req1 by Vehicle;` shows `req1`, in place of the declaration text.
+- A SysML binding (`bind a = b`, with or without `binding` and a name; SysML v2 7.13.3, 8.2.2.13.2) now gets an element of kind `BindingConnectorAsUsage` in `documentSymbol` and `sysml/model`, with its declaration, its two ends and a `binding` relationship between them.
 - A succession usage's declared type is checked like any usage's type: an undefined type gives the "not defined" warning, named or anonymous (SysML 8.2.2.13.3, 8.3.13.6).
 - Definition and hover resolve names inside the body of a shorthand succession that declares its target (`then action x { … }`), as they do in the body of any action. Before, the succession took the name lookup away from the action it declares.
 - A `perform action` that only names an action of the diagram (`perform action a;`) is one node of the owner's diagram, not two (SysML 7.17.2).
