@@ -5,12 +5,14 @@
 ### Added
 
 - An action node in `activityDiagrams` has an optional `symbolId`, the ID of the element it is, when it is a declared element; the start and done nodes and the anonymous decision node have none. A flow has optional `fromId` and `toId`, the IDs of the elements its ends are (SysML 7.6.1). Both are additive: existing fields keep their names and types.
+- The payload of a flow, succession flow or message, declared by `of`, is an element of its own in `sysml/model` and the outline, of type `payload feature`, a child of its flow, in SysML and KerML. It has its own `name`, `shortName`, `multiplicity` and its relationships of each kind of specialization: `typing`, `subsetting`, `redefinition`, `referenceSubsetting`, `crossSubsetting` (SysML 8.2.2.16, KerML 8.2.5.9.2, 8.3.4.9.5). `itemType` on the flow is unchanged. Inside its flow, the payload's name hides an outer feature of that name; a body member of the same name keeps its ID and its name. A typing of that name still names the body member; the payload hides a member of that name the flow inherits (KerML 7.2.5.4), so a typing or a subsetting names the payload.
 
 ### Fixed
 
 - A succession usage's declared type is checked like any usage's type: an undefined type gives the "not defined" warning, named or anonymous (SysML 8.2.2.13.3, 8.3.13.6).
 - Definition and hover resolve names inside the body of a shorthand succession that declares its target (`then action x { … }`), as they do in the body of any action. Before, the succession took the name lookup away from the action it declares.
 - A `perform action` that only names an action of the diagram (`perform action a;`) is one node of the owner's diagram, not two (SysML 7.17.2).
+- An unresolved type of a flow's payload (`message m of x : Missing from a.e to b.e;`) is reported as `unresolved-type`.
 
 ### Changed
 
