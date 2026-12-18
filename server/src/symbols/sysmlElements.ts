@@ -56,6 +56,7 @@ export const KerMLElementKind = {
     Succession: kindOf('succession', 'Succession', 'feature'),
     Flow: kindOf('flow', 'Flow', 'feature'),
     SuccessionFlow: kindOf('succession flow', 'SuccessionFlow', 'feature'),
+    PayloadFeature: kindOf('payload feature', 'PayloadFeature', 'feature'),
     Multiplicity: kindOf('multiplicity', 'Multiplicity', 'feature'),
     MetadataFeature: kindOf('metadata', 'MetadataFeature', 'feature'),
     Specialization: kindOf('specialization', 'Specialization', 'relationship'),
@@ -522,6 +523,15 @@ export function isType(kind: SysMLElementKind | KerMLElementKind): boolean {
 /** Whether an element is a regular or succession flow usage. */
 export function isFlowUsage(kind: SysMLElementKind | KerMLElementKind): boolean {
     return kind === SysMLElementKind.FlowUsage || kind === SysMLElementKind.SuccessionFlowUsage;
+}
+
+/**
+ * Whether `kind` is a flow's payload feature, which takes the ID and the name of a member of its
+ * flow's name after it: numbered after it (`ElementRegistry`), found after it (`NamespaceResolver`) and
+ * indexed by name after it (`SymbolTable`).
+ */
+export function isPayloadFeature(kind: KerMLElementKind | SysMLElementKind): boolean {
+    return kind === KerMLElementKind.PayloadFeature;
 }
 
 /**

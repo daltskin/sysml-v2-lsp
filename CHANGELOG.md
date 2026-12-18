@@ -14,6 +14,7 @@
 - A satisfy requirement usage declared without `assert` (`satisfy r by p;`) gets a `satisfy-without-assert` warning (SysML 8.2.2.21.2).
 - An objective of a verification case is an element of its own kind, `objective`, owned by its case, with its name, typing and body members (SysML 7.22.1, 7.22.2).
 - A requirement verification usage (`verify requirement q : Q;`, `verify Q;`) is an element of its own kind, `verify requirement`, owned by its objective, with its requirement as typing or reference and its body members (SysML 7.24.2).
+- The payload of a flow, succession flow or message, declared by `of`, is an element of its own in `sysml/model` and the outline, of type `payload feature`, a child of its flow, in SysML and KerML. It has its own `name`, `shortName`, `multiplicity` and its relationships of each kind of specialization: `typing`, `subsetting`, `redefinition`, `referenceSubsetting`, `crossSubsetting` (SysML 8.2.2.16, KerML 8.2.5.9.2, 8.3.4.9.5). `itemType` on the flow is unchanged. Inside its flow, the payload's name hides an outer feature of that name; a body member of the same name keeps its ID and its name. A typing of that name still names the body member; the payload hides a member of that name the flow inherits (KerML 7.2.5.4), so a typing or a subsetting names the payload.
 
 ### Fixed
 
@@ -31,6 +32,7 @@
 - A `verify` relationship is no longer read from the text. For `verify X by Y`, which the grammar does not accept, the relationship is the verify usage before the `by` clause, its source the verification case, not `Y` (SysML 7.24.2).
 - A verify usage outside the objective of a verification case verifies nothing (SysML 8.3.24.2): its requirement is reported as unverified, and it gives no verify relationship. Before, the requirement counted as verified and the relationship named the owner as its source.
 - An anonymous verify usage is named by its requirement, unquoted and without any clause the parser recovered: `verify 'my req';` shows `my req`, and `verify req1 by Vehicle;` shows `req1`, in place of the declaration text.
+- An unresolved type of a flow's payload (`message m of x : Missing from a.e to b.e;`) is reported as `unresolved-type`.
 
 ### Changed
 

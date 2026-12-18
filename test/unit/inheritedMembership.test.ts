@@ -9,15 +9,15 @@
 import { describe, expect, it } from 'vitest';
 import { TextDocument } from 'vscode-languageserver-textdocument';
 import { DocumentManager } from '../../server/src/documentManager.js';
+import { NameReferences } from '../../server/src/symbols/nameReferences.js';
 import { SysMLModelProvider } from '../../server/src/model/sysmlModelProvider.js';
 
 /** The declaration line go-to-definition finds for the first `name` after `marker` in `text`. */
-async function definitionLine(text: string, marker: string, name: string): Promise<string | undefined> {
+async function definitionLine(text: string, marker: string, name: string, uri = 'test://inherited.sysml'): Promise<string | undefined> {
     const { TextDocument } = await import('vscode-languageserver-textdocument');
     const { DocumentManager } = await import('../../server/src/documentManager.js');
     const { DefinitionProvider } = await import('../../server/src/providers/definitionProvider.js');
-    const uri = 'test://inherited.sysml';
-    const doc = TextDocument.create(uri, 'sysml', 1, text);
+    const doc = TextDocument.create(uri, uri.endsWith('.kerml') ? 'kerml' : 'sysml', 1, text);
     const dm = new DocumentManager();
     dm.parse(doc);
     const offset = text.indexOf(name, text.indexOf(marker)) + 1;
@@ -48,6 +48,20 @@ async function redefinedFeature(text: string, owningType: string, name: string):
     const symbolTable = dm.getWorkspaceSymbolTable();
     const indexes = buildSymbolIndexes(symbolTable.getAllSymbols());
     return new NamespaceResolver().resolveRedefinedFeature(symbolTable.getSymbol(owningType)!, name, indexes).symbol?.qualifiedName;
+}
+
+/**
+ * What the first `name` after `marker` in `text` refers to, as `keyword qualifiedName`; 'ambiguous';
+ * or undefined when unresolved. Unlike `definitionLine`, this is name resolution itself, with no
+ * fallback to a symbol of that name elsewhere.
+ */
+function referenceTo(text: string, marker: string, name: string, uri = 'test://inherited.sysml'): string | undefined {
+    const doc = TextDocument.create(uri, uri.endsWith('.kerml') ? 'kerml' : 'sysml', 1, text);
+    const dm = new DocumentManager();
+    dm.parse(doc);
+    const reference = new NameReferences(dm).at(uri, doc.positionAt(text.indexOf(name, text.indexOf(marker)) + 1));
+    if (!reference) return undefined;
+    return reference.isAmbiguous ? 'ambiguous' : reference.symbol && `${reference.symbol.kind.keyword} ${reference.symbol.qualifiedName}`;
 }
 
 describe('name resolution through inherited memberships (KerML 7.3.2.1, 8.2.3.5.3)', () => {
@@ -749,5 +763,94 @@ individual a : HomeContext {
 }
 `;
         expect(await redefinedFeature(text, 'Demo::P::q', 'time')).toBeUndefined();
+    });
+});
+
+describe('a flow\'s body member and its payload of one name', () => {
+    it('goes to the body member, not the payload, from a redefinition target of a flow that specializes the flow', () => {
+        // A redefinition target is inherited from the redefining feature's owner's generals (KerML 8.2.3.5.1).
+        const text = `package P {
+    part def A;
+    part a { port e; }
+    part b { port e; }
+    flow f1 of x : A from a.e to b.e { attribute x; }
+    flow f2 :> f1 from a.e to b.e { attribute t :>> x; }
+}`;
+        expect(referenceTo(text, 't :>> x', 'x')).toBe('attribute P::f1::x');
+    });
+
+    it('goes to the body member, not the payload, from a `subsets` target, in SysML and KerML', () => {
+        const sysml = `package P {
+    part def A;
+    part a { port e; }
+    part b { port e; }
+    flow f of x : A from a.e to b.e {
+        attribute x;
+        attribute w subsets x;
+    }
+}`;
+        const kerml = `package P {
+    class A;
+    feature a { out feature e; }
+    feature b { in feature e; }
+    flow f : A of x : A from a.e to b.e {
+        feature x;
+        feature w subsets x;
+    }
+}`;
+        expect(referenceTo(sysml, 'w subsets x', 'x')).toBe('attribute P::f::x');
+        expect(referenceTo(kerml, 'w subsets x', 'x', 'test://inherited.kerml')).toBe('feature P::f::x');
+    });
+});
+
+describe('an import through a flow with a body member and a payload of one name', () => {
+    const flow = `package P {
+    part def Fuel { attribute fa; }
+    part a { port o; }
+    part b { port i; }
+    flow f of x : Fuel from a.o to b.i { part x { part c; } }
+}`;
+
+    for (const target of ['P::f::x::*', 'P::f::x::**', 'P::f::x']) {
+        it(`resolves each segment of \`private import ${target}\` as without the payload`, () => {
+            const text = `${flow}\npackage Q { private import ${target}; }`;
+            expect(referenceTo(text, 'import', 'P')).toBe('package P');
+            expect(referenceTo(text, 'import', 'f')).toBe('flow P::f');
+            expect(referenceTo(text, 'import', 'x')).toBe('part P::f::x');
+        });
+    }
+
+    it('imports the body member\'s members only, not the members its payload\'s type gives the payload', () => {
+        const text = `${flow}\npackage Q { private import P::f::x::*; part y :> c; part z :> fa; }`;
+        expect(referenceTo(text, 'part y', 'c')).toBe('part P::f::x::c');
+        expect(referenceTo(text, 'part z', 'fa')).toBeUndefined();
+    });
+
+    it('resolves the same in KerML', () => {
+        const text = `package P {
+    class A;
+    feature a { out feature e; }
+    feature b { in feature e; }
+    flow f : A of x : A from a.e to b.e { feature x { feature c; } }
+}
+package Q { private import P::f::x::*; }`;
+        const uri = 'test://inherited.kerml';
+        expect(referenceTo(text, 'import', 'P', uri)).toBe('package P');
+        expect(referenceTo(text, 'import', 'x', uri)).toBe('feature P::f::x');
+    });
+
+    it('resolves an import inside the flow to the body member', () => {
+        const text = `package P {
+    part def Fuel;
+    part a { port o; }
+    part b { port i; }
+    flow f of x : Fuel from a.o to b.i {
+        part x { part c; }
+        private import x::*;
+        part y :> c;
+    }
+}`;
+        expect(referenceTo(text, 'import x', 'x')).toBe('part P::f::x');
+        expect(referenceTo(text, 'part y', 'c')).toBe('part P::f::x::c');
     });
 });

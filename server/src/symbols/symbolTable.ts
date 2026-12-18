@@ -11,7 +11,7 @@ import { contextToRange, tokenToRange } from '../parser/positionUtils.js';
 import { escapedName, joinQualifiedName, joinReference, scanQualifiedNames, splitFeatureChain, splitQualifiedName, unquoteName as decodeName } from '../utils/identUtils.js';
 import { ElementRegistry, type RegistryElement, type RegistryRelationship } from './elementRegistry.js';
 import { buildSymbolIndexes, NamespaceResolver, type SymbolIndexes } from './namespaceResolver.js';
-import { FilterExpr, ImportTarget, OwnedSpecialization, ReferenceChain, KerMLElementKind, SysMLSymbol, displayName, isAnonymous, isDefinition, isFlow, isUsage as isUsageKind, memberNamesOf, SysMLElementKind, isKerMLClassifier, isKerMLFeature, isType, kindLanguage, referenceSubsettingOf, verifyingCaseOf } from './sysmlElements.js';
+import { FilterExpr, ImportTarget, OwnedSpecialization, ReferenceChain, KerMLElementKind, SysMLSymbol, displayName, isAnonymous, isDefinition, isFlow, isPayloadFeature, isUsage as isUsageKind, memberNamesOf, SysMLElementKind, isKerMLClassifier, isKerMLFeature, isType, kindLanguage, referenceSubsettingOf, verifyingCaseOf } from './sysmlElements.js';
 
 // ── ruleIndex-based lookup tables ───────────────────────────────────
 // These replace the toLowerCase() + string-comparison chains with O(1)
@@ -98,6 +98,8 @@ const SPECIALIZATION_DECLARATION_RULES = new RuleSet({
         KerMLParser.RULE_bindingConnectorDeclaration, // 135
         KerMLParser.RULE_successionDeclaration,       // 137
         KerMLParser.RULE_flowDeclaration,           // 156
+        KerMLParser.RULE_payloadFeature,                   // 158
+        KerMLParser.RULE_payloadFeatureSpecializationPart, // 159
     ],
     sysml: [
         SysMLv2Parser.RULE_definition,                    // 185
@@ -1301,7 +1303,10 @@ export class SymbolTable {
         if (!isAnonymous(symbol)) {
             for (const name of memberNamesOf(symbol)) {
                 const nameList = this.symbolsByName.get(name) ?? [];
-                nameList.push(symbol);
+                // A flow's payload is listed after the other symbols of its name, as it is resolved and numbered after them.
+                let at = nameList.length;
+                if (!isPayloadFeature(symbol.kind)) while (at > 0 && isPayloadFeature(nameList[at - 1].kind)) at--;
+                nameList.splice(at, 0, symbol);
                 this.symbolsByName.set(name, nameList);
             }
         }
@@ -1375,6 +1380,11 @@ export class SymbolTable {
         // `verify r;` outside a requirement body: the parser drops `verify` and
         // reads `r;` as a usage without a kind keyword, which was never declared.
         if (ctx.ruleIndex === this.language.grammar.sysmlRule(SysMLv2Parser.RULE_defaultReferenceUsage) && this.followsSkippedTokens(ctx)) {
+            return undefined;
+        }
+
+        // Only a flow's payload is a payload feature here, not an accept action's payload parameter.
+        if (kind === KerMLElementKind.PayloadFeature && !this.isFlowPayload(ctx)) {
             return undefined;
         }
 
@@ -1452,9 +1462,11 @@ export class SymbolTable {
         const typeNames = !declaresFeatures ? []
             : isFlow(kind)
                 ? this.extractFlowTypeNames(ctx)
-                : transition
-                    ? this.extractTransitionTypeNames(ctx)
-                    : this.extractTypeNames(ctx);
+                : kind === KerMLElementKind.PayloadFeature
+                    ? this.extractPayloadTypeNames(ctx, true)
+                    : transition
+                        ? this.extractTransitionTypeNames(ctx)
+                        : this.extractTypeNames(ctx);
         const specializationNames = declaresFeatures ? this.extractSpecializationNames(ctx) : [];
         const redefinitions = declaresFeatures ? this.findRedefinitions(ctx) : [];
         const naming = anonymous || !declaresFeatures ? undefined : this.namingReference(ctx, kind);
@@ -1531,6 +1543,19 @@ export class SymbolTable {
             importTargets: importTargets && importTargets.length > 0 ? importTargets : undefined,
             filterConditions: filterConditions && filterConditions.length > 0 ? filterConditions : undefined,
         };
+    }
+
+    /**
+     * Whether `ctx`, a `PayloadFeature`, is a flow's payload (8.2.2.16 `FlowPayloadFeature`,
+     * KerML 8.2.5.9.2 `PayloadFeatureMember`), not an accept action's payload parameter (8.2.2.18
+     * `PayloadParameter`), a reference usage of its own, nor one of skipped tokens left by error recovery.
+     */
+    private isFlowPayload(ctx: ParserRuleContext): boolean {
+        const g = this.language.grammar;
+        const member = ctx.parent;
+        return member instanceof ParserRuleContext
+            && (member.ruleIndex === g.kermlRule(KerMLParser.RULE_payloadFeatureMember) || member.ruleIndex === g.sysmlRule(SysMLv2Parser.RULE_flowPayloadFeature))
+            && !this.hasErrorNode(ctx) && !this.followsSkippedTokens(ctx);
     }
 
     /**
@@ -1714,13 +1739,16 @@ export class SymbolTable {
 
     /**
      * A flow payload's own types (8.2.2.16 `PayloadFeature`), as written: its typings only, never a
-     * feature it subsets or redefines.
+     * feature it subsets or redefines. From the flow's payload member, every typing below it; from
+     * the payload feature itself (`own`), only those of its own declaration, never one in its value.
      */
-    private extractPayloadTypeNames(payload: ParserRuleContext): string[] {
+    private extractPayloadTypeNames(payload: ParserRuleContext, own = false): string[] {
         const typings: ParserRuleContext[] = [];
-        this.collectDescendantRules(payload, this.language.grammar.kermlRule(KerMLParser.RULE_ownedFeatureTyping), typings);
+        const typing = this.language.grammar.kermlRule(KerMLParser.RULE_ownedFeatureTyping);
+        if (own) this.findOwnHeaderRules(payload, typing, typings);
+        else this.collectDescendantRules(payload, typing, typings);
         const names: string[] = [];
-        for (const typing of typings) this.collectQualifiedTypeNames(typing, names);
+        for (const typingContext of typings) this.collectQualifiedTypeNames(typingContext, names);
         return names;
     }
 
@@ -2414,6 +2442,9 @@ export class SymbolTable {
                         const redefines = g.child(redefinitions, g.kermlRule(KerMLParser.RULE_redefines));
                         add('redefinition', [redefines ? g.child(redefines, g.kermlRule(KerMLParser.RULE_ownedRedefinition)) : undefined, ...g.children(redefinitions, g.kermlRule(KerMLParser.RULE_ownedRedefinition))], redefines && (g.token(redefines, g.kermlToken(KerMLLexer.COLON_GT_GT)) ?? g.token(redefines, g.kermlToken(KerMLLexer.REDEFINES))));
                     }
+                } else if (g.is(child, g.kermlRule(KerMLParser.RULE_ownedFeatureTyping)) && g.is(node, g.kermlRule(KerMLParser.RULE_payloadFeature))) {
+                    // A payload written as its typing alone (8.2.2.16 `PayloadFeature`).
+                    add('typing', [child]);
                 } else if (g.is(child, g.kermlRule(KerMLParser.RULE_ownedReferenceSubsetting)) && REFERENCE_SHORTHAND_RULES.has(g, node.ruleIndex)) {
                     add('referenceSubsetting', [child]);
                 } else if (g.is(child, g.sysmlRule(SysMLv2Parser.RULE_subclassificationPart)) || g.is(child, g.kermlRule(KerMLParser.RULE_superclassingPart))) {

@@ -4357,11 +4357,12 @@ describe('diagnostics of KerML features with prefixes and of connectors and flow
 `));
         expect(new DiagnosticsProvider(dm).getDiagnostics(uri)).toEqual([]);
         // An anonymous element is named by its typing, never by its ends; none is reported for an
-        // anonymous one without typing, or for the payload type of a flow.
+        // anonymous one without typing. A flow's payload type is checked as any feature's typing.
         expect(new SemanticValidator(dm).validate(uri).map(d => `${d.code} ${d.message}`)).toEqual([
             "unresolved-type Type 'U1' is not defined in the current document or standard library (feature ': U1 [1]' requires multiplicity [1])",
             "unresolved-type Type 'U2' is not defined in the current document or standard library (feature ': U2 [1]' requires multiplicity [1])",
             "unresolved-type Type 'U3' is not defined in the current document or standard library (feature 'ff' requires multiplicity [1..*])",
+            "unresolved-type Type 'U4' is not defined in the current document or standard library",
             "unresolved-type Type 'U6' is not defined in the current document or standard library (feature ': U6 [1]' requires multiplicity [1])",
             "unresolved-type Type 'U7' is not defined in the current document or standard library (feature 'x' requires multiplicity [1])",
             "unresolved-type Type 'U8' is not defined in the current document or standard library (feature 'y' requires multiplicity [2..1])",
@@ -4379,6 +4380,7 @@ describe('diagnostics of KerML features with prefixes and of connectors and flow
             "ambiguous-namespace-name Ambiguous name 'k': also declared as connector in this document (line 9).",
             "unresolved-type Type 'U2' could not be resolved in the current scope",
             "unresolved-type Type 'U3' could not be resolved in the current scope",
+            "unresolved-type Type 'U4' could not be resolved in the current scope",
             "unresolved-type Type 'U6' could not be resolved in the current scope",
             "unresolved-type Type 'U7' could not be resolved in the current scope",
             "unresolved-type Type 'U8' could not be resolved in the current scope",
