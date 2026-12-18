@@ -912,6 +912,20 @@ package Test {
             ]);
         });
 
+        it('should name a conjugated port by its conjugated type in the compatibility warning (SysML 8.3.12.3)', async () => {
+            const text = `
+package CN4 {
+    port def P { in item a; out item b; }
+    port def U { in item zz; }
+    part def S { port a : ~P; port b : U; connect a to b; }
+}
+`;
+            const diags = await getSemanticDiagnostics(text);
+            expect(diags.filter(d => d.code === 'incompatible-port-types').map(d => d.message)).toEqual([
+                "Port compatibility issue: 'a' (P::~P) is connected to 'b' (U)",
+            ]);
+        });
+
         it.each([
             ['qualified', 'Correct::Device', false],
             ['local', 'Device', false],
