@@ -16,7 +16,7 @@
 import { canonicalUri, isSameDocumentUri } from '../utils/documentUri.js';
 import { joinQualifiedName, scanFeaturePaths, splitQualifiedName } from '../utils/identUtils.js';
 import { ElementRegistry, RegistryElement, RegistryRelationship } from './elementRegistry.js';
-import { FilterExpr, ImportTarget, ReferenceChain, KerMLElementKind, SysMLSymbol, isAnonymous, isDefinition, isType, memberNamesOf, SysMLElementKind, getKind, kindLanguage } from './sysmlElements.js';
+import { FilterExpr, ImportTarget, ReferenceChain, KerMLElementKind, SysMLSymbol, isAnonymous, isDefinition, isType, memberNamesOf, SysMLElementKind, getKind, kindLanguage, isPayloadFeature } from './sysmlElements.js';
 
 /**
  * The symbols of the workspace, indexed for the requests that search them by
@@ -267,6 +267,16 @@ export function buildSymbolIndexes(allSymbols: SysMLSymbol[], registry?: Element
 /** `symbol`'s owner, by its `parentId`. */
 export function ownerOf(symbol: SysMLSymbol, indexes: SymbolIndexes): SysMLSymbol | undefined {
     return symbol.parentId ? indexes.byId.get(symbol.parentId) : undefined;
+}
+
+/**
+ * `members` of one name, without a flow's payload when a body member of that same flow has the
+ * name too: the body member is what the name means in the flow (SysML 8.2.2.16), for every
+ * reference, import and specialization. Members of other owners are not affected.
+ */
+function withoutShadowedPayload(members: ResolvedMember[]): ResolvedMember[] {
+    return members.filter(member => !isPayloadFeature(member.symbol.kind)
+        || !members.some(other => !isPayloadFeature(other.symbol.kind) && other.symbol.parentId === member.symbol.parentId));
 }
 
 /** Whether `symbol` is a portion usage: its own prefix has a portion kind (SysML 8.2.2.9.2, 8.3.9.4). */
@@ -847,7 +857,8 @@ export class NamespaceResolver {
         let current: PathStep[] = [];
         for (const ancestor of ancestors) {
             const members = this.tableOf(ancestor, indexes).get(first);
-            const candidates = excluding ? members?.filter(member => member.symbol !== excluding) : members;
+            const found = excluding ? members?.filter(member => member.symbol !== excluding) : members;
+            const candidates = found && withoutShadowedPayload(found);
             if (candidates && candidates.length > 0) {
                 // Ambiguous among all the namespace's members of that name, the excluded one
                 // included: two indistinguishable members leave the name unresolved there.
@@ -871,9 +882,9 @@ export class NamespaceResolver {
                 const members = ownerScope && this.tableOf(ownerScope, indexes).get(segment);
                 if (!members) continue;
                 if (this.isAmbiguous(members, indexes)) return { steps: [], ambiguous: true, reached };
-                const visible = members.filter(m => m.visibility === 'public'
+                const visible = withoutShadowedPayload(members.filter(m => m.visibility === 'public'
                     || ancestors.includes(ownerScope!)
-                    || (m.visibility === 'protected' && this.isProtectedVisibleFrom(ancestors, owner, indexes)));
+                    || (m.visibility === 'protected' && this.isProtectedVisibleFrom(ancestors, owner, indexes))));
                 for (const member of last && !all ? visible.slice(0, 1) : visible) {
                     if (!next.some(other => other.symbol === member.symbol)) next.push({ symbol: member.symbol, via: step });
                 }
@@ -1060,11 +1071,28 @@ export class NamespaceResolver {
             return;
         }
 
-        for (const id of scope.ownedElementIds) addOwned(indexes.registry.getElement(id)!);
+        // A flow's payload comes after the other members of its name, as it is numbered after them.
+        const payloads: RegistryElement[] = [];
+        for (const id of scope.ownedElementIds) {
+            const element = indexes.registry.getElement(id)!;
+            if (isPayloadFeature(element.kind)) payloads.push(element);
+            else addOwned(element);
+        }
+        payloads.forEach(addOwned);
 
         const owner = this.symbolOf(scope, indexes);
         // A conjugated port definition inherits the features of its original, as a type does (SysML 8.3.12.2).
         if (owner && (isType(owner.kind) || owner.kind === SysMLElementKind.ConjugatedPortDef)) this.addInheritedMembers(owner, scope, indexes, addMember);
+        // KerML 7.2.5.4: the names of the memberships of a namespace are distinct, inherited ones included, so
+        // a flow's payload leaves no inherited member of its name in the flow (a typing and a subsetting agree).
+        for (const payload of payloads) {
+            const symbol = this.symbolOf(payload, indexes);
+            if (!symbol || isAnonymous(symbol)) continue;
+            for (const name of memberNamesOf(symbol)) {
+                const list = members.get(name);
+                if (list) members.set(name, list.filter(entry => entry.symbol.parentId === scope.symbolId));
+            }
+        }
         // An owned or inherited membership hides an imported one of the same name (KerML 7.2.5.4,
         // 7.3.2.1). Imports of every declaration, each resolved from the document declaring it;
         // SysML 7.5.4: a package's `filter` applies to every import of that package.

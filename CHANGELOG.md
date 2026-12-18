@@ -2,16 +2,18 @@
 
 ## [Unreleased]
 
-### Fixed
-
-- A conjugated typing `P::'~P'` no longer reports `unresolved-type`: it resolves to the conjugated port definition of `P` (SysML 7.12.3, 8.2.2.12 Note 2). `~P` and `P::'~P'` are the same typing.
-- A `~X` naming a part, action or item definition in scope is reported as `unresolved-type`, since only a port definition has a conjugate (SysML 7.12.3, 8.3.12.3). It was accepted silently before.
-
 ### Added
 
+- The payload of a flow, succession flow or message, declared by `of`, is an element of its own in `sysml/model` and the outline, of type `payload feature`, a child of its flow, in SysML and KerML. It has its own `name`, `shortName`, `multiplicity` and its relationships of each kind of specialization: `typing`, `subsetting`, `redefinition`, `referenceSubsetting`, `crossSubsetting` (SysML 8.2.2.16, KerML 8.2.5.9.2, 8.3.4.9.5). `itemType` on the flow is unchanged. Inside its flow, the payload's name hides an outer feature of that name; a body member of the same name keeps its ID and its name. A typing of that name still names the body member; the payload hides a member of that name the flow inherits (KerML 7.2.5.4), so a typing or a subsetting names the payload.
 - Each port definition has its conjugated port definition `~P`, named `~` plus its name, owned by it (SysML 7.12.3, 8.3.12.2). It is reported in `sysml/model` as an element of kind `conjugated`, at the original's source range, and is no outline entry.
 - The conjugated port definition has the original's features with directions conjugated (`in` and `out` reversed, `inout` unchanged), with their types and specializations, nested features included (SysML 8.3.12.2, 8.3.12.4). It inherits the features of the original's general port definitions, conjugated too, so a feature reference to such a feature resolves.
 - A conjugated port typing in `sysml/model` has `isConjugatedPort: true`, and `portDefinitionId`, the `symbolId` of the port definition it is conjugated from, when its target resolves (SysML 7.12.3, 8.3.12.3).
+
+### Fixed
+
+- An unresolved type of a flow's payload (`message m of x : Missing from a.e to b.e;`) is reported as `unresolved-type`.
+- A conjugated typing `P::'~P'` no longer reports `unresolved-type`: it resolves to the conjugated port definition of `P` (SysML 7.12.3, 8.2.2.12 Note 2). `~P` and `P::'~P'` are the same typing.
+- A `~X` naming a part, action or item definition in scope is reported as `unresolved-type`, since only a port definition has a conjugate (SysML 7.12.3, 8.3.12.3). It was accepted silently before.
 
 ### Changed
 
