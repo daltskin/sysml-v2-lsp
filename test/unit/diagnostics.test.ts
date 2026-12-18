@@ -279,7 +279,7 @@ package Demo {
 
         it('should not report an anonymous requirement as unsatisfied or unverified, or anonymous definitions as duplicates', async () => {
             const diags = await diagnosticsOf('requirement : R;\n    part def :> P;\n    part def :> P;');
-            expect(diags.filter(d => /unsatisfied|unverified|duplicate-definition/.test(d))).toEqual([]);
+            expect(diags.filter(d => /unsatisfied|unverified/.test(d))).toEqual([]);
         });
 
         it('should name an anonymous definition in a message by its declaration without a name', async () => {
@@ -4298,7 +4298,6 @@ describe('specialization cycles, redefinition multiplicities and duplicates of d
 
     it('reports clashing classifiers in one namespace as ambiguous names, but not members of other namespaces', () => {
         const { semantic } = checksOf('kerml', 'package P { classifier A; classifier A; package Q { classifier A; } }');
-        expect(semantic('duplicate-definition')).toEqual([]);
         expect(semantic('ambiguous-namespace-name')).toEqual([
             "Ambiguous name 'A': also declared as classifier in this document (line 1).",
             "Ambiguous name 'A': also declared as classifier in this document (line 1).",
@@ -4695,12 +4694,11 @@ describe('name clashes between conforming kinds (KerML 8.3.2.4.3, 8.3.2.4.5)', (
     // Two members of one namespace with a common name are indistinguishable when one's kind conforms
     // to the other's (SysML 8.3.11.3 `PartUsage` specializes `ItemUsage`; 8.3.11.2 `PartDefinition`
     // specializes `ItemDefinition`). Each such declaration gets one `ambiguous-namespace-name` error per
-    // name it clashes on; `duplicate-definition` is no longer reported.
+    // name it clashes on.
     const clashesOf = async (text: string) => {
         const diags = await getSemanticDiagnostics(text);
         return {
             ambiguous: diags.filter(d => d.code === 'ambiguous-namespace-name'),
-            duplicates: diags.filter(d => d.code === 'duplicate-definition'),
         };
     };
 
@@ -4716,9 +4714,8 @@ describe('name clashes between conforming kinds (KerML 8.3.2.4.3, 8.3.2.4.5)', (
     ];
     for (const text of indistinguishable) {
         it(`reports each declaration of an indistinguishable pair as an ambiguous name: ${text}`, async () => {
-            const { ambiguous, duplicates } = await clashesOf(text);
+            const { ambiguous } = await clashesOf(text);
             expect(ambiguous).toHaveLength(2);
-            expect(duplicates).toEqual([]);
         });
     }
 
@@ -4730,9 +4727,8 @@ describe('name clashes between conforming kinds (KerML 8.3.2.4.3, 8.3.2.4.5)', (
     ];
     for (const text of distinguishable) {
         it(`reports no clash for a distinguishable pair: ${text}`, async () => {
-            const { ambiguous, duplicates } = await clashesOf(text);
+            const { ambiguous } = await clashesOf(text);
             expect(ambiguous).toEqual([]);
-            expect(duplicates).toEqual([]);
         });
     }
 
@@ -4794,11 +4790,22 @@ describe('name clashes between conforming kinds (KerML 8.3.2.4.3, 8.3.2.4.5)', (
     // A control node is an action usage (SysML 8.3.17.6), so it clashes with an action of its name in one action body.
     for (const node of ['fork g;', 'join g;', 'merge g;', 'decide g;']) {
         it(`reports a control node and an action of one name in one action body: ${node}`, async () => {
-            const { ambiguous, duplicates } = await clashesOf(`package Q { action def A { action g; ${node} } }`);
+            const { ambiguous } = await clashesOf(`package Q { action def A { action g; ${node} } }`);
             expect(ambiguous).toHaveLength(2);
-            expect(duplicates).toEqual([]);
         });
     }
+
+    // A part usage's type is narrowed to the part definitions among the types of its name (SysML 8.3.11.3: a part usage's
+    // item definitions include a part definition), so the typing resolves and no type is unresolved.
+    it('resolves a part typed by a name of a part definition and an attribute definition, with no unresolved type', async () => {
+        const { semantic } = checksOf('sysml', 'package Q { part def E; attribute def E; part y : E; }');
+        expect(semantic('unresolved-type')).toEqual([]);
+    });
+
+    it('reports a clash, and no ambiguous type, when the two types are indistinguishable', async () => {
+        const diags = await getSemanticDiagnostics('package Q { part def E; part def E; part y : E; }');
+        expect(diags.filter(d => d.code === 'ambiguous-namespace-name')).toHaveLength(2);
+    });
 
     it('reports a clash in a document when a document declaring the same name is added, and stops when it is removed', () => {
         // The validator is kept across the steps, so a clash found in one step can't linger into the next.

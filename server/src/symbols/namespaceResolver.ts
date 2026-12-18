@@ -16,7 +16,7 @@
 import { canonicalUri, isSameDocumentUri } from '../utils/documentUri.js';
 import { joinQualifiedName, scanFeaturePaths, splitQualifiedName } from '../utils/identUtils.js';
 import { ElementRegistry, RegistryElement, RegistryRelationship } from './elementRegistry.js';
-import { FilterExpr, ImportTarget, ReferenceChain, KerMLElementKind, SysMLSymbol, isAnonymous, isDefinition, isType, memberNamesOf, SysMLElementKind, getKind, isPayloadFeature, areIndistinguishable } from './sysmlElements.js';
+import { FilterExpr, ImportTarget, ReferenceChain, KerMLElementKind, SysMLSymbol, isAnonymous, isDefinition, isType, memberNamesOf, SysMLElementKind, getKind, isPayloadFeature, areIndistinguishable, conformsTo } from './sysmlElements.js';
 
 /**
  * The symbols of the workspace, indexed for the requests that search them by
@@ -559,7 +559,8 @@ export class NamespaceResolver {
         const single = chain.length === 1;
         if ((relationship.kind === 'typing' || relationship.kind === 'specializes') && single) {
             const start = first.global ? GLOBAL_NAMESPACE : this.owningScope(declaring, indexes);
-            const segments = this.resolveSegments(start, first.names, indexes, this.namedAfter(declaring), 'general');
+            const keep = relationship.kind === 'typing' ? this.partTypeFilter(declaring) : undefined;
+            const segments = this.resolveSegments(start, first.names, indexes, this.namedAfter(declaring), 'general', keep);
             return segments[segments.length - 1];
         }
         // A redefinition declared on its own names its redefined feature from its namespace, as its specific.
@@ -911,11 +912,13 @@ export class NamespaceResolver {
      */
     private resolveSegments(
         start: NamespaceScope | undefined, names: readonly string[], indexes: SymbolIndexes,
-        excluding: SysMLSymbol | undefined, mode: ResolutionMode,
+        excluding: SysMLSymbol | undefined, mode: ResolutionMode, keep?: (symbol: SysMLSymbol) => boolean,
     ): NameResolution[] {
         const { steps, ambiguous, reached } = this.resolvePath(start, names, indexes, excluding, mode !== 'reference');
         if (ambiguous) return names.map(() => ({ ambiguous: true }));
-        const results = mode === 'general' ? steps.filter(step => step.symbol.kind !== KerMLElementKind.Package) : steps;
+        const found = mode === 'general' ? steps.filter(step => step.symbol.kind !== KerMLElementKind.Package) : steps;
+        // Several found types may be narrowed by a kind filter; what is left must be one.
+        const results = keep && found.length > 1 ? found.filter(step => keep(step.symbol)) : found;
         if (results.length > 1) return names.map(() => ({ ambiguous: true }));
         const segments: NameResolution[] = names.map((_, index) =>
             // Unresolved: each qualifier still the one element the name resolved to up to it, if one.
@@ -942,6 +945,25 @@ export class NamespaceResolver {
     ): NameResolution[] {
         const scope = namespace ? this.scopeOf(namespace, indexes) : undefined;
         return this.resolveSegments(scope, names, indexes, excluding, mode);
+    }
+
+    /**
+     * The types a typing of `declaring` by the name `names` finds, before any kind filter: the
+     * types the name reaches from the namespace owning `declaring`, a package excluded. More than
+     * one is an ambiguous type, reported whether or not the filter then resolves it.
+     */
+    typeCandidates(declaring: SysMLSymbol, names: readonly string[], indexes: SymbolIndexes): SysMLSymbol[] {
+        const { steps } = this.resolvePath(this.owningScope(declaring, indexes), names, indexes, this.namedAfter(declaring), true);
+        return steps.map(step => step.symbol).filter(symbol => symbol.kind !== KerMLElementKind.Package);
+    }
+
+    /**
+     * The kind filter of a typing by a part usage: its item definitions include a part definition
+     * (SysML 8.3.11.3), so among several found types only part definitions can be its type.
+     * None for other usages.
+     */
+    private partTypeFilter(declaring: SysMLSymbol): ((symbol: SysMLSymbol) => boolean) | undefined {
+        return conformsTo(declaring.kind, SysMLElementKind.PartUsage) ? symbol => conformsTo(symbol.kind, SysMLElementKind.PartDef) : undefined;
     }
 
     /**
