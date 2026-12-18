@@ -4551,6 +4551,33 @@ package M {
                 }
             });
 
+            it('takes an action after a then as a declaration whatever its occurrence prefix, as the source of the next shorthand (SysML 7.17.2, 7.17.4, 8.2.2.6.2)', async () => {
+                for (const prefix of ['ref', 'in', 'abstract', 'private ref']) {
+                    const body = `
+        action a1;
+        action a;
+        first a1 then a;
+        then ${prefix} action b;
+        then action c;
+`;
+                    const successions = await successionsOf(body);
+                    expect([...successions.keys()]).toEqual(['a1→a', 'a→b', 'b→c']);
+                    expect(await successionRelationships(body)).toEqual([
+                        { source: 'a1', target: 'a', language: 'sysml' },
+                        { source: 'a', target: 'b', language: 'sysml' },
+                        { source: 'b', target: 'c', language: 'sysml' },
+                    ]);
+                    const model = await getModelForText(`
+package P {
+    action def A {${body}    }
+}
+`, ['elements', 'relationships', 'activityDiagrams']);
+                    const flows = model.activityDiagrams!.find(d => d.name === 'A')!.flows.map(f => [f.from, f.to]);
+                    expect(flows).toEqual(expect.arrayContaining([['a1', 'a'], ['a', 'b'], ['b', 'c']]));
+                    expect(flows).not.toContainEqual(['a', 'c']);
+                }
+            });
+
             it('gives no done flow to an action a succession flow leaves, and no start flow to one it enters (SysML 7.17.4, 8.3.13.6)', async () => {
                 const model = await getModelForText(`
 package M {

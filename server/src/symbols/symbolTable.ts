@@ -2177,31 +2177,42 @@ export class SymbolTable {
     }
 
     /**
-     * Whether a behavior member declares an occurrence: its first token is a keyword of an action usage
-     * or of a control node (SysML 7.17.3, 7.17.4), not a bare name.
+     * Whether a behavior member declares an occurrence: an action usage or a control node (SysML 7.17.3,
+     * 7.17.4), whatever prefixes it has, not a bare name.
      */
     private declaresOccurrence(part: ParserRuleContext): boolean {
-        const keywords = new Set([
-            SysMLv2Lexer.ACTION, SysMLv2Lexer.PERFORM, SysMLv2Lexer.DECIDE,
-            SysMLv2Lexer.MERGE, SysMLv2Lexer.FORK, SysMLv2Lexer.JOIN,
+        return this.declaredNodeOf(part) !== undefined;
+    }
+
+    /**
+     * The node a behavior member declares, read from its parse tree: the outermost action usage, perform
+     * action or control node in it (SysML 7.17.2 to 7.17.4). Prefixes (visibility, occurrence keywords such
+     * as `ref`) are not nodes, so they are walked past. Undefined for a bare name.
+     */
+    private declaredNodeOf(part: ParserRuleContext): ParserRuleContext | undefined {
+        const g = this.language.grammar;
+        const nodeRules = new Set([
+            g.sysmlRule(SysMLv2Parser.RULE_actionUsage),
+            g.sysmlRule(SysMLv2Parser.RULE_performActionUsage),
+            g.sysmlRule(SysMLv2Parser.RULE_decisionNode),
+            g.sysmlRule(SysMLv2Parser.RULE_mergeNode),
+            g.sysmlRule(SysMLv2Parser.RULE_forkNode),
+            g.sysmlRule(SysMLv2Parser.RULE_joinNode),
         ]);
-        const memberPrefix = this.language.grammar.kermlRule(KerMLParser.RULE_memberPrefix);
-        let first: Token | undefined;
-        const find = (node: ParseTree): void => {
-            if (first) return;
-            if (node instanceof TerminalNode) {
-                first = node.symbol;
-                return;
-            }
-            // A member prefix (a visibility such as `private`) comes before the declaration's own keyword.
-            if (node instanceof ParserRuleContext && node.ruleIndex === memberPrefix) return;
+        // The outermost node of the member, in written order: an action's own body holds nodes of its own,
+        // which the walk does not enter.
+        const visit = (node: ParserRuleContext): ParserRuleContext | undefined => {
+            if (nodeRules.has(node.ruleIndex)) return node;
+            if (this.isBodyRule(node)) return undefined;
             for (let i = 0; i < node.getChildCount(); i++) {
                 const child = node.getChild(i);
-                if (child) find(child);
+                if (!(child instanceof ParserRuleContext)) continue;
+                const found = visit(child);
+                if (found) return found;
             }
+            return undefined;
         };
-        find(part);
-        return first !== undefined && keywords.has(first.type);
+        return visit(part);
     }
 
     /** Whether a parse tree node is the body of an action, a definition or a usage (SysML 7.13.4, 7.17.2). */
@@ -2246,28 +2257,7 @@ export class SymbolTable {
      */
     private behaviorNodeName(part: ParserRuleContext): string | undefined {
         const g = this.language.grammar;
-        const nodeRules = new Set([
-            g.sysmlRule(SysMLv2Parser.RULE_actionUsage),
-            g.sysmlRule(SysMLv2Parser.RULE_performActionUsage),
-            g.sysmlRule(SysMLv2Parser.RULE_decisionNode),
-            g.sysmlRule(SysMLv2Parser.RULE_mergeNode),
-            g.sysmlRule(SysMLv2Parser.RULE_forkNode),
-            g.sysmlRule(SysMLv2Parser.RULE_joinNode),
-        ]);
-        // The outermost node of the member, in written order: an action's own body holds nodes of its own,
-        // which the walk does not enter.
-        const visit = (node: ParserRuleContext): ParserRuleContext | undefined => {
-            if (nodeRules.has(node.ruleIndex)) return node;
-            if (this.isBodyRule(node)) return undefined;
-            for (let i = 0; i < node.getChildCount(); i++) {
-                const child = node.getChild(i);
-                if (!(child instanceof ParserRuleContext)) continue;
-                const found = visit(child);
-                if (found) return found;
-            }
-            return undefined;
-        };
-        const node = visit(part);
+        const node = this.declaredNodeOf(part);
         if (!node) return undefined;
         if (node.ruleIndex === g.sysmlRule(SysMLv2Parser.RULE_actionUsage)
             || node.ruleIndex === g.sysmlRule(SysMLv2Parser.RULE_performActionUsage)) return this.extractName(node);
