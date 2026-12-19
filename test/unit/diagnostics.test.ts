@@ -4816,6 +4816,52 @@ package Demo {
         ]);
     });
 
+    it('reports no unresolved type for a conjugated typing through an alias for a port definition (SysML 8.2.2.12 Note 2)', async () => {
+        const diags = await getSemanticDiagnostics(`
+package T {
+    port def P;
+    alias A for P;
+    port direct : ~P;
+    port aliasPort : ~A;
+    port qualified : A::'~A';
+}
+`);
+        expect(diags.filter(d => d.code === 'unresolved-type')).toEqual([]);
+    });
+
+    it('still reports a conjugated typing through an alias for a part definition as not a port definition', async () => {
+        const diags = await getSemanticDiagnostics(`
+package T {
+    part def Pt;
+    alias AP for Pt;
+    part u : ~AP;
+}
+`);
+        expect(diags.filter(d => d.code === 'unresolved-type').map(d => d.message)).toEqual([
+            "Type 'AP::~AP' is not defined in the current document or standard library: 'AP' is not a port definition",
+        ]);
+    });
+
+    it('reports a conjugated typing of an ambiguous port definition, or of an alias for one, as ambiguous, in either import order (SysML 7.5.3)', async () => {
+        for (const [first, second] of [['A1', 'A2'], ['A2', 'A1']]) {
+            const diags = await getSemanticDiagnostics(`
+package A1 { port def P; }
+package A2 { port def P; }
+package Amb {
+    public import ${first}::*;
+    public import ${second}::*;
+    alias A for P;
+    port direct : ~P;
+    port aliasPort : ~A;
+}
+`);
+            expect(diags.filter(d => d.code === 'unresolved-type').map(d => d.message)).toEqual([
+                "Type 'P::~P' is ambiguous: 'P' names more than one element in scope",
+                "Type 'A::~A' is ambiguous: 'A' names more than one element in scope",
+            ]);
+        }
+    });
+
     it('names the qualified port definition of a conjugate that is not one', async () => {
         const diags = await getSemanticDiagnostics(`
 package Pkg {

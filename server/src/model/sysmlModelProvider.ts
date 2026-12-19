@@ -1337,13 +1337,15 @@ export class SysMLModelProvider {
 
             // Check for unresolved type references (check all typeNames)
             for (const tn of symbol.typeNames) {
-                const { resolved, strippedTypeName, conjugatedBase } =
+                const { resolved, strippedTypeName, conjugatedBase, ambiguousBase } =
                     resolveTypeName(tn, symbol, resolver, workspaceIndexes, libraryNames);
                 if (!resolved) {
                     diagnostics.push({
                         code: 'unresolved-type',
-                        message: `Type '${strippedTypeName}' could not be resolved in the current scope` +
-                            (conjugatedBase !== undefined ? `: '${conjugatedBase}' is not a port definition` : ''),
+                        message: ambiguousBase !== undefined
+                            ? `Type '${strippedTypeName}' is ambiguous: '${ambiguousBase}' names more than one element in scope`
+                            : `Type '${strippedTypeName}' could not be resolved in the current scope` +
+                                (conjugatedBase !== undefined ? `: '${conjugatedBase}' is not a port definition` : ''),
                         severity: 'warning',
                         range: this.rangeToDTO(symbol.selectionRange),
                         elementName: nameText(symbol),

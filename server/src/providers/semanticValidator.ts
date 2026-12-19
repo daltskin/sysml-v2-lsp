@@ -241,7 +241,7 @@ export class SemanticValidator {
     ): Diagnostic[] {
         if (!symbol.typeName) return [];
 
-        const { resolved, strippedTypeName: typeName, conjugatedBase } =
+        const { resolved, strippedTypeName: typeName, conjugatedBase, ambiguousBase } =
             resolveTypeName(symbol.typeName, symbol, this.namespaceResolver, indexes, libraryNames);
         if (resolved) return [];
 
@@ -252,7 +252,9 @@ export class SemanticValidator {
             ? DiagnosticSeverity.Error
             : DiagnosticSeverity.Warning;
 
-        let message = `Type '${typeName}' is not defined in the current document or standard library`;
+        let message = ambiguousBase !== undefined
+            ? `Type '${typeName}' is ambiguous: '${ambiguousBase}' names more than one element in scope`
+            : `Type '${typeName}' is not defined in the current document or standard library`;
         if (conjugatedBase !== undefined) message += `: '${conjugatedBase}' is not a port definition`;
         if (isMandatory) {
             const multStr = symbol.multiplicity ?? '1';

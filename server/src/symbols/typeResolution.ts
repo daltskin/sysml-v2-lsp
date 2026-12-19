@@ -8,7 +8,7 @@
 
 import { resolveLibraryType } from '../library/libraryIndex.js';
 import { NamespaceResolver, SymbolIndexes } from './namespaceResolver.js';
-import { SysMLSymbol } from './sysmlElements.js';
+import { SysMLElementKind, SysMLSymbol } from './sysmlElements.js';
 import { conjugateBaseName, splitQualifiedName } from '../utils/identUtils.js';
 
 /**
@@ -81,7 +81,7 @@ export function resolveTypeName(
     resolver: NamespaceResolver,
     indexes: SymbolIndexes,
     libraryNames: Set<string>,
-): { resolved: boolean; strippedTypeName: string; conjugatedBase?: string } {
+): { resolved: boolean; strippedTypeName: string; conjugatedBase?: string; ambiguousBase?: string } {
     const kwMatch = typeName.match(/^([A-Z][A-Za-z_0-9]*?)(redefines|subsets|references|connect|bind|default|via|accept|send|flow|allocate|assign|decide|merge|join|fork)([A-Z])/);
     const strippedTypeName = kwMatch ? kwMatch[1] : typeName;
     const rootSegment = splitQualifiedName(strippedTypeName)[0];
@@ -94,8 +94,17 @@ export function resolveTypeName(
         libraryNames.has(rootSegment) ||
         resolveLibraryType(rootSegment) !== undefined);
 
+    // A conjugated typing resolves when its target, by ID, is a conjugated port definition (SysML 8.2.2.12 Note 2, 8.3.12.3).
+    // The name lookup above misses it where the port definition is named through an alias, as the conjugate is no member of
+    // the alias. The typing is the usage's first one, as `typeName` is (`typingOf` reads it the same way).
+    const typing = conjugatedName ? symbol.ownedSpecializations?.find(specialization => specialization.kind === 'typing') : undefined;
+    const relationship = typing && indexes.registry.relationshipOf(typing);
+    const targetId = relationship ? resolver.resolveTarget(relationship, indexes).targetId : undefined;
+    const typedByConjugate = targetId !== undefined && indexes.registry.getElement(targetId)?.kind === SysMLElementKind.ConjugatedPortDef;
+
     const resolved = (
         resolver.isLocallyVisible(symbol, strippedTypeName, indexes) ||
+        typedByConjugate ||
         STANDARD_LIBRARY_TYPES.has(strippedTypeName) ||
         rootInLibrary ||
         isISQValueType(strippedTypeName) ||
@@ -105,9 +114,11 @@ export function resolveTypeName(
         (strippedTypeName.charCodeAt(0) >= 97 && strippedTypeName.charCodeAt(0) <= 122));
 
     // A conjugated port typing whose port definition is visible but is no port definition (SysML 7.12.3: only a
-    // port definition has a conjugate, 8.3.12.3): the name is returned, so the diagnostic can say why.
+    // port definition has a conjugate, 8.3.12.3): the name is returned, so the diagnostic can say why. A port definition
+    // name naming more than one element is ambiguous, not no port definition: the name is returned as ambiguous instead.
     const base = resolved ? undefined : conjugateBaseName(strippedTypeName);
-    const conjugatedBase = base !== undefined && resolver.isLocallyVisible(symbol, base, indexes) ? base : undefined;
+    const ambiguousBase = base !== undefined && resolver.isAmbiguousFrom(symbol, base, indexes) ? base : undefined;
+    const conjugatedBase = base !== undefined && ambiguousBase === undefined && resolver.isLocallyVisible(symbol, base, indexes) ? base : undefined;
 
-    return { resolved, strippedTypeName, conjugatedBase };
+    return { resolved, strippedTypeName, conjugatedBase, ambiguousBase };
 }

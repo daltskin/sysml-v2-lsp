@@ -3247,12 +3247,13 @@ package Demo {
     port def D :> AP;
     part def H { port p : ~D { in item x :> f; } }
 }
-`, ['elements']);
+`, ['elements', 'diagnostics']);
                 const typingTargetId = (path: string[]) => (find(model, path).relationships as any[]).find(r => r.type === 'typing')?.targetId;
                 const conjugateId = find(model, ['Demo', 'P', '~P']).symbolId;
                 expect(typingTargetId(['Demo', 'a'])).toBe(conjugateId);
                 expect(typingTargetId(['Demo', 'b'])).toBe(conjugateId);
                 expect(subsettingTargetId(model, ['Demo', 'H', 'p', 'x'])).toBe(find(model, ['Demo', 'P', '~P', 'f']).symbolId);
+                expect(model.diagnostics!.filter(d => d.code === 'unresolved-type')).toEqual([]);
             });
 
             it('types a usage by, and specializes from, the element an alias is for, not the alias, through an alias for an alias (KerML 7.2.5.2, 8.2.3.5.1)', async () => {
@@ -3274,6 +3275,29 @@ package Demo {
                 expect(typingTargetId(['Demo', 'y'])).toBe(portId);
                 expect((find(model, ['Demo', 'D']).relationships as any[]).find(r => r.type === 'specializes')?.targetId).toBe(portId);
                 expect(typingTargetId(['Demo', 'w'])).toBeUndefined();
+            });
+
+            it('gives no conjugate to a conjugated typing through an alias whose target is ambiguous, in either import order (KerML 7.2.5.2, SysML 8.3.12.3)', async () => {
+                const typingTargetId = (model: any, path: string[]) => (find(model, path).relationships as any[]).find(r => r.type === 'typing')?.targetId;
+                for (const [first, second] of [['A1', 'A2'], ['A2', 'A1']]) {
+                    const model = await getModelForText(`
+package A1 { port def P; }
+package A2 { port def P; }
+package Amb {
+    public import ${first}::*;
+    public import ${second}::*;
+    alias A for P;
+    port direct : ~P;
+    port aliasPort : ~A;
+}
+`, ['elements', 'diagnostics']);
+                    expect(typingTargetId(model, ['Amb', 'direct'])).toBeUndefined();
+                    expect(typingTargetId(model, ['Amb', 'aliasPort'])).toBeUndefined();
+                    expect(model.diagnostics!.filter(d => d.code === 'unresolved-type').map(d => d.message)).toEqual([
+                        "Type 'P::~P' is ambiguous: 'P' names more than one element in scope",
+                        "Type 'A::~A' is ambiguous: 'A' names more than one element in scope",
+                    ]);
+                }
             });
 
             it('keeps the multiplicity of a feature in its conjugated copy, as conjugation reverses only its direction (SysML 8.3.12.2, 8.3.12.4)', async () => {
