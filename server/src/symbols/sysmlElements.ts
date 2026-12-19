@@ -92,7 +92,7 @@ export const SysMLElementKind = {
     AttributeUsage: kindOf('attribute', 'AttributeUsage', 'usage', ['Usage']),
     PortDef: kindOf('port def', 'PortDefinition', 'definition', ['Structure', 'OccurrenceDefinition']),
     PortUsage: kindOf('port', 'PortUsage', 'usage', ['OccurrenceUsage']),
-    ConnectionDef: kindOf('connection def', 'ConnectionDefinition', 'definition', []),
+    ConnectionDef: kindOf('connection def', 'ConnectionDefinition', 'definition', ['PartDefinition', 'AssociationStructure']),
     ConnectionUsage: kindOf('connection', 'ConnectionUsage', 'usage', ['PartUsage', 'ConnectorAsUsage']),
     BindingConnectorAsUsage: kindOf('binding', 'BindingConnectorAsUsage', 'usage', ['ConnectorAsUsage', 'BindingConnector']),
     InterfaceDef: kindOf('interface def', 'InterfaceDefinition', 'definition', ['ConnectionDefinition']),
@@ -100,7 +100,6 @@ export const SysMLElementKind = {
     FlowDef: kindOf('flow def', 'FlowDefinition', 'definition', ['ActionDefinition', 'Interaction']),
     FlowUsage: kindOf('flow', 'FlowUsage', 'usage', ['Flow', 'ActionUsage', 'ConnectorAsUsage']),
     SuccessionFlowUsage: kindOf('succession flow', 'SuccessionFlowUsage', 'usage', ['FlowUsage', 'SuccessionFlow']),
-    // A succession usage (`succession s first a then b;`), a connector usage between its two ends (SysML 8.3.13.6).
     SuccessionAsUsage: kindOf('succession', 'SuccessionAsUsage', 'usage', ['Succession', 'ConnectorAsUsage']),
     ActionDef: kindOf('action def', 'ActionDefinition', 'definition', ['Behavior', 'OccurrenceDefinition']),
     ActionUsage: kindOf('action', 'ActionUsage', 'usage', ['Step', 'OccurrenceUsage']),
@@ -130,7 +129,7 @@ export const SysMLElementKind = {
     AllocationUsage: kindOf('allocation', 'AllocationUsage', 'usage', ['ConnectionUsage']),
     UseCaseDef: kindOf('use case def', 'UseCaseDefinition', 'definition', ['CaseDefinition']),
     UseCaseUsage: kindOf('use case', 'UseCaseUsage', 'usage', ['CaseUsage']),
-    IncludeUseCaseUsage: kindOf('include use case', 'IncludeUseCaseUsage', 'usage', []),
+    IncludeUseCaseUsage: kindOf('include use case', 'IncludeUseCaseUsage', 'usage', ['PerformActionUsage', 'UseCaseUsage']),
     ActorUsage: kindOf('actor', 'ActorUsage', 'usage', ['PartUsage']),
     SubjectUsage: kindOf('subject', 'SubjectUsage', 'usage', ['ReferenceUsage']),
     StakeholderUsage: kindOf('stakeholder', 'StakeholderUsage', 'usage', ['PartUsage']),
@@ -154,7 +153,7 @@ export const SysMLElementKind = {
     AnalysisCaseDef: kindOf('analysis case def', 'AnalysisCaseDefinition', 'definition', ['CaseDefinition']),
     AnalysisCaseUsage: kindOf('analysis case', 'AnalysisCaseUsage', 'usage', ['CaseUsage']),
     VerificationCaseDef: kindOf('verification def', 'VerificationCaseDefinition', 'definition', ['CaseDefinition']),
-    VerificationCaseUsage: kindOf('verification case', 'VerificationCaseUsage', 'usage', ['CaseUsage']),
+    VerificationCaseUsage: kindOf('verification', 'VerificationCaseUsage', 'usage', ['CaseUsage']),
 } as const satisfies Record<string, ElementKindInfo>;
 
 /** A SysML element kind. */
@@ -604,6 +603,10 @@ const ABSTRACT_GENERALS: ReadonlyMap<string, readonly string[]> = new Map([
     ['Usage', ['Feature']],                       // SysML 8.3.6.4
     ['ConnectorAsUsage', ['Connector', 'Usage']], // SysML 8.3.13.5
     ['ControlNode', ['ActionUsage']],             // SysML 8.3.17.6
+    // KerML 8.3.4.4.3. A connection definition lists it as a general class (SysML 8.3.13.3), so the walk
+    // from it reaches `Association`. Its `Structure` general is also reached through `PartDefinition`, so
+    // for the clashes checked today it changes no answer; it is kept so the table matches the spec's generals.
+    ['AssociationStructure', ['Association', 'Structure']],
 ]);
 
 /** The general classes of a metaclass: its kind's, or for an abstract metaclass, its own. */

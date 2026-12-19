@@ -135,6 +135,7 @@ export class SemanticValidator {
         }
 
         diagnostics.push(...this.checkAmbiguousNamespaceName(symbols, indexes));
+        diagnostics.push(...this.checkDuplicateDefinitions(symbols, indexes));
         diagnostics.push(...this.checkUnusedDefinitions(allSymbols, indexes, uri));
         diagnostics.push(...this.checkRedefinitionMultiplicity(symbols, indexes, text));
         diagnostics.push(...this.checkPortCompatibility(text, uri, symbols, indexes));
@@ -429,6 +430,7 @@ export class SemanticValidator {
         }
 
         diagnostics.push(...instance.checkAmbiguousNamespaceName(symbolsInUri, indexes));
+        diagnostics.push(...instance.checkDuplicateDefinitions(symbolsInUri, indexes));
         diagnostics.push(...instance.checkUnusedDefinitions(allSymbols, indexes));
         diagnostics.push(...instance.checkRedefinitionMultiplicity(symbolsInUri, indexes, opts?.text));
         diagnostics.push(...instance.checkCircularSpecialization(symbolsInUri, indexes));
@@ -1445,6 +1447,51 @@ export class SemanticValidator {
             out.push(d);
         }
         return out;
+    }
+
+    /**
+     * Rule: Duplicate definition.
+     *
+     * Two or more elements of one namespace sharing a name, or short name, though of kinds that are
+     * distinguishable (KerML 8.3.2.4.3): a `part def X` and an `attribute def X`. Not an error, but the
+     * name is declared more than once, so each such declaration gets a warning naming the others. Not
+     * reported for a declaration that is itself an ambiguous name (`ambiguous-namespace-name`), which
+     * is the error; a declaration of another kind sharing that name still is.
+     */
+    private checkDuplicateDefinitions(symbols: SysMLSymbol[], indexes: SymbolIndexes): Diagnostic[] {
+        const diagnostics: Diagnostic[] = [];
+        // The names each declaration is ambiguous on, by symbol ID: the registry's symbols are not the document's objects.
+        const ambiguousNames = new Map<string, Set<string>>();
+        for (const [declaration, conflict] of findConflicts(indexes)) {
+            ambiguousNames.set(declaration.symbolId, new Set([...conflict.declarationsByName.keys()]));
+        }
+        const siblingsByScope = new Map<string, SysMLSymbol[]>();
+
+        for (const symbol of symbols) {
+            if (isAnonymous(symbol)) continue;
+            const scope = this.namespaceResolver.ownerIdOf(symbol, indexes);
+            let siblings = siblingsByScope.get(scope);
+            if (!siblings) {
+                siblings = this.namespaceResolver.siblingsOf(symbol, indexes);
+                siblingsByScope.set(scope, siblings);
+            }
+            // By each name it is known by: `<A> X` and `<A> Y` both declare `A`.
+            for (const name of memberNamesOf(symbol)) {
+                const sharing = siblings.filter(s => memberNamesOf(s).includes(name));
+                if (new Set(sharing.map(s => s.kind)).size < 2) continue;
+                if (ambiguousNames.get(symbol.symbolId)?.has(name)) continue;
+                diagnostics.push({
+                    severity: DiagnosticSeverity.Warning,
+                    range: clashRange(symbol, name),
+                    message: `Duplicate ${ambiguityLabel(symbol, name)}: also declared as ${describeConflictingDeclarations(otherDeclarations(sharing, symbol), symbol.uri)}.`,
+                    source: 'sysml',
+                    code: 'duplicate-definition',
+                    data: { symbolId: symbol.symbolId },
+                });
+            }
+        }
+
+        return diagnostics;
     }
 
     /**

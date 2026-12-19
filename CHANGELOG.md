@@ -21,7 +21,8 @@
 ### Changed
 
 - Two members of a namespace with a common name, or short name, are a name clash when one's kind conforms to the other's (KerML 8.3.2.4.3, 8.3.2.4.5): a part and an item, a definition and a definition of a conforming kind, a state and an action. Each clashing declaration gets one `ambiguous-namespace-name` error per name it clashes on.
-- The `duplicate-definition` diagnostic is no longer reported. Its clashes are reported as `ambiguous-namespace-name`, which now covers two definitions or usages of one kind as well.
+- Two definitions or usages of one kind sharing a name are reported as `ambiguous-namespace-name`, as a clash of conforming kinds now is (KerML 8.3.2.4.3, 8.3.2.4.5).
+- The `duplicate-definition` warning is limited to two or more distinguishable declarations sharing a name in one namespace, such as a `part def X` and an `attribute def X` (KerML 8.3.2.4.3). It is not reported for a declaration that is itself an `ambiguous-namespace-name` on that name; a declaration of another kind sharing the name still is.
 
 ### Fixed
 

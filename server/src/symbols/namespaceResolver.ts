@@ -105,9 +105,11 @@ export function findConflicts(indexes: SymbolIndexes): Map<SysMLSymbol, Conflict
     if (cached) return cached;
     const { registry } = indexes;
     const conflicting = new Map<SysMLSymbol, Conflict>();
-    const add = (name: string, group: readonly RegistryElement[]) => {
-        const declarations = group.flatMap(element => [...registry.symbolsOf(element)]);
-        for (const s of declarations) {
+    // Records, for each declaration of `member`, the declarations it clashes with on `name`: its own peers
+    // only, not those that clash with another member of the group.
+    const add = (name: string, member: RegistryElement, peers: readonly RegistryElement[]) => {
+        const declarations = peers.flatMap(element => [...registry.symbolsOf(element)]);
+        for (const s of registry.symbolsOf(member)) {
             const found = conflicting.get(s);
             const declarationsByName = new Map(found?.declarationsByName);
             declarationsByName.set(name, [...new Set([...(declarationsByName.get(name) ?? []), ...declarations])]);
@@ -130,13 +132,15 @@ export function findConflicts(indexes: SymbolIndexes): Map<SysMLSymbol, Conflict
             }
         }
         for (const [name, group] of byName) {
-            // The members of the name that clash with another one of them (KerML 8.3.2.4.3).
-            const clashing = group.filter(member => group.some(other => other !== member
-                && clashOf(
+            // Each member of the name with the others it clashes with, pairwise (KerML 8.3.2.4.3): a member
+            // is in conflict only with the members whose kinds clash with its own.
+            for (const member of group) {
+                const peers = group.filter(other => other !== member && clashOf(
                     { kind: member.kind, pending: [...registry.symbolsOf(member)].some(isPendingName) },
                     { kind: other.kind, pending: [...registry.symbolsOf(other)].some(isPendingName) },
-                )));
-            if (clashing.length > 1) add(name, clashing);
+                ));
+                if (peers.length > 0) add(name, member, [member, ...peers]);
+            }
         }
     };
     inspect(registry.getRootIds().map(id => registry.getElement(id)!));
