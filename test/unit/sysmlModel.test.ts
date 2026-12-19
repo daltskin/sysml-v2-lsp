@@ -1838,7 +1838,7 @@ package Demo {
 }
 `, ['elements', 'diagnostics']);
 
-            expect(model.diagnostics!.filter(d => d.code === 'ambiguous-namespace-name' || d.code === 'duplicate-definition')).toEqual([]);
+            expect(model.diagnostics!.filter(d => d.code === 'ambiguous-namespace-name')).toEqual([]);
             const demo = model.elements!.find(e => e.name === 'Demo')!;
             const elements = demo.children.filter(e => e.name !== 'a' && e.name !== 'b');
             // The anonymous connection is shown as `a.p→b.p`, but only the declared elements have a name.

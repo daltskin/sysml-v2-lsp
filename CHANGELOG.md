@@ -4,6 +4,7 @@
 
 ### Added
 
+- The `ambiguous-namespace-name` diagnostic, and its `sysml/model` counterpart, carry `clashNames` in their data: the names the element clashes on, its name, its short name or both (KerML 8.3.2.4.5).
 - An assert constraint usage, a requirement's assumed or required constraint, and a satisfy requirement usage are elements of their own kinds in `sysml/model` (`assert constraint`, `constraint`, `satisfy requirement`), with their names, typings and body members (SysML 7.20.3, 7.21.2, 7.21.4).
 - An assumed or required constraint of a requirement has a `requirementKind` attribute in `sysml/model`: `assumption` (`assume`) or `requirement` (`require`) (SysML 8.3.21.6, 8.3.21.7).
 - The objective of a verification case and its verify usages are bound to a subject: a `binding` relationship from each to the subject it declares, else (a verify usage) its objective's subject, else the case's subject (SysML 7.22.2, 7.24.2). A verification usage with no subject of its own is bound to the subject its verification definition declares, else the subject of a type that definition or the usage specializes (typing, `:>`, subsetting), in the same document or in another one. The search stops at the elements of a library package, so a subject the standard library declares is not bound. A specialization that names more than one element (a name two imports share) gives no binding, as it is not known which type is inherited from. A verification case with no subject has none.
@@ -16,6 +17,12 @@
 - A requirement verification usage (`verify requirement q : Q;`, `verify Q;`) is an element of its own kind, `verify requirement`, owned by its objective, with its requirement as typing or reference and its body members (SysML 7.24.2).
 - An action node in `activityDiagrams` has an optional `symbolId`, the ID of the element it is, when it is a declared element; the start and done nodes and the anonymous decision node have none. A flow has optional `fromId` and `toId`, the IDs of the elements its ends are (SysML 7.6.1). Both are additive: existing fields keep their names and types.
 - The payload of a flow, succession flow or message, declared by `of`, is an element of its own in `sysml/model` and the outline, of type `payload feature`, a child of its flow, in SysML and KerML. It has its own `name`, `shortName`, `multiplicity` and its relationships of each kind of specialization: `typing`, `subsetting`, `redefinition`, `referenceSubsetting`, `crossSubsetting` (SysML 8.2.2.16, KerML 8.2.5.9.2, 8.3.4.9.5). `itemType` on the flow is unchanged. Inside its flow, the payload's name hides an outer feature of that name; a body member of the same name keeps its ID and its name. A typing of that name still names the body member; the payload hides a member of that name the flow inherits (KerML 7.2.5.4), so a typing or a subsetting names the payload.
+
+### Changed
+
+- Two members of a namespace with a common name, or short name, are a name clash when one's kind conforms to the other's (KerML 8.3.2.4.3, 8.3.2.4.5): a part and an item, a definition and a definition of a conforming kind, a state and an action. Each clashing declaration gets one `ambiguous-namespace-name` error per name it clashes on.
+- Two definitions or usages of one kind sharing a name are reported as `ambiguous-namespace-name`, as a clash of conforming kinds now is (KerML 8.3.2.4.3, 8.3.2.4.5).
+- The `duplicate-definition` warning is limited to two or more distinguishable declarations sharing a name in one namespace, such as a `part def X` and an `attribute def X` (KerML 8.3.2.4.3). It is not reported for a declaration that is itself an `ambiguous-namespace-name` on that name; a declaration of another kind sharing the name still is.
 
 ### Fixed
 
@@ -38,6 +45,10 @@
 - Definition and hover resolve names inside the body of a shorthand succession that declares its target (`then action x { … }`), as they do in the body of any action. Before, the succession took the name lookup away from the action it declares.
 - A `perform action` that only names an action of the diagram (`perform action a;`) is one node of the owner's diagram, not two (SysML 7.17.2).
 - An unresolved type of a flow's payload (`message m of x : Missing from a.e to b.e;`) is reported as `unresolved-type`.
+- An analysis case usage and a verification case usage have their own metaclass, `AnalysisCaseUsage` and `VerificationCaseUsage` (SysML 8.3), not `Element`, in `sysml/model`, the outline and hovers.
+- A name resolving to indistinguishable members of conforming kinds (a part and an item of one name, for example) is unresolved, without a `targetId`, as it is for members of one kind.
+- A usage and a feature of one name in one namespace, in one document or in two, are indistinguishable and clash, as a usage is a feature (SysML 8.3.6.4). Usages, connector usages and control nodes conform to the kinds they specialize through the abstract general classes of usages, connector usages and control nodes, which were missing.
+- A part usage's type is narrowed to the part definitions among the types of its name (SysML 8.3.11.3), so `part y : E` with a part definition and an attribute definition `E` is typed by the part definition.
 
 ### Changed
 

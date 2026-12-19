@@ -348,11 +348,9 @@ describe('case definitions and case usages (SysML 7.22, 8.2.2.22)', () => {
     case c : Unknown;
     case def D;
     case def D;
-}`, ['unresolved-type', 'ambiguous-namespace-name', 'duplicate-definition'])).toEqual([
+}`, ['unresolved-type', 'ambiguous-namespace-name'])).toEqual([
             'ambiguous-namespace-name 2:D',
             'ambiguous-namespace-name 3:D',
-            'duplicate-definition 2:D',
-            'duplicate-definition 3:D',
             'unresolved-type 1:c',
         ]);
     });
@@ -655,5 +653,18 @@ package T {
         expect(new SemanticValidator(dm).validate(uri)
             .filter(d => d.code === 'unresolved-type')
             .map(d => `${d.code} ${d.range.start.line}:${doc.getText(d.range)}`)).toEqual(['unresolved-type 1:r']);
+    });
+});
+
+describe('kinds sharing a metaclass (SysML 7.22.2, 7.24.2)', () => {
+    it('gives every kind of one metaclass the same generals, so the kind kept for the metaclass decides no conformance', () => {
+        const kinds: Array<SysMLElementKind | KerMLElementKind> = [...Object.values(SysMLElementKind), ...Object.values(KerMLElementKind)];
+        const byMetaclass = new Map<string, Array<SysMLElementKind | KerMLElementKind>>();
+        for (const kind of kinds) byMetaclass.set(kind.metaclass, [...(byMetaclass.get(kind.metaclass) ?? []), kind]);
+        for (const [metaclass, group] of byMetaclass) {
+            for (const kind of group) {
+                expect(kind.generals, `${kind.keyword} (${metaclass})`).toEqual(group[0].generals);
+            }
+        }
     });
 });

@@ -12,7 +12,7 @@ import { SemanticValidator } from '../../server/src/providers/semanticValidator.
  */
 describe('clash diagnostics on the identifier that clashes', () => {
     const uri = 'file:///short-name-diagnostics.sysml';
-    const CODES = ['duplicate-definition', 'ambiguous-namespace-name'];
+    const CODES = ['ambiguous-namespace-name'];
 
     /** Parses `text` in a fresh document manager, failing on a syntax error. */
     function setup(text: string) {
@@ -63,10 +63,6 @@ describe('clash diagnostics on the identifier that clashes', () => {
             'ambiguous-namespace-name 2:w',
             'ambiguous-namespace-name 3:C',
             'ambiguous-namespace-name 4:C',
-            'duplicate-definition 1:w',
-            'duplicate-definition 2:w',
-            'duplicate-definition 3:C',
-            'duplicate-definition 4:C',
         ]);
         expect(modelClashes(text)).toEqual([
             'ambiguous-namespace-name 1:w',
@@ -85,13 +81,9 @@ describe('clash diagnostics on the identifier that clashes', () => {
 }`;
         expect(clashMessages(text)).toEqual([
             "1:w Ambiguous short name 'w': also declared as part def in this document (line 3).",
-            "1:w Duplicate definition: short name 'w' is defined 2 times in the same scope",
             "2:w Ambiguous short name 'w': also declared as part def in this document (line 2).",
-            "2:w Duplicate definition: short name 'w' is defined 2 times in the same scope",
             "3:C Ambiguous short name 'C': also declared as part def in this document (line 5).",
-            "3:C Duplicate definition: short name 'C' is defined 2 times in the same scope",
             "4:C Ambiguous name 'C': also declared as part def in this document (line 4).",
-            "4:C Duplicate definition: 'C' is defined 2 times in the same scope",
         ]);
         const { dm } = setup(text);
         const model = new SysMLModelProvider(dm).getModel(uri, 1, ['diagnostics']);
@@ -115,10 +107,6 @@ describe('clash diagnostics on the identifier that clashes', () => {
             'ambiguous-namespace-name 2:Wheel',
             'ambiguous-namespace-name 3:A',
             'ambiguous-namespace-name 4:A',
-            'duplicate-definition 1:Wheel',
-            'duplicate-definition 2:Wheel',
-            'duplicate-definition 3:A',
-            'duplicate-definition 4:A',
         ]);
     });
 
@@ -129,13 +117,9 @@ describe('clash diagnostics on the identifier that clashes', () => {
 }`;
         expect(clashMessages(text)).toEqual([
             "1:X Ambiguous name 'X': also declared as part def in this document (line 3).",
-            "1:X Duplicate definition: 'X' is defined 2 times in the same scope",
             "1:x Ambiguous short name 'x': also declared as part def in this document (line 3).",
-            "1:x Duplicate definition: short name 'x' is defined 2 times in the same scope",
             "2:X Ambiguous name 'X': also declared as part def in this document (line 2).",
-            "2:X Duplicate definition: 'X' is defined 2 times in the same scope",
             "2:x Ambiguous short name 'x': also declared as part def in this document (line 2).",
-            "2:x Duplicate definition: short name 'x' is defined 2 times in the same scope",
         ]);
     });
 
@@ -147,13 +131,9 @@ describe('clash diagnostics on the identifier that clashes', () => {
 }`;
         expect(clashMessages(text)).toEqual([
             "1:e Ambiguous short name 'e': also declared as part def in this document (line 3).",
-            "1:e Duplicate definition: short name 'e' is defined 2 times in the same scope",
             "2:Wheel Ambiguous name 'Wheel': also declared as part def in this document (line 4).",
-            "2:Wheel Duplicate definition: 'Wheel' is defined 2 times in the same scope",
             "2:e Ambiguous short name 'e': also declared as part def in this document (line 2).",
-            "2:e Duplicate definition: short name 'e' is defined 2 times in the same scope",
             "3:Wheel Ambiguous name 'Wheel': also declared as part def in this document (line 3).",
-            "3:Wheel Duplicate definition: 'Wheel' is defined 2 times in the same scope",
         ]);
         expect(modelClashes(text)).toEqual([
             'ambiguous-namespace-name 1:e',
@@ -219,11 +199,11 @@ describe('clash diagnostics on the identifier that clashes', () => {
     part def <'a b'> F1;
     part def <'a b'> F2;
 }`;
-        expect(clashes(text).filter(d => d.startsWith('duplicate-definition'))).toEqual([
-            "duplicate-definition 1:'part'",
-            "duplicate-definition 2:'part'",
-            "duplicate-definition 3:'a b'",
-            "duplicate-definition 4:'a b'",
+        expect(clashes(text)).toEqual([
+            "ambiguous-namespace-name 1:'part'",
+            "ambiguous-namespace-name 2:'part'",
+            "ambiguous-namespace-name 3:'a b'",
+            "ambiguous-namespace-name 4:'a b'",
         ]);
     });
 
@@ -236,8 +216,6 @@ describe('clash diagnostics on the identifier that clashes', () => {
         expect(clashes(text)).toEqual([
             'ambiguous-namespace-name 1:Twin',
             'ambiguous-namespace-name 2:Twin',
-            'duplicate-definition 1:Twin',
-            'duplicate-definition 2:Twin',
         ]);
     });
 
@@ -263,7 +241,7 @@ describe('clash diagnostics on the identifier that clashes', () => {
             const doc = TextDocument.create(uri, 'sysml', version, text);
             dm.parse(doc);
             return new SemanticValidator(dm).validate(uri)
-                .filter(d => d.code === 'duplicate-definition')
+                .filter(d => d.code === 'ambiguous-namespace-name')
                 .map(d => `${d.range.start.line}:${doc.getText(d.range)}`);
         };
         expect(at('package P {\n    part def <w> A;\n    part def <w> B;\n}', 1)).toEqual(['1:w', '2:w']);

@@ -496,6 +496,8 @@ export interface SemanticDiagnosticDTO {
     elementName: string;
     /** The `symbolId` of the element the diagnostic is about. */
     id?: string;
+    /** The names the element clashes on, for an `ambiguous-namespace-name` diagnostic: its name, its short name, or both. */
+    clashNames?: string[];
     relatedInfo?: {
         message: string;
         location?: RangeDTO;
