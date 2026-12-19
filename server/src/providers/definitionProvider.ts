@@ -4,7 +4,7 @@ import {
 } from 'vscode-languageserver/node';
 import { DocumentManager } from '../documentManager.js';
 import { resolveLibraryPackage, resolveLibraryType } from '../library/libraryIndex.js';
-import { extractQualifiedNameAt } from '../utils/identUtils.js';
+import { conjugateBaseName, extractQualifiedNameAt } from '../utils/identUtils.js';
 import { NameReferences } from '../symbols/nameReferences.js';
 
 /**
@@ -92,16 +92,18 @@ export class DefinitionProvider {
             return this.resolveFromLibrary(word);
         }
 
-        // If the symbol has a type, try to navigate to the type definition
+        // If the symbol has a type, try to navigate to the type definition. A conjugated port typing (`~P`, typed as
+        // `P::~P`) navigates to its port definition `P`, which has the conjugate's text (none of its own).
         if (symbol.typeName) {
-            const typeMatches = symbolTable.findByName(symbol.typeName);
+            const typeName = conjugateBaseName(symbol.typeName) ?? symbol.typeName;
+            const typeMatches = symbolTable.findByName(typeName);
             if (typeMatches.length > 0) {
                 return {
                     uri: typeMatches[0].uri,
                     range: typeMatches[0].selectionRange,
                 };
             }
-            const wsTypeMatches = wsSymbolTable.findByName(symbol.typeName);
+            const wsTypeMatches = wsSymbolTable.findByName(typeName);
             if (wsTypeMatches.length > 0) {
                 return {
                     uri: wsTypeMatches[0].uri,
@@ -110,7 +112,7 @@ export class DefinitionProvider {
             }
 
             // Fall back to the standard library for the type
-            const libLoc = this.resolveFromLibrary(symbol.typeName);
+            const libLoc = this.resolveFromLibrary(typeName);
             if (libLoc) return libLoc;
         }
 

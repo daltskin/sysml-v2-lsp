@@ -995,6 +995,20 @@ package Test {
             ]);
         });
 
+        it('should name a conjugated port by its conjugated type in the compatibility warning (SysML 8.3.12.3)', async () => {
+            const text = `
+package CN4 {
+    port def P { in item a; out item b; }
+    port def U { in item zz; }
+    part def S { port a : ~P; port b : U; connect a to b; }
+}
+`;
+            const diags = await getSemanticDiagnostics(text);
+            expect(diags.filter(d => d.code === 'incompatible-port-types').map(d => d.message)).toEqual([
+                "Port compatibility issue: 'a' (P::~P) is connected to 'b' (U)",
+            ]);
+        });
+
         it.each([
             ['qualified', 'Correct::Device', false],
             ['local', 'Device', false],
@@ -4791,5 +4805,236 @@ package Demo {
         expect(unresolved.map(d => [d.range.start.line, d.message])).toEqual([
             [6, "Type 'Unknown' is not defined in the current document or standard library"],
         ]);
+    });
+});
+
+describe('conjugated port typings (SysML 7.12.3, 8.3.12.2)', () => {
+    it('does not report P::\'~P\' or ~P as unresolved, as the port definition declares its conjugate', async () => {
+        const diags = await getSemanticDiagnostics(`
+package Demo {
+    port def P;
+    part a { port p : ~P; }
+    part b { port p : P::'~P'; }
+}
+`);
+        expect(diags.filter(d => d.code === 'unresolved-type')).toEqual([]);
+    });
+
+    it('does not report a quoted port definition\'s conjugate by its name, as P-1 declares it', async () => {
+        const diags = await getSemanticDiagnostics(`
+package Demo {
+    port def 'P-1';
+    part c { port p1 : ~'P-1'; }
+    part d { port p1 : 'P-1'::'~P-1'; }
+}
+`);
+        expect(diags.filter(d => d.code === 'unresolved-type')).toEqual([]);
+    });
+
+    it('still reports a conjugate of a port definition that is not declared', async () => {
+        const diags = await getSemanticDiagnostics(`
+package Demo {
+    port def P;
+    part b { port p : Q::'~Q'; }
+}
+`);
+        expect(diags.filter(d => d.code === 'unresolved-type').map(d => d.message)).toEqual([
+            "Type 'Q::~Q' is not defined in the current document or standard library",
+        ]);
+    });
+
+    it('does not report a connection between a port and the conjugate of its type', async () => {
+        const diags = await getSemanticDiagnostics(`
+package Demo {
+    port def P { in x : ScalarValues::Real; }
+    part a { port p : P; }
+    part b { port q : ~P; }
+    part c {
+        port p1 : P;
+        port q1 : ~P;
+        connect p1 to q1;
+    }
+}
+`);
+        expect(diags.filter(d => d.code === 'incompatible-port-types')).toEqual([]);
+    });
+
+    it('does not report a connection between a port and the long-form conjugate of its type', async () => {
+        const diags = await getSemanticDiagnostics(`
+package Demo {
+    port def P { in x : ScalarValues::Real; }
+    part c {
+        port p1 : P;
+        port q1 : P::'~P';
+        connect p1 to q1;
+    }
+}
+`);
+        expect(diags.filter(d => d.code === 'incompatible-port-types')).toEqual([]);
+    });
+
+    it('still reports a connection between ports of two different port definitions, one conjugated', async () => {
+        const diags = await getSemanticDiagnostics(`
+package Demo {
+    port def P { in x : ScalarValues::Real; }
+    port def Q { in y : ScalarValues::Real; }
+    part c {
+        port p1 : P;
+        port q1 : ~Q;
+        connect p1 to q1;
+    }
+}
+`);
+        expect(diags.filter(d => d.code === 'incompatible-port-types')).toHaveLength(1);
+    });
+
+    it('does not report a connection with an end typed by a conjugate of a part definition, which is reported as unresolved', async () => {
+        const diags = await getSemanticDiagnostics(`
+package Demo {
+    port def P { in x : ScalarValues::Real; }
+    part def Pt;
+    part c {
+        port p1 : P;
+        port r1 : ~Pt;
+        connect p1 to r1;
+    }
+}
+`);
+        expect(diags.filter(d => d.code === 'incompatible-port-types')).toEqual([]);
+        expect(diags.filter(d => d.code === 'unresolved-type').map(d => d.message)).toEqual([
+            "Type 'Pt::~Pt' is not defined in the current document or standard library: 'Pt' is not a port definition",
+        ]);
+    });
+
+    it('does not name a package as not a port definition for a conjugate of a name it does not end with', async () => {
+        const diags = await getSemanticDiagnostics(`
+package Pkg {
+    part def Foo;
+}
+package Demo {
+    part c { port p : Pkg::'~Foo'; }
+}
+`);
+        expect(diags.filter(d => d.code === 'unresolved-type').map(d => d.message)).toEqual([
+            "Type 'Pkg::~Foo' is not defined in the current document or standard library",
+        ]);
+    });
+
+    it('reports no unresolved type for a conjugated typing through an alias for a port definition (SysML 8.2.2.12 Note 2)', async () => {
+        const diags = await getSemanticDiagnostics(`
+package T {
+    port def P;
+    alias A for P;
+    port direct : ~P;
+    port aliasPort : ~A;
+    port qualified : A::'~A';
+}
+`);
+        expect(diags.filter(d => d.code === 'unresolved-type')).toEqual([]);
+    });
+
+    it('still reports a conjugated typing through an alias for a part definition as not a port definition', async () => {
+        const diags = await getSemanticDiagnostics(`
+package T {
+    part def Pt;
+    alias AP for Pt;
+    part u : ~AP;
+}
+`);
+        expect(diags.filter(d => d.code === 'unresolved-type').map(d => d.message)).toEqual([
+            "Type 'AP::~AP' is not defined in the current document or standard library: 'AP' is not a port definition",
+        ]);
+    });
+
+    it('reports a conjugated typing of an ambiguous port definition, or of an alias for one, as ambiguous, in either import order (SysML 7.5.3)', async () => {
+        for (const [first, second] of [['A1', 'A2'], ['A2', 'A1']]) {
+            const diags = await getSemanticDiagnostics(`
+package A1 { port def P; }
+package A2 { port def P; }
+package Amb {
+    public import ${first}::*;
+    public import ${second}::*;
+    alias A for P;
+    port direct : ~P;
+    port aliasPort : ~A;
+}
+`);
+            expect(diags.filter(d => d.code === 'unresolved-type').map(d => d.message)).toEqual([
+                "Type 'P::~P' is ambiguous: 'P' names more than one element in scope",
+                "Type 'A::~A' is ambiguous: 'A' names more than one element in scope",
+            ]);
+        }
+    });
+
+    it('names the qualified port definition of a conjugate that is not one', async () => {
+        const diags = await getSemanticDiagnostics(`
+package Pkg {
+    part def Foo;
+}
+package Demo {
+    part c { port p : Pkg::Foo::'~Foo'; }
+}
+`);
+        expect(diags.filter(d => d.code === 'unresolved-type').map(d => d.message)).toEqual([
+            "Type 'Pkg::Foo::~Foo' is not defined in the current document or standard library: 'Pkg::Foo' is not a port definition",
+        ]);
+    });
+
+    it('reports no error for a typing named \'~P\' that is a port definition of that name: a plain typing (SysML 7.2.2)', async () => {
+        const diags = await getSemanticDiagnostics(`
+package Demo {
+    port def '~P' { in x : ScalarValues::Real; }
+    part c { port p : '~P'; }
+}
+`);
+        expect(diags.filter(d => d.code === 'unresolved-type')).toEqual([]);
+    });
+
+    it('reports a conjugate of an action or item definition in scope', async () => {
+        const diags = await getSemanticDiagnostics(`
+package Demo {
+    action def A { }
+    item def I { }
+    part a { port p : ~A; port q : ~I; }
+}
+`);
+        expect(diags.filter(d => d.code === 'unresolved-type').map(d => d.message)).toEqual([
+            "Type 'A::~A' is not defined in the current document or standard library: 'A' is not a port definition",
+            "Type 'I::~I' is not defined in the current document or standard library: 'I' is not a port definition",
+        ]);
+    });
+
+    it('still resolves the conjugate of a standard library port definition', async () => {
+        const diags = await getSemanticDiagnostics(`
+package Demo {
+    part a { port p : ~Port; }
+}
+`);
+        expect(diags.filter(d => d.code === 'unresolved-type')).toEqual([]);
+    });
+
+    it('does not report a connection between ports of two port definitions without features', async () => {
+        const diags = await getSemanticDiagnostics(`
+package Demo {
+    port def DiffPort;
+    port def AxlePort;
+    part c {
+        port p1 : DiffPort;
+        port q1 : AxlePort;
+        connect p1 to q1;
+    }
+}
+`);
+        expect(diags.filter(d => d.code === 'incompatible-port-types')).toEqual([]);
+    });
+
+    it('does not report a part typed by a name written with a tilde, as only a port usage\'s typing is a conjugate', async () => {
+        const diags = await getSemanticDiagnostics(`
+package Demo {
+    part def '~Q';
+    part a : '~Q';
+}
+`);
+        expect(diags.filter(d => d.code === 'unresolved-type')).toEqual([]);
     });
 });

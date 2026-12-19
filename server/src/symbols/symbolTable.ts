@@ -8,7 +8,7 @@ import { RuleSet, TokenSet } from '../language/grammarBinding.js';
 import { type LanguageDefinition } from '../language/languages.js';
 import { ParseResult } from '../parser/parseDocument.js';
 import { contextToRange, tokenToRange } from '../parser/positionUtils.js';
-import { escapedName, joinQualifiedName, joinReference, scanQualifiedNames, splitFeatureChain, splitQualifiedName, unquoteName as decodeName } from '../utils/identUtils.js';
+import { conjugatePrefixKeywords, escapedName, joinQualifiedName, joinReference, scanQualifiedNames, splitFeatureChain, splitQualifiedName, unquoteName as decodeName } from '../utils/identUtils.js';
 import { ElementRegistry, type RegistryElement, type RegistryRelationship } from './elementRegistry.js';
 import { buildSymbolIndexes, NamespaceResolver, type SymbolIndexes } from './namespaceResolver.js';
 import { FilterExpr, ImportTarget, OwnedSpecialization, ReferenceChain, KerMLElementKind, SysMLSymbol, displayName, isAnonymous, isDefinition, isFlow, isPayloadFeature, isUsage as isUsageKind, memberNamesOf, SysMLElementKind, isKerMLClassifier, isKerMLFeature, isType, kindLanguage, referenceSubsettingOf, verifyingCaseOf } from './sysmlElements.js';
@@ -1308,6 +1308,7 @@ export class SymbolTable {
             }
             this.registerSymbol(symbol, uri);
         }
+        const firstChild = (this.symbolsByUri.get(uri) ?? []).length;
 
         // Walk children. A bare `then` item's succession is not the owner of the action it declares.
         const childOwner = ctx.ruleIndex === this.language.grammar.sysmlRule(SysMLv2Parser.RULE_actionBodyItem)
@@ -1319,6 +1320,90 @@ export class SymbolTable {
                 this.walkTree(child, uri, childOwner);
             }
         }
+
+        if (symbol?.kind === SysMLElementKind.PortDef) {
+            this.addConjugatedPortDefinition(symbol, (this.symbolsByUri.get(uri) ?? []).slice(firstChild), uri);
+        }
+    }
+
+    /**
+     * The implicit conjugated port definition of a port definition (SysML 7.12.3, 8.3.12.2): named
+     * `~` plus the original's name, owned by it, with the original's features and their directions
+     * conjugated (`in` and `out` reversed, `inout` unchanged). It has no text of its own, so its ranges
+     * are the original's. `descendants` are the symbols the original's body declared, in document order.
+     */
+    private addConjugatedPortDefinition(port: SysMLSymbol, descendants: SysMLSymbol[], uri: string): void {
+        if (!port.name) return;
+        const conjugate = this.conjugateSymbol(port, `~${port.name}`, SysMLElementKind.ConjugatedPortDef, port, undefined);
+        // The conjugate inherits all the features of the original, the inherited ones included (SysML 8.3.12.2): it
+        // specializes the conjugate of each general, through which those features reach it with their directions reversed.
+        const generals = (port.ownedSpecializations ?? []).filter((specialization): specialization is OwnedSpecialization & { chain: ReferenceChain } =>
+            specialization.kind === 'specializes' && specialization.chain !== undefined);
+        if (generals.length > 0) conjugate.ownedSpecializations = generals.map(general => this.conjugatedGeneral(general));
+        this.owners.set(conjugate, port);
+        this.registerSymbol(conjugate, uri);
+        const copies = new Map<SysMLSymbol, SysMLSymbol>([[port, conjugate]]);
+        for (const feature of descendants) {
+            const owner = this.owners.get(feature);
+            const copyOwner = owner && copies.get(owner);
+            if (!copyOwner || !(isUsageKind(feature.kind) || isKerMLFeature(feature.kind))) continue;
+            const copy = this.conjugateSymbol(feature, feature.name, feature.kind, copyOwner, conjugatePrefixKeywords(feature.prefixKeywords));
+            // A feature's declared short name is its own, so its conjugated copy keeps it (not the port's).
+            if (feature.shortName !== undefined) {
+                copy.shortName = feature.shortName;
+                copy.shortNameRange = feature.shortNameRange;
+            }
+            // The conjugated feature has the original's types and specializations (SysML 8.3.12.2, 7.12.3). Only the
+            // relationships are copied: the copy's name lists stay empty, so its text is not reported twice.
+            if (feature.ownedSpecializations) {
+                copy.ownedSpecializations = feature.ownedSpecializations.map(specialization => ({ ...specialization }));
+            }
+            // Conjugation reverses direction only (SysML 8.3.12.4): the copy keeps the feature's multiplicity bounds.
+            if (feature.multiplicity !== undefined) copy.multiplicity = feature.multiplicity;
+            if (feature.multiplicityRange !== undefined) copy.multiplicityRange = { ...feature.multiplicityRange };
+            copies.set(feature, copy);
+            this.owners.set(copy, copyOwner);
+            this.registerSymbol(copy, uri);
+        }
+    }
+
+    /**
+     * The specialization of a conjugated port definition to the conjugate of `general`: the general's written name,
+     * flagged conjugated, so it resolves to the conjugate of the port definition it names, however that name is
+     * written, short name included (SysML 8.2.2.12 Note 2, 8.3.12.2).
+     */
+    private conjugatedGeneral(general: OwnedSpecialization & { chain: ReferenceChain }): OwnedSpecialization {
+        return { ...general, conjugated: true };
+    }
+
+    /**
+     * A symbol the standard implies for `original` (`addConjugatedPortDefinition`): named `name`, of
+     * `kind`, owned by `owner`, with `original`'s ranges and no text of its own (`conjugated`).
+     */
+    private conjugateSymbol(
+        original: SysMLSymbol,
+        name: string,
+        kind: SysMLElementKind | KerMLElementKind,
+        owner: SysMLSymbol,
+        prefixKeywords: string[] | undefined,
+    ): SysMLSymbol {
+        const ownerName = owner.qualifiedName;
+        return {
+            name,
+            symbolId: '',
+            kind,
+            language: 'sysml',
+            qualifiedName: ownerName === undefined ? undefined : `${ownerName}::${joinQualifiedName([name])}`,
+            range: original.range,
+            selectionRange: original.selectionRange,
+            uri: original.uri,
+            typeNames: [],
+            specializationNames: [],
+            prefixKeywords: prefixKeywords && prefixKeywords.length > 0 ? prefixKeywords : undefined,
+            children: [],
+            visibility: 'public',
+            conjugated: true,
+        };
     }
 
     private registerSymbol(symbol: SysMLSymbol, uri: string): void {
@@ -1344,33 +1429,37 @@ export class SymbolTable {
             }
         }
         // Maintain position-sorted index (insertion sort — symbols arrive
-        // in document order so this is nearly always an append → O(1) amortized)
-        const posList = this.symbolsByPosition.get(uri) ?? [];
-        const startLine = symbol.selectionRange.start.line;
-        const startChar = symbol.selectionRange.start.character;
-        // Fast path: append if new symbol is after the last one
-        if (
-            posList.length === 0 ||
-            startLine > posList[posList.length - 1].selectionRange.start.line ||
-            (startLine === posList[posList.length - 1].selectionRange.start.line &&
-                startChar >= posList[posList.length - 1].selectionRange.start.character)
-        ) {
-            posList.push(symbol);
-        } else {
-            // Binary search for insertion point
-            let lo = 0, hi = posList.length;
-            while (lo < hi) {
-                const mid = (lo + hi) >>> 1;
-                const mr = posList[mid].selectionRange.start;
-                if (mr.line < startLine || (mr.line === startLine && mr.character < startChar)) {
-                    lo = mid + 1;
-                } else {
-                    hi = mid;
+        // in document order so this is nearly always an append → O(1) amortized).
+        // A conjugate has no text of its own and its ranges are its original's, so it is no symbol at a position:
+        // the declaration there is the original, with its type.
+        if (!symbol.conjugated) {
+            const posList = this.symbolsByPosition.get(uri) ?? [];
+            const startLine = symbol.selectionRange.start.line;
+            const startChar = symbol.selectionRange.start.character;
+            // Fast path: append if new symbol is after the last one
+            if (
+                posList.length === 0 ||
+                startLine > posList[posList.length - 1].selectionRange.start.line ||
+                (startLine === posList[posList.length - 1].selectionRange.start.line &&
+                    startChar >= posList[posList.length - 1].selectionRange.start.character)
+            ) {
+                posList.push(symbol);
+            } else {
+                // Binary search for insertion point
+                let lo = 0, hi = posList.length;
+                while (lo < hi) {
+                    const mid = (lo + hi) >>> 1;
+                    const mr = posList[mid].selectionRange.start;
+                    if (mr.line < startLine || (mr.line === startLine && mr.character < startChar)) {
+                        lo = mid + 1;
+                    } else {
+                        hi = mid;
+                    }
                 }
+                posList.splice(lo, 0, symbol);
             }
-            posList.splice(lo, 0, symbol);
+            this.symbolsByPosition.set(uri, posList);
         }
-        this.symbolsByPosition.set(uri, posList);
         // Maintain reverse type-name reference index
         for (const tn of symbol.typeNames) {
             const refList = this.typeNameRefs.get(tn) ?? [];
@@ -1561,6 +1650,7 @@ export class SymbolTable {
             redefinedFeatureTargetRanges: redefinitions.length > 0 ? redefinitions.map(contextToRange) : undefined,
             namingReference,
             namedByRedefinition: naming?.byRedefinition || undefined,
+            aliasTarget: kind === KerMLElementKind.Alias ? this.aliasTarget(ctx) : undefined,
             documentation,
             visibility,
             featureValue,
@@ -2178,6 +2268,18 @@ export class SymbolTable {
             ...(shortName && { shortName: this.extractTextFromSubtree(shortName) }),
             ...(name && { name: this.extractTextFromSubtree(name) }),
         };
+    }
+
+    /**
+     * An alias's target: the qualified name after `for` (SysML 8.2.2.5.1, KerML 8.2.3.4.1 `AliasMember`), with a
+     * global `$::` (KerML 7.2.5.1). Undefined for a name missing after a syntax error.
+     */
+    private aliasTarget(ctx: ParserRuleContext): SysMLSymbol['aliasTarget'] {
+        const g = this.language.grammar;
+        const qualifiedName = g.child(ctx, g.kermlRule(KerMLParser.RULE_qualifiedName));
+        const names = g.children(qualifiedName, g.kermlRule(KerMLParser.RULE_name)).map(name => name.getText());
+        if (!qualifiedName || names.length === 0 || names.some(name => !name)) return undefined;
+        return { global: g.token(qualifiedName, g.kermlToken(KerMLLexer.DOLLAR)) !== null, names: names.map(decodeName) };
     }
 
     /** The `name` nodes of an alias's own short name and name (SysML 8.2.2.5.1 `AliasMember`). */
@@ -2936,8 +3038,15 @@ export class SymbolTable {
         // A name missing after a syntax error has no text; an empty name is written `''`.
         if (written.length === 0 || written.some(({ names }) => names.length === 0 || names.some(name => !name))) return undefined;
         const chain = written.map(({ global, names }) => ({ global, names: names.map(decodeName) }));
+        // SysML 8.2.2.12 Note 2: `~A::B::C` is resolved as `A::B::C::'~C'`, and `P::'~P'` names the same
+        // conjugated port definition (7.12.3), so both are a conjugated port typing with that chain.
+        // Only the production decides it: a quoted name such as `'~P'` is a plain typing (SysML 7.2.2).
+        const last = chain[chain.length - 1];
         const conjugated = g.is(ctx, g.sysmlRule(SysMLv2Parser.RULE_conjugatedPortTyping));
-        return { target: joinReference(chain, conjugated, this.language.reservedKeywords), chain, conjugated };
+        if (conjugated) {
+            last.names = [...last.names, `~${last.names[last.names.length - 1]}`];
+        }
+        return { target: joinReference(chain, false, this.language.reservedKeywords), chain, conjugated };
     }
 
     /**
@@ -3028,6 +3137,11 @@ export class SymbolTable {
      */
     private extractTypeNames(ctx: ParserRuleContext): string[] {
         const names: string[] = [];
+        // A conjugated port typing (`~P`, SysML 8.3.12.3) types its usage by the conjugated port definition,
+        // named as its chain resolves (`P::~P`, see `specializationTarget`), not by the original alone.
+        const conjugatedTyping = this.findOwnHeaderRule(ctx, this.language.grammar.sysmlRule(SysMLv2Parser.RULE_conjugatedPortTyping));
+        const conjugatedChain = conjugatedTyping && this.specializationTarget(conjugatedTyping)?.chain;
+        if (conjugatedChain) return [joinQualifiedName(conjugatedChain.flatMap(({ names: segments }) => segments))];
 
         // Try structured extraction from the parse tree first.
         // Walk children (recursing into declaration wrappers) looking for
