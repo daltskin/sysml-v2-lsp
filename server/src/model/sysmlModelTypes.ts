@@ -212,6 +212,17 @@ export interface SysMLElementDTO {
     declaredShortName: string | null;
 
     /**
+     * The element's qualified name (KerML 8.3.2.1.2 `Element::qualifiedName`): the
+     * names of its owning namespaces and its own, joined by `::`, each escaped as
+     * the textual notation writes it where it isn't a basic name or is a reserved
+     * keyword (`P::'frame'`), as `resolvedTypes` and `sysml/elementLookup` report
+     * it. Null for an element without one: an anonymous element, or any member of
+     * one. Two declarations of one package have the same qualified name; an
+     * element is identified by its `symbolId`.
+     */
+    qualifiedName: string | null;
+
+    /**
      * Text to show for the element, as in the outline: its name; for an
      * anonymous element its declaration without a name (`: Engine`), else what
      * it connects (`a.p→b.p`), else its declaration as written (`decide`).

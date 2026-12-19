@@ -329,7 +329,9 @@ export class SysMLModelProvider {
             childrenOf.set(owner, list);
         }
 
-        return roots.map(s => this.symbolToElementDTO(s, childrenOf, lines, context));
+        // Every element of a document is in its language, so its names escape alike.
+        const { reservedKeywords } = this.documentManager.getLanguage(uri);
+        return roots.map(s => this.symbolToElementDTO(s, childrenOf, lines, context, reservedKeywords));
     }
 
     /**
@@ -341,13 +343,14 @@ export class SysMLModelProvider {
         childrenOf: Map<SysMLSymbol, SysMLSymbol[]>,
         lines: string[],
         context: ModelContext,
+        reservedKeywords: ReadonlySet<string>,
     ): SysMLElementDTO {
         // Build children recursively from the parent→children index
         const childSymbols = (childrenOf.get(symbol) ?? [])
             // B1: Filter phantom self-referencing package children
             .filter(c => c.symbolId !== symbol.symbolId);
         const children: SysMLElementDTO[] = childSymbols.map(c =>
-            this.symbolToElementDTO(c, childrenOf, lines, context),
+            this.symbolToElementDTO(c, childrenOf, lines, context, reservedKeywords),
         );
 
         // Build attributes
@@ -465,6 +468,7 @@ export class SysMLModelProvider {
             name: nameFields(symbol).name,
             ...(symbol.shortName !== undefined && { shortName: symbol.shortName }),
             ...declaredNamesOf(symbol),
+            qualifiedName: symbol.qualifiedName === undefined ? null : escapedQualifiedName(symbol.qualifiedName, reservedKeywords),
             displayName: displayName(symbol),
             symbolId: symbol.symbolId,
             range: this.rangeToDTO(symbol.range),
