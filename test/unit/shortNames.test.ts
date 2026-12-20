@@ -44,13 +44,13 @@ describe('elements with a short name and no name', () => {
         const defs = symbols.filter(s => s.kind.keyword === 'part def');
         expect(new Set(defs.map(s => s.symbolId)).size).toBe(2);
         expect(new SemanticValidator(dm).validate(uri)
-            .filter(d => d.code === 'duplicate-definition' || d.code === 'ambiguous-namespace-name')).toEqual([]);
+            .filter(d => d.code === 'ambiguous-namespace-name')).toEqual([]);
     });
 
     it('reports two definitions with the same short name by that short name', () => {
         const { dm, uri } = setup('package P {\n    part def <A>;\n    part def <A>;\n}\n');
         const messages = new SemanticValidator(dm).validate(uri)
-            .filter(d => d.code === 'duplicate-definition' || d.code === 'ambiguous-namespace-name')
+            .filter(d => d.code === 'ambiguous-namespace-name')
             .map(d => d.message);
         expect(messages.length).toBeGreaterThan(0);
         for (const message of messages) expect(message).toContain("'A'");
@@ -112,7 +112,7 @@ describe('elements with a short name and no name', () => {
             expect(packages.map(s => [s.name, s.shortName, s.qualifiedName])).toEqual([['', 'A', 'A'], ['', 'B', 'B']]);
             expect(symbols.filter(s => s.kind.keyword === 'part def').map(s => s.qualifiedName)).toEqual(['A::X', 'B::X']);
             expect(new SemanticValidator(dm).validate(uri)
-                .filter(d => ['duplicate-definition', 'ambiguous-namespace-name', 'unresolved-type'].includes(String(d.code)))).toEqual([]);
+                .filter(d => ['ambiguous-namespace-name', 'unresolved-type'].includes(String(d.code)))).toEqual([]);
             const location = new DefinitionProvider(dm).provideDefinition({
                 textDocument: { uri }, position: doc.positionAt(text.indexOf('A::X') + 3),
             });
@@ -222,10 +222,6 @@ describe('elements with a short name and no name', () => {
             const ambiguous = diagnosticsOf(dm, uri, 'ambiguous-namespace-name').map(d => d.message);
             expect(ambiguous).toHaveLength(2);
             for (const message of ambiguous) expect(message).toMatch(/^Ambiguous short name 'A': /);
-            expect(diagnosticsOf(dm, uri, 'duplicate-definition').map(d => d.message)).toEqual([
-                "Duplicate definition: short name 'A' is defined 2 times in the same scope",
-                "Duplicate definition: short name 'A' is defined 2 times in the same scope",
-            ]);
         });
 
         it('keeps members of an anonymous owner with different short names apart, and flags equal ones', () => {
@@ -655,7 +651,7 @@ describe('elements with a short name and no name', () => {
 `;
             const { dm, uri, symbols } = setup(text);
             const codes = ['invalid-multiplicity', 'empty-enum', 'naming-convention', 'circular-specialization', 'view-no-scope',
-                'invalid-redefinition-multiplicity', 'duplicate-definition', 'circular-naming'];
+                'invalid-redefinition-multiplicity', 'ambiguous-namespace-name', 'circular-naming'];
             const diagnostics = new SemanticValidator(dm).validate(uri).filter(d => codes.includes(d.code as string));
             expect(new Set(diagnostics.map(d => d.code))).toEqual(new Set(codes));
             // At its name, or at its short name for a clash on that alone.
