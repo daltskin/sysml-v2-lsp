@@ -19,6 +19,7 @@
 
 ### Fixed
 
+- An `import` in the body of an interface, action, state, calculation, constraint, requirement, concern, viewpoint, use case, analysis, verification or view (definition or usage), or of a KerML function, predicate, expression, boolean expression or invariant, makes the imported names visible to that element's members: they are no longer reported as `unresolved-type` (SysML 7.5.1, 8.2.2; KerML 8.2.5.7.1).
 - The body members of an assert constraint, an assumed or required constraint and a satisfy requirement are members of that element, not of the element around it: a redefinition there no longer makes its owner ambiguous (SysML 7.20.3, 7.21.2).
 - A satisfy requirement usage is a `satisfy` relationship from its parse tree: its requirement is the typing of its declaration (`satisfy requirement x : R`) or its shorthand reference, its source the `by` subject, else its owner (SysML 7.21.4, 7.26.2). It is reported once, and never for a usage without a requirement.
 - A negated satisfy requirement usage (`not satisfy`, `assert not satisfy`) is no `satisfy` relationship, and satisfies nothing: its requirement is reported as not satisfied (SysML 7.21.4, 7.20.3).
