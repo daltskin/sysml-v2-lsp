@@ -11,7 +11,7 @@ import { contextToRange, tokenToRange } from '../parser/positionUtils.js';
 import { conjugatePrefixKeywords, escapedName, joinQualifiedName, joinReference, scanQualifiedNames, splitFeatureChain, splitQualifiedName, unquoteName as decodeName } from '../utils/identUtils.js';
 import { ElementRegistry, type RegistryElement, type RegistryRelationship } from './elementRegistry.js';
 import { buildSymbolIndexes, NamespaceResolver, type SymbolIndexes } from './namespaceResolver.js';
-import { FilterExpr, ImportTarget, OwnedSpecialization, ReferenceChain, KerMLElementKind, SysMLSymbol, displayName, isAnonymous, isDefinition, isFlow, isPayloadFeature, isUsage as isUsageKind, memberNamesOf, SysMLElementKind, isKerMLClassifier, isKerMLFeature, isType, kindLanguage, referenceSubsettingOf, verifyingCaseOf } from './sysmlElements.js';
+import { FilterExpr, ImportTarget, OwnedSpecialization, ReferenceChain, WrittenReferenceChain, KerMLElementKind, SysMLSymbol, displayName, isAnonymous, isDefinition, isFlow, isPayloadFeature, isUsage as isUsageKind, memberNamesOf, SysMLElementKind, isKerMLClassifier, isKerMLFeature, isType, kindLanguage, referenceSubsettingOf, verifyingCaseOf } from './sysmlElements.js';
 
 // ── ruleIndex-based lookup tables ───────────────────────────────────
 // These replace the toLowerCase() + string-comparison chains with O(1)
@@ -1639,7 +1639,8 @@ export class SymbolTable {
         // is grammar-restricted to package bodies only.
         const importTargets = (isPackage || kind === KerMLElementKind.Namespace || isType(kind)) ? this.extractImportTargets(ctx) : undefined;
         const filterConditions = isPackage ? this.extractPackageFilterConditions(ctx) : undefined;
-        const connectorEnds = this.extractConnectorEnds(ctx, kind);
+        const connectorEndParts = this.extractConnectorEnds(ctx, kind);
+        const connectorEnds = connectorEndParts?.ends;
 
         return {
             name,
@@ -1649,6 +1650,7 @@ export class SymbolTable {
             ends: connectorEnds,
             endHeads: this.extractEndHeads(ctx, connectorEnds),
             endChains: connectorEnds && kind === SysMLElementKind.SuccessionAsUsage ? this.extractEndChains(ctx) : undefined,
+            endPaths: connectorEndParts?.paths,
             // A placeholder: the document's symbol IDs are assigned at the end of `build` (`ElementRegistry`).
             symbolId: '',
             shortName,
@@ -1678,6 +1680,7 @@ export class SymbolTable {
             target: transition?.target,
             flowDetails,
             flowEndHeads: isFlow(kind) ? this.extractFlowEndHeads(ctx) : undefined,
+            flowEndPaths: isFlow(kind) ? this.extractFlowEndPaths(ctx) : undefined,
             satisfaction,
             verification,
             requirementKind,
@@ -1861,6 +1864,14 @@ export class SymbolTable {
         this.collectDescendantRules(declaration, this.language.grammar.sysmlRule(SysMLv2Parser.RULE_messageEventMember), flowEnds);
         return flowEnds.map(end => this.findOwnHeaderRule(end, this.language.grammar.kermlRule(KerMLParser.RULE_flowEnd))
             ?? this.findOwnHeaderRule(end, this.language.grammar.sysmlRule(SysMLv2Parser.RULE_messageEvent)));
+    }
+
+    /** A flow's ends as feature chains as written (`writtenChainOf`); none for an end with a syntax error. */
+    private extractFlowEndPaths(ctx: ParserRuleContext): SysMLSymbol['flowEndPaths'] {
+        const ends = this.flowEndContexts(ctx);
+        if (!ends) return undefined;
+        const [source, target] = ends.map(flowEnd => flowEnd && !this.hasErrorNode(flowEnd) ? this.writtenChainOf(flowEnd) : undefined);
+        return { ...(source?.length ? { source } : {}), ...(target?.length ? { target } : {}) };
     }
 
     /** The head names of a flow's ends, read from their raw references (a port gives its part). */
@@ -2361,11 +2372,12 @@ export class SymbolTable {
     /**
      * A connection, interface, allocation, binding or succession usage's, or a
      * KerML connector's, binding connector's or succession's end reference paths, in declaration
-     * order, read from its own end part. Undefined for any other element, one
+     * order, read from its own end part, with their feature chains as written where they are
+     * written as end members. Undefined for any other element, one
      * without ends, or one with an end member that has a syntax error or lacks
      * its reference.
      */
-    private extractConnectorEnds(ctx: ParserRuleContext, kind: SysMLElementKind | KerMLElementKind): string[] | undefined {
+    private extractConnectorEnds(ctx: ParserRuleContext, kind: SysMLElementKind | KerMLElementKind): { ends: string[]; paths?: WrittenReferenceChain[] } | undefined {
         const g = this.language.grammar;
         // SysML 8.2.2.13.2 `BindingConnectorAsUsage`: its two `connectorEndMember`s are its own
         // children, never those of its declaration or body.
@@ -2380,18 +2392,18 @@ export class SymbolTable {
         if (ctx.ruleIndex === g.sysmlRule(SysMLv2Parser.RULE_actionBodyItem)) {
             // A bare `then` (SysML 7.17.4): from the action before it, to the node its behavior member declares.
             const flow = this.bareThenFlow(ctx);
-            return flow ? [flow.source, flow.target] : undefined;
+            return flow ? { ends: [flow.source, flow.target] } : undefined;
         }
         if (ctx.ruleIndex === g.sysmlRule(SysMLv2Parser.RULE_guardedSuccession)) {
             // SysML 7.17.5: the source is written after `first`, before the guard, and the target after `then`.
             const source = this.findRuleText(ctx, g.kermlRule(KerMLParser.RULE_featureChainMember));
             const target = this.shorthandTarget(ctx);
-            return source && target ? [source, target] : undefined;
+            return source && target ? { ends: [source, target] } : undefined;
         }
         if (ctx.ruleIndex === g.sysmlRule(SysMLv2Parser.RULE_actionTargetSuccession)) {
             const source = this.shorthandSources(ctx).get(ctx);
             const target = this.shorthandTarget(ctx);
-            return source && target ? [source, target] : undefined;
+            return source && target ? { ends: [source, target] } : undefined;
         }
         const endPartRule = kind === SysMLElementKind.ConnectionUsage || kind === SysMLElementKind.AllocationUsage
             ? g.sysmlRule(SysMLv2Parser.RULE_connectorPart)
@@ -2423,19 +2435,37 @@ export class SymbolTable {
     }
 
     /**
-     * The reference path of each end member, as written. Undefined when there is none, or when a
-     * member has a syntax error or lacks its reference, so no end takes the place of one written wrongly.
+     * The reference path of each end member, as written, and its feature chain. Undefined when there is none,
+     * or when a member has a syntax error or lacks its reference, so no end takes the place of one written wrongly.
      */
-    private endReferences(members: ParserRuleContext[]): string[] | undefined {
+    private endReferences(members: ParserRuleContext[]): { ends: string[]; paths: WrittenReferenceChain[] } | undefined {
         const g = this.language.grammar;
         const ends: string[] = [];
+        const paths: WrittenReferenceChain[] = [];
         for (const member of members) {
             const references: ParserRuleContext[] = [];
             this.collectDescendantRules(member, g.kermlRule(KerMLParser.RULE_ownedReferenceSubsetting), references);
             if (references.length === 0 || this.hasErrorNode(member)) return undefined;
             ends.push(this.referenceName(references[0].getText()));
+            paths.push(this.writtenChainOf(references[0]));
         }
-        return ends.length > 0 ? ends : undefined;
+        return ends.length > 0 ? { ends, paths } : undefined;
+    }
+
+    /**
+     * The feature chain a reference writes (SysML 7.6.6): each of its qualified names in order, one
+     * per feature, with its text and range. A flow end's flow feature, written after its reference
+     * (`a.b.out`), is its last: it redefines that feature of the reference (KerML 8.2.5.9.2, SysML
+     * 8.2.2.16 `FlowEnd`, `FlowFeatureRedefinition`).
+     */
+    private writtenChainOf(reference: ParserRuleContext): WrittenReferenceChain {
+        const names: ParserRuleContext[] = [];
+        this.collectDescendantRules(reference, this.language.grammar.kermlRule(KerMLParser.RULE_qualifiedName), names);
+        return names.map(name => {
+            const text = name.getText();
+            const [link] = this.referenceChainOf(text);
+            return { global: link?.global ?? false, names: link?.names ?? [], text, range: contextToRange(name) };
+        });
     }
 
     /**

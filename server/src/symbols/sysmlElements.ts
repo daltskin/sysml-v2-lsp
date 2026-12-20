@@ -195,6 +195,11 @@ export interface SysMLSymbol {
     /** A succession usage's two ends as feature chains, resolved by ID where they are used (SysML 7.6.1). */
     endChains?: (ReferenceChain | undefined)[];
     /**
+     * The feature chain of each end's reference as written, aligned with `ends`; absent for an
+     * element whose ends are not written as end members (a succession shorthand, a bare `then`).
+     */
+    endPaths?: WrittenReferenceChain[];
+    /**
      * The symbol's ID: a version 5 UUID derived from the project ID and the
      * element's name, or, without one, its declaration (see `RegistryIds`). The
      * same after a reload, but not the KerML `elementId`: a rename gives a new
@@ -300,6 +305,8 @@ export interface SysMLSymbol {
     flowDetails?: { itemType?: string; payloadDeclared?: boolean; source?: string; target?: string; isMessage?: boolean };
     /** The head names of a flow's ends, as `endHeads` (a port gives its part, a quoted name with a dot stays whole). */
     flowEndHeads?: { source?: string; target?: string };
+    /** Each of a flow's ends as a feature chain as written, its flow feature last (`a.b.out`); absent for an end with a syntax error. */
+    flowEndPaths?: { source?: WrittenReferenceChain; target?: WrittenReferenceChain };
     /**
      * The requirement a satisfy requirement usage satisfies, and its `by` subject, as written
      * (SysML 8.2.2.20, 7.21.4): the typing of its declaration, or its shorthand reference.
@@ -422,6 +429,12 @@ export function specializationLanguage(specialization: OwnedSpecialization): 'ke
 
 /** A reference as parsed: a feature chain of qualified names, each with its names and whether it is global (`$::`). */
 export type ReferenceChain = readonly { readonly global: boolean; readonly names: readonly string[] }[];
+
+/**
+ * A feature chain as written (SysML 7.6.6), one link per
+ * feature: each link's qualified name, its text as written and its range.
+ */
+export type WrittenReferenceChain = readonly { readonly global: boolean; readonly names: readonly string[]; readonly text: string; readonly range: Range }[];
 
 /**
  * A boolean filter-condition expression (§7.5.4), supporting the metadata

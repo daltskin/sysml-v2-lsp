@@ -365,6 +365,46 @@ export interface RelationshipDTO {
      * `::>`, `references`, `=>`, `crosses`, `:>>`, `redefines`, `specializes`).
      */
     notation?: string;
+
+    /**
+     * For a connection, binding, succession or flow: the feature
+     * chain its source end's reference writes (SysML 7.6.6, which records the
+     * path of features, not just the last), one hop per feature, in order
+     * (`a`, `b`, `c` for `a.b.c`). Its last hop is the end's element; for a
+     * flow end, the feature its flow feature redefines (KerML 8.2.5.9.2),
+     * and for a message end, the event it references (SysML 8.2.2.16).
+     * Absent where the end is not written as a reference (a succession
+     * shorthand). `source` stays the text as written.
+     */
+    sourcePath?: ReferencePathHopDTO[];
+
+    /** As `sourcePath`, for the target end. */
+    targetPath?: ReferencePathHopDTO[];
+}
+
+/** One hop of an end's feature chain (`RelationshipDTO.sourcePath`): one feature, as written and as resolved. */
+export interface ReferencePathHopDTO {
+    /** The hop's qualified name as written (`b`, `P::b`, `'b c'`). */
+    text: string;
+
+    /** Where the hop is written. */
+    range: RangeDTO;
+
+    /**
+     * How the hop resolves (SysML 7.6.6, KerML 8.2.3.5): `resolved`; `ambiguous`,
+     * when its name reaches more than one element; or `unresolved`, when it
+     * reaches no feature (KerML 7.3.4.6), such as a definition's name, as does
+     * every hop after one that is not resolved. A hop naming an alias resolves
+     * to the element the alias is for (KerML 7.2.5.2).
+     */
+    status: 'resolved' | 'unresolved' | 'ambiguous';
+
+    /**
+     * The `symbolId` of the declaration a resolved hop resolves to; absent for
+     * any other hop, never a guess, and for a standard library element, which
+     * has no `symbolId`.
+     */
+    targetId?: string;
 }
 
 // ---------------------------------------------------------------------------

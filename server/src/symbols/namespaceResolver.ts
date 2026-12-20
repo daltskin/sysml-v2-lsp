@@ -16,7 +16,7 @@
 import { canonicalUri, isSameDocumentUri } from '../utils/documentUri.js';
 import { conjugateBaseName, joinQualifiedName, scanFeaturePaths, splitQualifiedName } from '../utils/identUtils.js';
 import { ElementRegistry, RegistryElement, RegistryRelationship } from './elementRegistry.js';
-import { FilterExpr, ImportTarget, ReferenceChain, KerMLElementKind, SysMLSymbol, isAnonymous, isDefinition, isType, memberNamesOf, SysMLElementKind, getKind, isPayloadFeature, areIndistinguishable, conformsTo } from './sysmlElements.js';
+import { FilterExpr, ImportTarget, ReferenceChain, KerMLElementKind, SysMLSymbol, isAnonymous, isDefinition, isKerMLFeature, isType, isUsage, memberNamesOf, SysMLElementKind, getKind, isPayloadFeature, areIndistinguishable, conformsTo } from './sysmlElements.js';
 
 /**
  * The symbols of the workspace, indexed for the requests that search them by
@@ -656,22 +656,65 @@ export class NamespaceResolver {
      * among the previous feature's features, the rest among that one's members.
      */
     private resolveChain(from: SysMLSymbol, chain: ReferenceChain, indexes: SymbolIndexes): NameResolution {
+        const links = this.resolveChainLinks(from, chain, indexes);
+        // The chain resolves as far as its first link that does not.
+        return links.find(link => !link.symbol) ?? links[links.length - 1] ?? { ambiguous: false };
+    }
+
+    /**
+     * Each link of a feature chain written in `from`'s declaration, resolved as `resolveChain`
+     * resolves the chain, in order: one per feature. For a connector or flow end, `from` is the
+     * connector, whose owning namespace is the end reference's local namespace (KerML 8.2.3.5.2);
+     * each later link is resolved among the previous feature's public memberships (SysML 7.6.6).
+     * A link after one that is unresolved or ambiguous is unresolved, as there is no feature to
+     * look its name up in.
+     */
+    private resolveChainLinks(from: SysMLSymbol, chain: ReferenceChain, indexes: SymbolIndexes): NameResolution[] {
         const [first, ...rest] = chain;
+        if (!first) return [];
         const name = joinQualifiedName(first.names);
         const excluding = this.namedAfter(from);
-        let result = first.global
+        const links: NameResolution[] = [first.global
             ? this.resolveFrom(GLOBAL_NAMESPACE, name, indexes, excluding)
-            : this.resolveFrom(this.owningScope(from, indexes), name, indexes, excluding);
+            : this.resolveFrom(this.owningScope(from, indexes), name, indexes, excluding)];
         for (const link of rest) {
+            // A name that resolves to an alias is the alias's member element (KerML 7.2.5.2, 8.2.3.5.1).
+            const named = links[links.length - 1].symbol;
+            const previous = named && this.aliasedElementOf(named, indexes).symbol;
             const [feature, ...members] = link.names;
-            if (!result.symbol || feature === undefined) return result.symbol ? { ambiguous: false } : result;
-            result = this.resolveFeatureReference(result.symbol, feature, indexes);
+            if (!previous || feature === undefined) {
+                links.push({ ambiguous: false });
+                continue;
+            }
+            let result = this.resolveFeatureReference(previous, feature, indexes);
             for (const member of members) {
-                if (!result.symbol) return result;
+                if (!result.symbol) break;
                 result = this.resolveMemberReference(result.symbol, member, indexes);
             }
+            links.push(result);
         }
-        return result;
+        return links;
+    }
+
+    /**
+     * The features the links of a feature chain written in `from`'s declaration resolve to
+     * (`resolveChainLinks`), by ID: none for a link that is unresolved or ambiguous, never a guess,
+     * nor for one resolving to a standard library element, which has no ID. A link naming an alias
+     * is the element the alias is for (KerML 7.2.5.2). Each link must resolve to a feature
+     * (KerML 7.3.4.6), so one naming another element, such as a definition or a package, is
+     * unresolved, as is every link after it.
+     */
+    resolveChainPath(from: SysMLSymbol, chain: ReferenceChain, indexes: SymbolIndexes): { resolved: boolean; targetId?: string; ambiguous: boolean }[] {
+        let broken = false;
+        return this.resolveChainLinks(from, chain, indexes).map(link => {
+            if (broken) return { resolved: false, ambiguous: false };
+            const { symbol, ambiguous } = link.symbol ? this.aliasedElementOf(link.symbol, indexes) : link;
+            if (!symbol || !(isUsage(symbol.kind) || isKerMLFeature(symbol.kind))) {
+                broken = true;
+                return { resolved: false, ambiguous };
+            }
+            return { resolved: true, targetId: this.scopeOf(symbol, indexes)?.symbolId, ambiguous: false };
+        });
     }
 
     /**
