@@ -657,6 +657,38 @@ package Pipeline {
         expect(incoming.length).toBeGreaterThan(0);
         expect(incoming[0].from.name).toBe('mainFlow');
     });
+
+    it('should not take a succession on the same line as a typed usage for its caller', async () => {
+        const { CallHierarchyProvider } = await import('../../server/src/providers/callHierarchyProvider.js');
+        const { SymbolTable } = await import('../../server/src/symbols/symbolTable.js');
+        const text = `
+package Pipeline {
+    action def StepA { attribute x : Real; }
+    action mainFlow {
+        succession s first p then q; action c : StepA;
+    }
+}
+`;
+        const { dm, doc } = await setup(text);
+
+        const st = new SymbolTable();
+        st.build(doc.uri, dm.get(doc.uri)!);
+        const stepASym = st.findByName('StepA')[0];
+        expect(stepASym).toBeDefined();
+
+        const provider = new CallHierarchyProvider(dm);
+        const items = provider.prepareCallHierarchy({
+            textDocument: { uri: doc.uri },
+            position: {
+                line: stepASym.selectionRange.start.line,
+                character: stepASym.selectionRange.start.character,
+            },
+        });
+        expect(items).not.toBeNull();
+
+        const incoming = provider.provideIncomingCalls({ item: items![0] });
+        expect(incoming.map(call => call.from.name)).toEqual(['mainFlow']);
+    });
 });
 
 // ===================================================================

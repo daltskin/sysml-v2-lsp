@@ -16,7 +16,7 @@
 import { canonicalUri, isSameDocumentUri } from '../utils/documentUri.js';
 import { conjugateBaseName, joinQualifiedName, scanFeaturePaths, splitQualifiedName } from '../utils/identUtils.js';
 import { ElementRegistry, RegistryElement, RegistryRelationship } from './elementRegistry.js';
-import { FilterExpr, ImportTarget, ReferenceChain, KerMLElementKind, SysMLSymbol, isAnonymous, isDefinition, isType, memberNamesOf, SysMLElementKind, getKind, kindLanguage, isPayloadFeature } from './sysmlElements.js';
+import { FilterExpr, ImportTarget, ReferenceChain, KerMLElementKind, SysMLSymbol, isAnonymous, isDefinition, isType, memberNamesOf, SysMLElementKind, getKind, isPayloadFeature, areIndistinguishable, conformsTo } from './sysmlElements.js';
 
 /**
  * The symbols of the workspace, indexed for the requests that search them by
@@ -93,8 +93,9 @@ export function findConflictingDeclarations(indexes: SymbolIndexes): Map<SysMLSy
 /**
  * The declarations of the registry's elements that clash with another element
  * of the same namespace (KerML 8.3.2.4.3 `validateNamespaceDistinguishibility`),
- * with the names they clash on: two elements of one kind (kinds conforming
- * only to themselves here) sharing a name or short name (SysML 7.2.2), among
+ * with the names they clash on: two elements of indistinguishable kinds (one
+ * kind conforming to the other's, `areIndistinguishable`) sharing a name or
+ * short name (SysML 7.2.2), among
  * the members of one element, or the top-level elements of every document,
  * the root namespace of the workspace (SysML 7.5.5). A package is never in
  * conflict, since the same-named packages of a namespace are one element.
@@ -104,9 +105,11 @@ export function findConflicts(indexes: SymbolIndexes): Map<SysMLSymbol, Conflict
     if (cached) return cached;
     const { registry } = indexes;
     const conflicting = new Map<SysMLSymbol, Conflict>();
-    const add = (name: string, group: readonly RegistryElement[]) => {
-        const declarations = group.flatMap(element => [...registry.symbolsOf(element)]);
-        for (const s of declarations) {
+    // Records, for each declaration of `member`, the declarations it clashes with on `name`: its own peers
+    // only, not those that clash with another member of the group.
+    const add = (name: string, member: RegistryElement, peers: readonly RegistryElement[]) => {
+        const declarations = peers.flatMap(element => [...registry.symbolsOf(element)]);
+        for (const s of registry.symbolsOf(member)) {
             const found = conflicting.get(s);
             const declarationsByName = new Map(found?.declarationsByName);
             declarationsByName.set(name, [...new Set([...(declarationsByName.get(name) ?? []), ...declarations])]);
@@ -118,20 +121,26 @@ export function findConflicts(indexes: SymbolIndexes): Map<SysMLSymbol, Conflict
         }
     };
     const inspect = (members: readonly RegistryElement[]) => {
-        const byNameAndKind = new Map<string, Map<SysMLElementKind | KerMLElementKind, Set<RegistryElement>>>();
+        const byName = new Map<string, RegistryElement[]>();
         for (const member of members) {
             if (member.kind === KerMLElementKind.Package) continue;
             for (const name of new Set([member.name, member.shortName])) {
                 if (name === undefined) continue;
-                let byKind = byNameAndKind.get(name);
-                if (!byKind) byNameAndKind.set(name, byKind = new Map());
-                let group = byKind.get(member.kind);
-                if (!group) byKind.set(member.kind, group = new Set());
-                group.add(member);
+                const group = byName.get(name);
+                if (group) group.push(member);
+                else byName.set(name, [member]);
             }
         }
-        for (const [name, byKind] of byNameAndKind) {
-            for (const group of byKind.values()) if (group.size > 1) add(name, [...group]);
+        for (const [name, group] of byName) {
+            // Each member of the name with the others it clashes with, pairwise (KerML 8.3.2.4.3): a member
+            // is in conflict only with the members whose kinds clash with its own.
+            for (const member of group) {
+                const peers = group.filter(other => other !== member && clashOf(
+                    { kind: member.kind, pending: [...registry.symbolsOf(member)].some(isPendingName) },
+                    { kind: other.kind, pending: [...registry.symbolsOf(other)].some(isPendingName) },
+                ));
+                if (peers.length > 0) add(name, member, [member, ...peers]);
+            }
         }
     };
     inspect(registry.getRootIds().map(id => registry.getElement(id)!));
@@ -140,6 +149,27 @@ export function findConflicts(indexes: SymbolIndexes): Map<SysMLSymbol, Conflict
     }
     conflictsByIndexes.set(indexes, conflicting);
     return conflicting;
+}
+
+/** Whether a usage is named after the feature it references, and has no name of its own yet (KerML 8.2.3.5.1). */
+function isPendingName(symbol: SysMLSymbol): boolean {
+    return symbol.namingReference !== undefined && !symbol.namedByRedefinition;
+}
+
+/**
+ * Whether two members of one namespace clash on a name they share (KerML 8.3.2.4.3): the same kind,
+ * or indistinguishable kinds, neither of them a flow's payload (SysML 8.2.2.16) or a usage whose name is
+ * still pending (KerML 8.2.3.5.1). A payload is shadowed by a body member of its flow, and no clash.
+ */
+function clashOf(member: { kind: SysMLElementKind | KerMLElementKind; pending: boolean }, other: { kind: SysMLElementKind | KerMLElementKind; pending: boolean }): boolean {
+    if (member.kind === other.kind) return true;
+    if (isPayloadFeature(member.kind) !== isPayloadFeature(other.kind)) return false;
+    return !member.pending && !other.pending && areIndistinguishable(member.kind, other.kind);
+}
+
+/** The names `symbol` clashes on in `conflict`, its name and short name among them, in `memberNamesOf` order. */
+export function clashNamesOf(symbol: SysMLSymbol, conflict: Conflict): string[] {
+    return memberNamesOf(symbol).filter(name => conflict.declarationsByName.has(name));
 }
 
 /** URI path segments joined and percent-decoded for display, or left encoded when malformed. */
@@ -561,7 +591,8 @@ export class NamespaceResolver {
                 return { ambiguous: general?.ambiguous ?? false };
             }
             // A name that resolves to an alias is the alias's member element, not the alias (KerML 7.2.5.2, 8.2.3.5.1).
-            const general = this.resolveSegments(start, first.names, indexes, this.namedAfter(declaring), 'general').at(-1);
+            const keep = relationship.kind === 'typing' ? this.partTypeFilter(declaring) : undefined;
+            const general = this.resolveSegments(start, first.names, indexes, this.namedAfter(declaring), 'general', keep).at(-1);
             if (general?.symbol?.kind !== KerMLElementKind.Alias) return general ?? { ambiguous: false };
             return this.aliasedElementOf(general.symbol, indexes);
         }
@@ -955,11 +986,13 @@ export class NamespaceResolver {
      */
     private resolveSegments(
         start: NamespaceScope | undefined, names: readonly string[], indexes: SymbolIndexes,
-        excluding: SysMLSymbol | undefined, mode: ResolutionMode,
+        excluding: SysMLSymbol | undefined, mode: ResolutionMode, keep?: (symbol: SysMLSymbol) => boolean,
     ): NameResolution[] {
         const { steps, ambiguous, reached } = this.resolvePath(start, names, indexes, excluding, mode !== 'reference');
         if (ambiguous) return names.map(() => ({ ambiguous: true }));
-        const results = mode === 'general' ? steps.filter(step => step.symbol.kind !== KerMLElementKind.Package) : steps;
+        const found = mode === 'general' ? steps.filter(step => step.symbol.kind !== KerMLElementKind.Package) : steps;
+        // Several found types may be narrowed by a kind filter; what is left must be one.
+        const results = keep && found.length > 1 ? found.filter(step => keep(step.symbol)) : found;
         if (results.length > 1) return names.map(() => ({ ambiguous: true }));
         const segments: NameResolution[] = names.map((_, index) =>
             // Unresolved: each qualifier still the one element the name resolved to up to it, if one.
@@ -989,25 +1022,47 @@ export class NamespaceResolver {
     }
 
     /**
+     * The types a typing of `declaring` by the name `names` finds, before any kind filter: the
+     * types the name reaches from the namespace owning `declaring`, a package excluded. More than
+     * one is an ambiguous type, reported whether or not the filter then resolves it.
+     */
+    typeCandidates(declaring: SysMLSymbol, names: readonly string[], indexes: SymbolIndexes): SysMLSymbol[] {
+        const { steps } = this.resolvePath(this.owningScope(declaring, indexes), names, indexes, this.namedAfter(declaring), true);
+        return steps.map(step => step.symbol).filter(symbol => symbol.kind !== KerMLElementKind.Package);
+    }
+
+    /**
+     * The kind filter of a typing by a part usage: its item definitions include a part definition
+     * (SysML 8.3.11.3), so among several found types only part definitions can be its type.
+     * None for other usages.
+     */
+    private partTypeFilter(declaring: SysMLSymbol): ((symbol: SysMLSymbol) => boolean) | undefined {
+        return conformsTo(declaring.kind, SysMLElementKind.PartUsage) ? symbol => conformsTo(symbol.kind, SysMLElementKind.PartDef) : undefined;
+    }
+
+    /**
      * Whether a name can't be resolved to one of `candidates`, the members of
-     * one namespace by that name: two of them are of the same kind and owned
-     * by the same element, so indistinguishable there (KerML 8.3.2.4.3, kinds
-     * conforming only to themselves here), whether the name is either one's
+     * one namespace by that name: two of them are owned by the same element and
+     * of indistinguishable kinds, so indistinguishable there (KerML 8.3.2.4.3),
+     * whether the name is either one's
      * name or short name (SysML 7.2.2), and whether this namespace owns them
      * or inherits or imports them from that one.
      */
     private isAmbiguous(candidates: ResolvedMember[], indexes: SymbolIndexes): boolean {
-        const seen = new Map<string, SysMLSymbol>();
-        for (const { symbol } of candidates) {
+        const members: { symbol: SysMLSymbol; element: RegistryElement }[] = [];
+        // A flow's payload that a body member of the flow shadows is not a clash with it (SysML 8.2.2.16).
+        for (const { symbol } of withoutShadowedPayload(candidates)) {
             const element = this.scopeOf(symbol, indexes);
             if (!element || element.kind === KerMLElementKind.Package) continue;
-            // Top-level elements, of every document, are owned by the one root namespace.
-            const key = `${element.ownerId ?? ''}\0${kindLanguage(element.kind)}\0${getKind(element.kind)}`;
-            const other = seen.get(key);
-            if (other && other !== symbol) return true;
-            seen.set(key, symbol);
+            members.push({ symbol, element });
         }
-        return false;
+        // Top-level elements, of every document, are owned by the one root namespace (`ownerId` undefined).
+        return members.some((member, index) => members.slice(index + 1).some(other => other.symbol !== member.symbol
+            && other.element.ownerId === member.element.ownerId
+            && clashOf(
+                { kind: member.element.kind, pending: isPendingName(member.symbol) },
+                { kind: other.element.kind, pending: isPendingName(other.symbol) },
+            )));
     }
 
     /**
@@ -1228,17 +1283,28 @@ export class NamespaceResolver {
 
     /** The generals of `type` through its own specializations, and with `standalone` also through those declared on their own. */
     private generalsThrough(type: SysMLSymbol, indexes: SymbolIndexes, standalone: boolean): SysMLSymbol[] {
+        const generals: (SysMLSymbol | undefined)[] = this.specializationsOf(type, indexes, standalone)
+            .map(relationship => this.targetSymbolOf(relationship, indexes));
+        if (type.namingReference !== undefined && !type.namedByRedefinition) generals.push(this.resolveNamingFeature(type, indexes));
+        return [...new Set(generals.filter((general): general is SysMLSymbol => general !== undefined))];
+    }
+
+    /** The specializations of `type`: its own, and with `standalone` also those declared on their own. */
+    private specializationsOf(type: SysMLSymbol, indexes: SymbolIndexes, standalone: boolean): RegistryRelationship[] {
         const element = this.scopeOf(type, indexes);
-        const generals: (SysMLSymbol | undefined)[] = [];
         const declaredOnTheirOwn = standalone && element ? this.cacheOf(indexes).standaloneBySpecific.get(element.symbolId) ?? [] : [];
         const owned = (element?.ownedRelationshipIds ?? []).map(id => indexes.registry.getRelationship(id))
             .filter(relationship => relationship?.specific === undefined);
-        for (const relationship of [...owned, ...declaredOnTheirOwn]) {
-            if (!relationship || relationship.kind === 'import') continue;
-            generals.push(this.targetSymbolOf(relationship, indexes));
-        }
-        if (type.namingReference !== undefined && !type.namedByRedefinition) generals.push(this.resolveNamingFeature(type, indexes));
-        return [...new Set(generals.filter((general): general is SysMLSymbol => general !== undefined))];
+        return [...owned, ...declaredOnTheirOwn]
+            .filter((relationship): relationship is RegistryRelationship => relationship !== undefined && relationship.kind !== 'import');
+    }
+
+    /**
+     * Whether a specialization `type` declares names more than one element (`resolveTarget`). `generalsOf` leaves
+     * such a general out, so a consumer that must not guess among them asks this first.
+     */
+    hasAmbiguousGeneral(type: SysMLSymbol, indexes: SymbolIndexes): boolean {
+        return this.specializationsOf(type, indexes, false).some(relationship => this.resolveTarget(relationship, indexes).ambiguous);
     }
 
     /**

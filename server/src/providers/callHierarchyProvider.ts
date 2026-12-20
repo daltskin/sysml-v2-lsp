@@ -10,7 +10,7 @@ import {
     Position,
 } from 'vscode-languageserver/node';
 import { DocumentManager } from '../documentManager.js';
-import { displayName, getKind, SysMLSymbol, SysMLElementKind, KerMLElementKind } from '../symbols/sysmlElements.js';
+import { displayName, getKind, isSuccession, SysMLSymbol, SysMLElementKind, KerMLElementKind } from '../symbols/sysmlElements.js';
 
 /** The kinds whose keyword names an action, a state or a calculation (SysML 8.3.16, 8.3.18, 8.3.23). */
 const ACTION_KINDS: ReadonlySet<SysMLElementKind | KerMLElementKind> = new Set([SysMLElementKind.ActionDef, SysMLElementKind.ActionUsage, SysMLElementKind.PerformActionUsage]);
@@ -254,6 +254,8 @@ export class CallHierarchyProvider {
         const candidates: { sym: SysMLSymbol; size: number }[] = [];
 
         for (const sym of symbols) {
+            // A succession orders usages, it does not call them: it never encloses a call.
+            if (isSuccession(sym.kind)) continue;
             const r = sym.range;
             if (line >= r.start.line && line <= r.end.line) {
                 candidates.push({ sym, size: r.end.line - r.start.line });

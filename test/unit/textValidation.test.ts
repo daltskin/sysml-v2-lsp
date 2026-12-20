@@ -331,7 +331,6 @@ describe('TextValidationProvider', () => {
                 expect(diagnostics).toEqual(own);
                 expect(codes(diagnostics)).toContain('unresolved-type');
                 expect(codes(diagnostics)).not.toContain('ambiguous-namespace-name');
-                expect(codes(diagnostics)).not.toContain('duplicate-definition');
 
                 expect(dm.getText(uri)).toBe(text);
                 expect(dm.getVersion(uri)).toBe(1);

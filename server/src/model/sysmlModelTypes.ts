@@ -161,6 +161,7 @@ export interface SysMLElementDTO {
      *   'constraint', 'constraint def',
      *   'requirement constraint',
      *   'assert constraint', 'satisfy requirement',
+     *   'objective', 'verify requirement',
      *   'use case', 'use case def',
      *   'attribute', 'attribute def',
      *   'connection', 'connection def',
@@ -176,7 +177,7 @@ export interface SysMLElementDTO {
      *   'metadata def',
      *   'rendering', 'rendering def',
      *   'case', 'case def',
-     *   'analysis case def', 'verification case def',
+     *   'analysis case def', 'verification def',
      *   'unknown'
      * KerML elements have their KerML keyword ('classifier', 'feature', 'flow', …);
      * `language` tells the kinds of the two languages apart.
@@ -414,6 +415,8 @@ export interface ActivityActionDTO {
     subActions?: ActivityActionDTO[];
     isDefinition?: boolean;
     range?: RangeDTO;
+    /** The `symbolId` of the element this action is, when it is a declared element; nodes are told apart by it. */
+    symbolId?: string;
     /** The owning element's name, else its short name; text only, see `parentId`. */
     parent?: string;
     /** The `symbolId` of the element owning this action; read its names from that element. */
@@ -440,6 +443,10 @@ export interface DecisionNodeDTO {
 export interface ControlFlowDTO {
     from: string;
     to: string;
+    /** The `symbolId` of the action `from` names, when a succession end reaches one by ID. */
+    fromId?: string;
+    /** The `symbolId` of the action `to` names, when a succession end reaches one by ID. */
+    toId?: string;
     condition?: string;
     guard?: string;
     range: RangeDTO;
@@ -501,6 +508,8 @@ export interface SemanticDiagnosticDTO {
     elementName: string;
     /** The `symbolId` of the element the diagnostic is about. */
     id?: string;
+    /** The names the element clashes on, for an `ambiguous-namespace-name` diagnostic: its name, its short name, or both. */
+    clashNames?: string[];
     relatedInfo?: {
         message: string;
         location?: RangeDTO;

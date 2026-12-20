@@ -37,7 +37,7 @@ describe('element kinds by defining language', () => {
         }
     });
 
-    it('keeps kinds apart across the languages by identity, though two keywords are the same', () => {
+    it('keeps kinds apart across the languages by identity, though keywords can be the same', () => {
         const kinds: (SysMLElementKind | KerMLElementKind)[] = [...Object.values(KerMLElementKind), ...Object.values(SysMLElementKind)];
         expect(new Set(kinds).size).toBe(kinds.length);
         // KerML's Flow and SysML's FlowUsage are both written `flow` (KerML 8.3.4.9, SysML 8.3.15).
@@ -47,13 +47,17 @@ describe('element kinds by defining language', () => {
         expect(getKind(KerMLElementKind.SuccessionFlow)).toBe(getKind(SysMLElementKind.SuccessionFlowUsage));
         expect(toMetaclassName(KerMLElementKind.Flow)).toBe('Flow');
         expect(toMetaclassName(SysMLElementKind.FlowUsage)).toBe('FlowUsage');
-        // Within one language, each keyword names one kind; only these two keywords occur in both.
+        // KerML's Succession (KerML 8.2.5.5.3) and SysML's SuccessionAsUsage (SysML 8.3.13.6) are both written `succession`.
+        expect(getKind(KerMLElementKind.Succession)).toBe(getKind(SysMLElementKind.SuccessionAsUsage));
+        expect<SysMLElementKind | KerMLElementKind>(KerMLElementKind.Succession).not.toBe(SysMLElementKind.SuccessionAsUsage);
+        expect(toMetaclassName(SysMLElementKind.SuccessionAsUsage)).toBe('SuccessionAsUsage');
+        // Within one language, each keyword names one kind; only these keywords occur in both.
         for (const language of ['kerml', 'sysml']) {
             const keywords = kinds.filter(k => kindLanguage(k) === language).map(k => k.keyword);
             expect(new Set(keywords).size, language).toBe(keywords.length);
         }
         const shared = kinds.filter(k => kindLanguage(k) === 'kerml' && kinds.some(o => kindLanguage(o) === 'sysml' && o.keyword === k.keyword));
-        expect(shared).toEqual([KerMLElementKind.Flow, KerMLElementKind.SuccessionFlow]);
+        expect(shared).toEqual([KerMLElementKind.BindingConnector, KerMLElementKind.Succession, KerMLElementKind.Flow, KerMLElementKind.SuccessionFlow]);
     });
 
     it('keeps SysML definitions and usages apart from KerML classifiers and features', () => {
@@ -344,11 +348,9 @@ describe('case definitions and case usages (SysML 7.22, 8.2.2.22)', () => {
     case c : Unknown;
     case def D;
     case def D;
-}`, ['unresolved-type', 'ambiguous-namespace-name', 'duplicate-definition'])).toEqual([
+}`, ['unresolved-type', 'ambiguous-namespace-name'])).toEqual([
             'ambiguous-namespace-name 2:D',
             'ambiguous-namespace-name 3:D',
-            'duplicate-definition 2:D',
-            'duplicate-definition 3:D',
             'unresolved-type 1:c',
         ]);
     });
@@ -366,8 +368,8 @@ describe('case definitions and case usages (SysML 7.22, 8.2.2.22)', () => {
             'Demo package',
             'Demo::AD analysis case def',
             'Demo::a analysis case',
-            'Demo::VD verification case def',
-            'Demo::v verification case',
+            'Demo::VD verification def',
+            'Demo::v verification',
             'Demo::UD use case def',
             'Demo::u use case',
         ]);
@@ -651,5 +653,18 @@ package T {
         expect(new SemanticValidator(dm).validate(uri)
             .filter(d => d.code === 'unresolved-type')
             .map(d => `${d.code} ${d.range.start.line}:${doc.getText(d.range)}`)).toEqual(['unresolved-type 1:r']);
+    });
+});
+
+describe('kinds sharing a metaclass (SysML 7.22.2, 7.24.2)', () => {
+    it('gives every kind of one metaclass the same generals, so the kind kept for the metaclass decides no conformance', () => {
+        const kinds: Array<SysMLElementKind | KerMLElementKind> = [...Object.values(SysMLElementKind), ...Object.values(KerMLElementKind)];
+        const byMetaclass = new Map<string, Array<SysMLElementKind | KerMLElementKind>>();
+        for (const kind of kinds) byMetaclass.set(kind.metaclass, [...(byMetaclass.get(kind.metaclass) ?? []), kind]);
+        for (const [metaclass, group] of byMetaclass) {
+            for (const kind of group) {
+                expect(kind.generals, `${kind.keyword} (${metaclass})`).toEqual(group[0].generals);
+            }
+        }
     });
 });

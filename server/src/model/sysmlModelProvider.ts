@@ -12,9 +12,9 @@ import { analyseComplexity, type ComplexityReport } from '../analysis/complexity
 import { DocumentManager } from '../documentManager.js';
 import { getLibraryPackageNames } from '../library/libraryIndex.js';
 import type { Declaration } from '../symbols/elementRegistry.js';
-import { describeConflictingDeclarations, findConflicts, otherDeclarations } from '../symbols/namespaceResolver.js';
+import { clashNamesOf, describeConflictingDeclarations, findConflicts, otherDeclarations } from '../symbols/namespaceResolver.js';
 import { describeNamingIssue, SymbolTable } from '../symbols/symbolTable.js';
-import { OwnedSpecialization, KerMLElementKind, SysMLSymbol, ambiguityLabel, clashRange, declaredNamesOf, isDefinition, memberNamesOf, displayName, isAnonymous, isFlow, isUsage, nameText, toMetaclassName, SysMLElementKind, getKind, specializationLanguage } from '../symbols/sysmlElements.js';
+import { OwnedSpecialization, KerMLElementKind, SysMLSymbol, ambiguityLabel, clashRange, declaredNamesOf, isDefinition, displayName, ReferenceChain, isAnonymous, isFlow, isUsage, nameText, toMetaclassName, SysMLElementKind, getKind, specializationLanguage, referenceSubsettingOf, verifyingCaseOf } from '../symbols/sysmlElements.js';
 import { resolveTypeName } from '../symbols/typeResolution.js';
 
 import type {
@@ -36,7 +36,7 @@ import type {
     SysMLModelScope,
 } from './sysmlModelTypes.js';
 
-import { escapedQualifiedName, isIdentPart as isWordChar, stripComments } from '../utils/identUtils.js';
+import { escapedQualifiedName, isIdentPart as isWordChar } from '../utils/identUtils.js';
 
 /**
  * Maps SysML v2 control-node element kinds to their activity-diagram node type.
@@ -157,9 +157,16 @@ function readWordAfterKeyword(text: string, afterPos: number, allowDots = false)
 }
 
 
+/** Whether a kind is an action an activity diagram shows as a node: an action definition or usage, or a perform action (SysML 7.17.2). */
+function isActionNodeKind(kind: SysMLElementKind | KerMLElementKind): boolean {
+    return kind === SysMLElementKind.ActionDef || kind === SysMLElementKind.ActionUsage || kind === SysMLElementKind.PerformActionUsage;
+}
+
 /** An element's name and, when it has one, its short name, as DTO fields (KerML 8.3.2.1.2). */
 function nameFields(symbol: SysMLSymbol): { name: string; shortName?: string } {
-    return symbol.shortName !== undefined ? { name: symbol.name, shortName: symbol.shortName } : { name: symbol.name };
+    // An anonymous element has no declared name (KerML 8.3.2.1.2); its display name is shown instead.
+    const name = symbol.name;
+    return symbol.shortName !== undefined ? { name, shortName: symbol.shortName } : { name };
 }
 
 /** What a document's model reads from the element registry (`SysMLModelProvider.modelContext`). */
@@ -174,6 +181,10 @@ interface ModelContext {
     subjectIdOf(symbol: SysMLSymbol): string | undefined;
     /** The `symbolId` of the requirement a satisfy requirement usage satisfies (`SymbolTable.satisfiedRequirementIdOf`). */
     satisfiedRequirementIdOf(symbol: SysMLSymbol): string | undefined;
+    /** The `symbolId` of the requirement a verify requirement usage verifies (`SymbolTable.verifiedRequirementIdOf`). */
+    verifiedRequirementIdOf(symbol: SysMLSymbol): string | undefined;
+    /** The subject a case inherits from the types it specializes, in any document (`SymbolTable.inheritedSubjectOf`). */
+    inheritedSubjectOf(symbol: SysMLSymbol): SysMLSymbol | undefined;
     /** The declarations of the element `symbol` is a declaration of, when it has more than one. */
     declarationsOf(symbol: SysMLSymbol): readonly Declaration[] | undefined;
 }
@@ -445,7 +456,7 @@ export class SysMLModelProvider {
         const relationships: RelationshipDTO[] = [];
 
         relationships.push(...this.specializationRelationships(symbol, context));
-        const connectorRelationship = this.kermlConnectorRelationship(symbol);
+        const connectorRelationship = this.connectorRelationship(symbol);
         if (connectorRelationship) relationships.push(connectorRelationship);
         const flowRelationship = this.flowRelationship(symbol);
         if (flowRelationship) relationships.push(flowRelationship);
@@ -453,7 +464,7 @@ export class SysMLModelProvider {
         return {
             type: getKind(symbol.kind),
             language: symbol.language,
-            name: symbol.name,
+            name: nameFields(symbol).name,
             ...(symbol.shortName !== undefined && { shortName: symbol.shortName }),
             ...declaredNamesOf(symbol),
             displayName: displayName(symbol),
@@ -483,7 +494,9 @@ export class SysMLModelProvider {
             return {
                 type: kind,
                 language: specializationLanguage(specialization),
-                source: specific ? specific.target : nameText(symbol),
+                // An anonymous succession is named by its ends, as it is shown (`a1→a2`).
+                source: specific ? specific.target
+                    : nameText(symbol) || (symbol.kind === SysMLElementKind.SuccessionAsUsage ? displayName(symbol) : ''),
                 ...(sourceId !== undefined ? { sourceId } : {}),
                 target,
                 ...(targetId !== undefined ? { targetId } : {}),
@@ -521,6 +534,8 @@ export class SysMLModelProvider {
             },
             subjectIdOf: symbol => symbolTable.satisfyingFeatureIdOf(symbol),
             satisfiedRequirementIdOf: symbol => symbolTable.satisfiedRequirementIdOf(symbol),
+            verifiedRequirementIdOf: symbol => symbolTable.verifiedRequirementIdOf(symbol),
+            inheritedSubjectOf: symbol => symbolTable.inheritedSubjectOf(symbol),
             declarationsOf: symbol => {
                 const declarations = registry.elementOf(symbol)?.declarations;
                 return declarations && declarations.length > 1 ? declarations : undefined;
@@ -529,14 +544,15 @@ export class SysMLModelProvider {
     }
 
     /**
-     * A KerML connector's, binding connector's or succession's relationship
-     * between its two ends, as written (KerML 8.2.5.5). None for one with
-     * another number of ends: a relationship has one source and one target.
+     * A KerML connector's, binding connector's or succession's, or a SysML
+     * binding's or succession usage's, relationship between its two ends, as written
+     * (KerML 8.2.5.5, SysML 8.2.2.13.2, 8.3.13.6).
+     * None for one with another number of ends: a relationship has one source and one target.
      */
-    private kermlConnectorRelationship(symbol: SysMLSymbol): RelationshipDTO | undefined {
+    private connectorRelationship(symbol: SysMLSymbol): RelationshipDTO | undefined {
         const type = symbol.kind === KerMLElementKind.Connector ? 'connection'
-            : symbol.kind === KerMLElementKind.BindingConnector ? 'binding'
-                : symbol.kind === KerMLElementKind.Succession ? 'succession'
+            : symbol.kind === KerMLElementKind.BindingConnector || symbol.kind === SysMLElementKind.BindingConnectorAsUsage ? 'binding'
+                : symbol.kind === KerMLElementKind.Succession || symbol.kind === SysMLElementKind.SuccessionAsUsage ? 'succession'
                     : undefined;
         if (!type || symbol.ends?.length !== 2) return undefined;
         return {
@@ -547,6 +563,65 @@ export class SysMLModelProvider {
             ...(type === 'connection' ? { name: symbol.name } : {}),
             symbolId: symbol.symbolId,
         };
+    }
+
+    /**
+     * The flows of the succession flows among an action's children, `succession flow from a to b;` (SysML 8.3.13.6).
+     * Their ends are the elements' head names, as the flow of a port is its part's flow. The successions themselves
+     * are the owner's control flows.
+     */
+    private successionFlowUsageFlows(children: SysMLSymbol[]): { from: string; to: string }[] {
+        const flows: { from: string; to: string }[] = [];
+        for (const child of children) {
+            if (child.kind === SysMLElementKind.SuccessionFlowUsage && child.flowDetails?.source && child.flowDetails.target) {
+                const details = child.flowDetails;
+                const from = child.flowEndHeads?.source ?? details.source;
+                const to = child.flowEndHeads?.target ?? details.target;
+                if (from !== undefined && to !== undefined) flows.push({ from, to });
+            }
+        }
+        return flows;
+    }
+
+    /**
+     * The `done` flow of each named merge node (`merge m;`) that no succession leaves (SysML 7.17.3,
+     * 7.17.4). The flows into a merge node are its successions', not a decision's branches' as a whole.
+     */
+    private mergeFlows(
+        children: SysMLSymbol[],
+        owner: SysMLSymbol,
+        succession: { from: string; to: string }[],
+    ): { from: string; to: string }[] {
+        const flows: { from: string; to: string }[] = [];
+        for (const child of children) {
+            if (child.kind !== SysMLElementKind.MergeNode || isAnonymous(child)) continue;
+            const name = nameText(child);
+            // A merge with an outgoing succession flow (SysML 8.3.13.6) does not fall through to done.
+            const leaves = (owner.controlFlows ?? []).some(flow => flow.source === name)
+                || succession.some(flow => flow.from === name);
+            if (!leaves) flows.push({ from: name, to: 'done' });
+        }
+        return flows;
+    }
+
+    /**
+     * The `start` flow to each action no shorthand targets, and the flow from each target no shorthand
+     * leaves to `done` (SysML 7.17.4: every action inherits `start` and `done`).
+     */
+    private startAndDoneFlows(chain: { source: string; target: string }[], declared: ReadonlySet<string>): { from: string; to: string }[] {
+        if (chain.length === 0) return [];
+        const targeted = new Set(chain.map(flow => flow.target));
+        const sourced = new Set(chain.map(flow => flow.source));
+        // `start` and `done` name the initial and final nodes, unless the owner declares an action of that
+        // name: then it is that action, which gets its own start or done flow like any other.
+        const isInitial = (name: string): boolean => name === 'start' && !declared.has(name);
+        const isFinal = (name: string): boolean => name === 'done' && !declared.has(name);
+        const entries = [...new Set(chain.map(flow => flow.source).filter(name => !isInitial(name) && !targeted.has(name)))];
+        const exits = [...new Set(chain.map(flow => flow.target).filter(name => !isFinal(name) && !sourced.has(name)))];
+        const flows: { from: string; to: string }[] = [];
+        for (const entry of entries) flows.push({ from: 'start', to: entry });
+        for (const exit of exits) flows.push({ from: exit, to: 'done' });
+        return flows;
     }
 
     private flowRelationship(symbol: SysMLSymbol): RelationshipDTO | undefined {
@@ -587,6 +662,11 @@ export class SysMLModelProvider {
     ): RelationshipDTO[] {
         const symbols = symbolTable.getSymbolsForUri(uri);
         const symbolsById = new Map(symbols.map(s => [s.symbolId, s] as const));
+        // The first subject usage of each owner: the subject of a verification case (SysML 7.24.2).
+        const subjectByOwner = new Map<string, SysMLSymbol>();
+        for (const s of symbols) {
+            if (s.kind === SysMLElementKind.SubjectUsage && s.parentId && !subjectByOwner.has(s.parentId)) subjectByOwner.set(s.parentId, s);
+        }
         const relationships: RelationshipDTO[] = [];
 
         for (const symbol of symbols) {
@@ -616,7 +696,7 @@ export class SysMLModelProvider {
                 }
             }
 
-            const connectorRelationship = this.kermlConnectorRelationship(symbol);
+            const connectorRelationship = this.connectorRelationship(symbol);
             if (connectorRelationship) relationships.push(connectorRelationship);
 
             // Flows retain their parsed endpoints and payload type even when
@@ -653,27 +733,18 @@ export class SysMLModelProvider {
                 }
             }
 
-            // Scan for relationship keywords in the element text
-            const elementText = this.getElementText(symbol, lines);
-            const additionalRels = this.extractKeywordRelationships(symbol, elementText);
-            relationships.push(...additionalRels);
-
             // A satisfy requirement usage (SysML 7.21.4): its requirement, from its
             // parse tree; its source, the `by` subject, else the usage's owner.
             const satisfy = this.satisfyRelationship(symbol, symbolsById, context);
             if (satisfy) relationships.push(satisfy);
-        }
 
-        // Scan for standalone satisfy/verify statements that aren't part of any
-        // symbol (e.g. top-level `satisfy X by Y;` inside a package).
-        const fullText = lines.join('\n');
-        const standaloneSatisfy = this.extractStandaloneSatisfyVerify(stripComments(fullText));
-        for (const rel of standaloneSatisfy) {
-            // Avoid duplicates — only add if not already present
-            const isDup = relationships.some(
-                r => r.type === rel.type && r.source === rel.source && r.target === rel.target,
-            );
-            if (!isDup) relationships.push(rel);
+            // A verify requirement usage (SysML 7.24.2): its requirement, from its parse tree.
+            const verify = this.verifyRelationship(symbol, symbolsById, context);
+            if (verify) relationships.push(verify);
+
+            // The subject binding of an objective and of a verify usage (SysML 7.24.2).
+            const binding = this.verificationSubjectBinding(symbol, symbolsById, subjectByOwner, context);
+            if (binding) relationships.push(binding);
         }
 
         return relationships;
@@ -1014,21 +1085,24 @@ export class SysMLModelProvider {
         const diagrams: ActivityDiagramDTO[] = [];
 
         for (const symbol of symbols) {
-            // D2: Include both ActionDef and ActionUsage with child actions
-            if (symbol.kind !== SysMLElementKind.ActionDef &&
-                symbol.kind !== SysMLElementKind.ActionUsage) {
+            // D2: Include ActionDef and action usages, perform actions among them, with child actions
+            if (!isActionNodeKind(symbol.kind)) {
                 continue;
             }
 
             const children = this.getChildSymbols(symbol, symbolTable);
             const hasChildActions = children.some(c =>
-                c.kind === SysMLElementKind.ActionUsage || c.kind === SysMLElementKind.ActionDef
-                || CONTROL_NODE_TYPE.has(c.kind),
+                isActionNodeKind(c.kind) || CONTROL_NODE_TYPE.has(c.kind),
             );
 
             // For action usages, only include if they have child actions
             // (simple leaf actions like `action mount;` are not diagrams)
-            if (symbol.kind === SysMLElementKind.ActionUsage && !hasChildActions) {
+            if (symbol.kind !== SysMLElementKind.ActionDef && !hasChildActions) {
+                continue;
+            }
+            // A perform action gets a diagram only with successions in its body (SysML 7.17.2); its child
+            // actions alone do not make one. Action usages keep the child-action rule above.
+            if (symbol.kind === SysMLElementKind.PerformActionUsage && !symbol.controlFlows?.length) {
                 continue;
             }
 
@@ -1041,45 +1115,43 @@ export class SysMLModelProvider {
                 const childText = this.getElementText(child, lines);
 
                 const controlType = CONTROL_NODE_TYPE.get(child.kind);
-                // An unnamed control node (`decide;`) is taken from the action's text below
-                // (D1), under the name its flows refer to (`decide`).
-                if (controlType !== undefined && isAnonymous(child)) continue;
-                if (child.kind === SysMLElementKind.ActionUsage ||
-                    child.kind === SysMLElementKind.ActionDef ||
+                // An unnamed decision (`decide;`) is taken from the action's text below (D1), under the name
+                // its flows refer to (`decide`). An unnamed fork, join or merge is listed under its keyword.
+                if (controlType === 'decision' && isAnonymous(child)) continue;
+                // `perform a;` names an action of this diagram (SysML 7.17.2): `a` is its node, and a second node
+                // with the same name would make a flow to it ambiguous. A perform action with successions of its own keeps its node.
+                const performedId = child.controlFlows?.length ? undefined : symbolTable.performedActionIdOf(child);
+                if (performedId !== undefined && children.some(c => c.symbolId === performedId && isActionNodeKind(c.kind))) continue;
+                if (isActionNodeKind(child.kind) ||
                     controlType !== undefined) {
-                    // Determine action node type. Prefer the authoritative element
-                    // kind — fork/join/merge/decide are distinct SysML v2 control
-                    // nodes emitted by the parser — and only fall back to text
-                    // inspection for plain actions written with control keywords.
-                    let actionType = controlType ?? 'action';
-                    if (controlType === undefined) {
-                        const lowerText = childText.toLowerCase();
-                        if (lowerText.includes('fork')) actionType = 'fork';
-                        else if (lowerText.includes('join')) actionType = 'join';
-                        else if (lowerText.includes('merge')) actionType = 'merge';
-                        else if (lowerText.includes('decide')) actionType = 'decision';
-                    }
+                    // The node type is the element kind: fork, join, merge and decision nodes are their own
+                    // kinds (SysML 7.17.3), and any other action is an action, whatever words its text holds.
+                    const actionType = controlType ?? 'action';
 
                     const subActions = this.getChildSymbols(child, symbolTable)
-                        .filter(c => c.kind === SysMLElementKind.ActionUsage || c.kind === SysMLElementKind.ActionDef)
+                        .filter(c => isActionNodeKind(c.kind))
                         .map(c => this.symbolToActionDTO(c, symbolTable, lines));
 
                     actions.push({
                         ...nameFields(child),
+                        // An unnamed fork, join or merge is named by its keyword, as its flows refer to it.
+                        ...(controlType !== undefined && isAnonymous(child) ? { name: controlType } : {}),
                         type: actionType,
                         kind: actionType,
                         isDefinition: child.kind === SysMLElementKind.ActionDef,
                         range: this.rangeToDTO(child.range),
                         parent: nameText(symbol),
                         parentId: child.parentId,
+                        symbolId: child.symbolId,
                         // As before: each sub-action's name, else its short name; `subActions` has both.
                         children: subActions.map(a => a.name || a.shortName || ''),
                         subActions: subActions.length > 0 ? subActions : undefined,
                     });
 
-                    // Decision nodes
-                    if (actionType === 'decision') {
-                        const branches = this.extractDecisionBranches(child, lines);
+                    // Decision nodes: only a parsed decision node has branches (a plain action is
+                    // not a decision, whatever words its text holds).
+                    if (controlType === 'decision') {
+                        const branches = this.decisionBranches(nameText(child), symbol);
                         decisions.push({
                             ...nameFields(child),
                             condition: '',
@@ -1107,55 +1179,82 @@ export class SysMLModelProvider {
             // Prefer grammar-derived explicit successions. Retain text
             // extraction for shorthand forms that do not have a standalone
             // succession parse node.
-            const parsedFlows: ControlFlowDTO[] = symbol.controlFlows?.map(flow => ({
-                from: flow.source,
-                to: flow.target,
-                range: this.rangeToDTO(symbol.range),
-                ...(flow.guard ? { guard: flow.guard } : {}),
-            })) ?? [];
-            const shorthandFlows = this.extractSuccessions(symbol, lines);
-            const parsedKeys = new Set(parsedFlows.map(flow => `${flow.from}->${flow.to}`));
-            flows.push(...parsedFlows);
-            flows.push(...shorthandFlows.filter(
-                flow => !parsedKeys.has(`${flow.from}->${flow.to}`),
-            ));
-
-            // D1: Extract decide/if/merge patterns for decisions
-            const fullText = this.getFullElementText(symbol, lines);
-            // Check for `decide;` using word-boundary search
-            const decideHits = findWordPositions(fullText, 'decide');
-            const hasDecideStmt = decideHits.some(({ afterPos }) => {
-                const p = skipWS(fullText, afterPos);
-                return p < fullText.length && fullText[p] === ';';
+            // A succession end is the action its feature chain reaches, by ID, else its head name: a port's flow is its part's
+            // (SysML 7.6.1, 8.2.2.13.3). An action outside the diagram's children becomes a node of its own.
+            // Nodes are told apart by `symbolId`: a reached action outside the children is added once, by its ID.
+            const outsideNodes = new Map<string, SysMLSymbol>();
+            const endNode = (fallback: string, chain: ReferenceChain | undefined): { name: string; id?: string } => {
+                const node = symbolTable.actionAtEnd(symbol, chain);
+                if (node === undefined) return { name: fallback };
+                if (node.parentId !== symbol.symbolId) outsideNodes.set(node.symbolId, node);
+                return { name: nameText(node), id: node.symbolId };
+            };
+            const parsedFlows: ControlFlowDTO[] = (symbol.controlFlows ?? []).map(flow => {
+                const from = endNode(flow.source, flow.sourceChain);
+                const to = endNode(flow.target, flow.targetChain);
+                return {
+                    from: from.name,
+                    to: to.name,
+                    ...(from.id ? { fromId: from.id } : {}),
+                    ...(to.id ? { toId: to.id } : {}),
+                    range: this.rangeToDTO(symbol.range),
+                    ...(flow.guard ? { guard: flow.guard } : {}),
+                };
             });
-            if (hasDecideStmt) {
-                const branches: { condition: string; target: string }[] = [];
-                for (const { afterPos: ifAfter } of findWordPositions(fullText, 'if')) {
-                    const thenIdx = fullText.indexOf('then', ifAfter);
-                    if (thenIdx < 0) continue;
-                    const bBefore = thenIdx > 0 ? fullText.charCodeAt(thenIdx - 1) : 32;
-                    const bAfter = thenIdx + 4 < fullText.length ? fullText.charCodeAt(thenIdx + 4) : 32;
-                    if (isWordChar(bBefore) || isWordChar(bAfter)) continue;
-                    const condition = fullText.substring(ifAfter, thenIdx).trim();
-                    const [target] = readWordAfterKeyword(fullText, thenIdx + 4);
-                    if (target) {
-                        branches.push({ condition, target });
-                    }
-                }
-                // Pattern: else <target>, as for a named decision (`extractDecisionBranches`)
-                const [elseHit] = findWordPositions(fullText, 'else');
-                if (elseHit) {
-                    const [target] = readWordAfterKeyword(fullText, elseHit.afterPos);
-                    if (target) branches.push({ condition: 'else', target });
-                }
-                if (branches.length > 0) {
-                    decisions.push({
-                        name: 'decide',
-                        condition: '',
-                        branches,
-                        range: this.rangeToDTO(symbol.range),
-                    });
-                }
+            const addParsedFlow = (from: string, to: string, guard?: string): void => {
+                if (flows.some(f => f.from === from && f.to === to)) return;
+                flows.push({ from, to, range: this.rangeToDTO(symbol.range), ...(guard ? { guard } : {}) });
+            };
+            flows.push(...parsedFlows);
+            // Succession flows among the action's children (SysML 8.3.13.6). Successions are the owner's control flows.
+            const succession = this.successionFlowUsageFlows(children);
+            for (const { from, to } of succession) addParsedFlow(from, to);
+            // Named merge nodes: the decision branches flow to them, and they flow on (SysML 7.17.3, 7.17.4).
+            const mergeFlows = this.mergeFlows(children, symbol, succession);
+            for (const { from, to } of mergeFlows) addParsedFlow(from, to);
+            // A chain of shorthands gets the start and done flows its text gets over several lines (SysML 7.17.4).
+            // A succession usage `first a then b;` is the same chain as its shorthand (SysML 7.17.4), so it gets
+            // the start and done flows too. A succession flow (`succession flow from a to b;`) is an item flow, not one.
+            const successionUsageChain = children.flatMap(c => {
+                const ends = c.kind === SysMLElementKind.SuccessionAsUsage ? (c.endHeads ?? c.ends) : undefined;
+                if (ends?.length !== 2) return [];
+                const chains = c.endChains ?? [];
+                return [{ source: endNode(ends[0], chains[0]).name, target: endNode(ends[1], chains[1]).name }];
+            });
+            // The complete control graph for entry and exit: shorthand chains and succession usages, and succession flows,
+            // which are successions too (SysML 7.17.4, 8.3.13.6), so an action one of them leaves or enters is not an exit or entry.
+            const chain = [
+                ...(symbol.chainedFlows ?? []).map(flow => ({ source: flow.source, target: endNode(flow.target, flow.targetChain).name })),
+                ...successionUsageChain,
+                ...succession.map(flow => ({ source: flow.from, target: flow.to })),
+            ];
+            const declaredNames = new Set(children.map(c => nameText(c)));
+            for (const { from, to } of this.startAndDoneFlows(chain, declaredNames)) addParsedFlow(from, to);
+
+            // The branches of an anonymous `decide;`, from the parse tree (SysML 7.17.3, 7.17.5).
+            const decideBranches = this.decisionBranches('decide', symbol);
+            if (decideBranches.length > 0) {
+                decisions.push({
+                    name: 'decide',
+                    condition: '',
+                    branches: decideBranches,
+                    range: this.rangeToDTO(symbol.range),
+                });
+            }
+
+            // The actions a succession reaches outside this action's children, each as a node of its own (SysML 7.6.1).
+            for (const node of outsideNodes.values()) {
+                if (actions.some(a => a.symbolId === node.symbolId)) continue;
+                actions.push({
+                    ...nameFields(node),
+                    symbolId: node.symbolId,
+                    type: 'action',
+                    kind: 'action',
+                    isDefinition: false,
+                    range: this.rangeToDTO(node.range),
+                    parent: nameText(symbol),
+                    parentId: node.parentId,
+                });
             }
 
             // D1: Add synthetic start/done control nodes when flows exist
@@ -1321,7 +1420,8 @@ export class SysMLModelProvider {
             const conflict = conflicts.get(symbol.symbolId);
             // One per name it clashes on, which may be its short name (`<A> X` and `<A> Y` clash on `A`),
             // its name first.
-            for (const name of conflict ? memberNamesOf(symbol) : []) {
+            const clashNames = conflict ? clashNamesOf(symbol, conflict) : [];
+            for (const name of clashNames) {
                 const declarations = conflict?.declarationsByName.get(name);
                 if (!declarations) continue;
                 const others = otherDeclarations(declarations, symbol);
@@ -1332,6 +1432,7 @@ export class SysMLModelProvider {
                     range: this.rangeToDTO(clashRange(symbol, name)),
                     elementName: nameText(symbol),
                     id: symbol.symbolId,
+                    clashNames,
                 });
             }
 
@@ -1482,129 +1583,58 @@ export class SysMLModelProvider {
     }
 
     /**
-     * Scan full source text for standalone `verify X by Y`
-     * statements that aren't nested inside another symbol's declaration.
+     * The subject binding of an objective and of a verify usage in it (SysML 7.24.2, 7.22.2). Each is bound to the
+     * subject it declares itself; a verify usage without one is bound by default to its objective's subject, and an
+     * objective without one to the subject of its verification case. Undefined when no subject is found.
      */
-    private extractStandaloneSatisfyVerify(text: string): RelationshipDTO[] {
-        const rels: RelationshipDTO[] = [];
-        const keywords = ['verify'] as const;
-
-        for (const kw of keywords) {
-            const positions = findWordPositions(text, kw);
-            for (const { afterPos } of positions) {
-                let pos = skipWS(text, afterPos);
-                // Skip optional 'requirement' keyword
-                const [nextWord, afterWord] = readNameOrQuoted(text, pos);
-                if (nextWord === 'requirement') {
-                    pos = skipWS(text, afterWord);
-                } else {
-                    pos = skipWS(text, afterPos);
-                }
-                const [reqName, afterReq] = readNameOrQuoted(text, pos);
-                if (!reqName || reqName === 'requirement') continue;
-
-                // Optional 'by <satisfier>' clause
-                const byPos = skipWS(text, afterReq);
-                const [byWord, afterBy] = readIdent(text, byPos);
-                let source: string | undefined;
-                if (byWord === 'by') {
-                    const [byTarget] = readNameOrQuoted(text, skipWS(text, afterBy));
-                    if (!byTarget) continue;
-                    source = byTarget;
-                }
-
-                rels.push({ type: kw, language: 'sysml', source, target: reqName });
-            }
-        }
-        return rels;
-    }
-
-    /** Extract relationship keywords from the text of `element`, the relationships' default source. */
-    private extractKeywordRelationships(element: SysMLSymbol, elementText: string): RelationshipDTO[] {
-        const fromElement = { source: nameText(element), sourceId: element.symbolId };
-        elementText = stripComments(elementText);
-        const rels: RelationshipDTO[] = [];
-
-        // verify: `verify [requirement] X [by Y]`
-        const verifyPositions = findWordPositions(elementText, 'verify');
-        if (verifyPositions.length > 0) {
-            let pos = skipWS(elementText, verifyPositions[0].afterPos);
-            // Skip optional 'requirement' keyword
-            const [nextWord, afterWord] = readNameOrQuoted(elementText, pos);
-            if (nextWord === 'requirement') {
-                pos = skipWS(elementText, afterWord);
-            }
-            const [reqName, afterReq] = readNameOrQuoted(elementText, pos);
-            if (reqName && reqName !== 'requirement') {
-                // Check for 'by <verifier>' clause
-                let verifier: Pick<RelationshipDTO, 'source' | 'sourceId'> = fromElement;
-                const byPos = skipWS(elementText, afterReq);
-                const [byWord, afterBy] = readIdent(elementText, byPos);
-                if (byWord === 'by') {
-                    const [byTarget] = readNameOrQuoted(elementText, skipWS(elementText, afterBy));
-                    if (byTarget) verifier = { source: byTarget };
-                }
-                rels.push({ type: 'verify', language: 'sysml', ...verifier, target: reqName });
-            }
-        }
-
-        return rels;
-    }
-
-    /** Extract decision branches from decision node text. */
-    private extractDecisionBranches(
+    private verificationSubjectBinding(
         symbol: SysMLSymbol,
-        lines: string[],
-    ): { condition: string; target: string }[] {
-        // A decision's branches are the `if ... then ...;` / `else ...;` statements following it.
-        const elementText = `${this.getElementText(symbol, lines)}\n${this.followingBranchStatements(symbol, lines)}`;
-        const branches: { condition: string; target: string }[] = [];
-
-        // Find all 'if' keywords and extract condition + target
-        const ifPositions = findWordPositions(elementText, 'if');
-        for (const { afterPos } of ifPositions) {
-            // Read condition: everything from after 'if' until 'then'
-            const thenIdx = elementText.indexOf('then', afterPos);
-            if (thenIdx < 0) continue;
-            // Ensure 'then' is a word boundary
-            const beforeThen = thenIdx > 0 ? elementText.charCodeAt(thenIdx - 1) : 32;
-            const afterThen = thenIdx + 4 < elementText.length ? elementText.charCodeAt(thenIdx + 4) : 32;
-            if (isWordChar(beforeThen) || isWordChar(afterThen)) continue;
-
-            const condition = elementText.substring(afterPos, thenIdx).trim();
-            const [target] = readWordAfterKeyword(elementText, thenIdx + 4);
-            if (target) {
-                branches.push({ condition, target });
-            }
-        }
-
-        // Pattern: else <target>
-        const elsePositions = findWordPositions(elementText, 'else');
-        if (elsePositions.length > 0) {
-            const [target] = readWordAfterKeyword(elementText, elsePositions[0].afterPos);
-            if (target) {
-                branches.push({ condition: 'else', target });
-            }
-        }
-
-        return branches;
+        symbolsById: Map<string, SysMLSymbol>,
+        subjectByOwner: Map<string, SysMLSymbol>,
+        context: ModelContext,
+    ): RelationshipDTO | undefined {
+        const owner = symbol.parentId ? symbolsById.get(symbol.parentId) : undefined;
+        const objective = symbol.kind === SysMLElementKind.ObjectiveRequirementUsage ? symbol
+            : symbol.kind === SysMLElementKind.VerifyRequirementUsage && owner?.kind === SysMLElementKind.ObjectiveRequirementUsage ? owner
+                : undefined;
+        if (!objective) return undefined;
+        const verificationCase = objective.parentId ? symbolsById.get(objective.parentId) : undefined;
+        if (verificationCase?.kind !== SysMLElementKind.VerificationCaseDef && verificationCase?.kind !== SysMLElementKind.VerificationCaseUsage) return undefined;
+        // A case that declares no subject inherits one (SysML 7.24.2, 7.22.2): the subject of its definition, or of
+        // a type that definition or the case specializes, in this document or another one.
+        const caseSubject = subjectByOwner.get(verificationCase.symbolId) ?? context.inheritedSubjectOf(verificationCase);
+        // The own subject of the usage, else of its objective, else the case's (SysML 7.24.2: a verify usage is bound
+        // by default to the subject of its objective). For an objective, the first lookup is its own subject.
+        const subject = subjectByOwner.get(symbol.symbolId) ?? subjectByOwner.get(objective.symbolId) ?? caseSubject;
+        if (!subject) return undefined;
+        return { type: 'binding', language: 'sysml', source: nameText(symbol), sourceId: symbol.symbolId, target: nameText(subject), targetId: subject.symbolId };
     }
 
     /**
-     * The `if ...;` and `else ...;` statements directly following `symbol` in
-     * the source, up to the first statement that is neither.
+     * The verify relationship of a verify requirement usage (SysML 7.24.2): its requirement is its target, the
+     * verification case whose objective holds it its source. A usage outside the objective of a verification case
+     * verifies nothing (SysML 8.3.24.2). The target text is the name of the requirement the usage references, else
+     * the usage's own name, else its typing (SysML 8.3.21.7).
      */
-    private followingBranchStatements(symbol: SysMLSymbol, lines: string[]): string {
-        const { line, character } = symbol.range.end;
-        const after = [lines[line]?.slice(character) ?? '', ...lines.slice(line + 1)].join('\n');
-        const statements: string[] = [];
-        for (const [i, statement] of after.split(';').entries()) {
-            const text = statement.trim();
-            if (i === 0 && text === '') continue; // the rest of the decision's own statement
-            if (!/^(if|else)\b/.test(text)) break;
-            statements.push(`${text};`);
-        }
-        return statements.join('\n');
+    private verifyRelationship(symbol: SysMLSymbol, symbolsById: Map<string, SysMLSymbol>, context: ModelContext): RelationshipDTO | undefined {
+        const requirement = symbol.verification?.requirement;
+        const verifier = verifyingCaseOf(symbol, id => symbolsById.get(id));
+        if (!verifier) return undefined;
+        const targetId = context.verifiedRequirementIdOf(symbol);
+        const reference = referenceSubsettingOf(symbol);
+        const target = { target: reference?.target ?? (nameText(symbol) || requirement || displayName(symbol)), ...(targetId !== undefined ? { targetId } : {}) };
+        return { type: 'verify', language: 'sysml', source: nameText(verifier), sourceId: verifier.symbolId, ...target };
+    }
+
+    /**
+     * The branches of the decision `name` (SysML 7.17.3, 7.17.5): every succession out of it, read
+     * from the parse tree (the control flows of the owning action). A guarded succession gives its
+     * guard, an `else` succession gives `else`, and an unguarded one gives no condition.
+     */
+    private decisionBranches(name: string, owner: SysMLSymbol): { condition: string; target: string }[] {
+        return (owner.controlFlows ?? [])
+            .filter(flow => flow.source === name)
+            .map(flow => ({ condition: flow.guard?.trim() || (flow.branch ? 'else' : ''), target: flow.target }));
     }
 
     /**
@@ -1628,8 +1658,6 @@ export class SysMLModelProvider {
         const range = this.rangeToDTO(parent.range);
 
         const addFlow = (from: string, to: string, guard?: string): void => {
-            // Prevent self-referencing flows (e.g. start→start, done→done)
-            if (from === to) return;
             const key = `${from}->${to}`;
             if (seen.has(key)) return;
             seen.add(key);
@@ -1799,48 +1827,13 @@ export class SysMLModelProvider {
             }
         }
 
-        // ── Step 4: Decision / merge patterns ──
-        // Check for `decide;` as a whole word followed by `;`
-        const decidePositions = findWordPositions(elementText, 'decide');
-        const hasDecide = decidePositions.some(({ afterPos }) => {
-            const p = skipWS(elementText, afterPos);
-            return p < elementText.length && elementText[p] === ';';
-        });
-
-        if (hasDecide) {
-            // Remove all auto-generated flows FROM 'decide'
-            for (let fi = flows.length - 1; fi >= 0; fi--) {
-                if (flows[fi].from === 'decide') {
-                    seen.delete(`decide->${flows[fi].to}`);
-                    flows.splice(fi, 1);
-                }
-            }
-
-            // Extract decision branches: `if <cond> then <target>;`
-            const branchTargets: string[] = [];
-            for (const { afterPos: ifAfter } of findWordPositions(elementText, 'if')) {
-                // Read condition: everything until 'then'
-                const thenIdx = elementText.indexOf('then', ifAfter);
-                if (thenIdx < 0) continue;
-                // Ensure 'then' is a word boundary
-                const bBefore = thenIdx > 0 ? elementText.charCodeAt(thenIdx - 1) : 32;
-                const bAfter = thenIdx + 4 < elementText.length ? elementText.charCodeAt(thenIdx + 4) : 32;
-                if (isWordChar(bBefore) || isWordChar(bAfter)) continue;
-
-                const condition = elementText.substring(ifAfter, thenIdx).trim();
-                const targetStart = skipWS(elementText, thenIdx + 4);
-                const [target] = readNameOrQuoted(elementText, targetStart);
-                if (target) {
-                    // Check that a `;` follows the target
-                    const afterTarget = targetStart + target.length + (elementText[targetStart] === "'" ? 2 : 0);
-                    const semi = skipWS(elementText, afterTarget);
-                    if (semi < elementText.length && elementText[semi] === ';') {
-                        addFlow('decide', target, condition);
-                        branchTargets.push(target);
-                    }
-                }
-            }
-
+        // ── Step 4: Merge patterns ──
+        // The decision branches (`decide`) come from the parse tree (the action's control flows);
+        // `merge <target>;` is still read from the text.
+        const branchTargets = (parent.controlFlows ?? [])
+            .filter(flow => flow.source === 'decide')
+            .map(flow => flow.target);
+        if (branchTargets.length > 0) {
             // Extract merge target: `merge <target>;`
             for (const { pos: mergePos, afterPos: mergeAfter } of findWordPositions(elementText, 'merge')) {
                 const mStart = skipWS(elementText, mergeAfter);
