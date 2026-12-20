@@ -2581,12 +2581,6 @@ export class SymbolTable {
      */
     private extractTypeNames(ctx: ParserRuleContext): string[] {
         const names: string[] = [];
-        // A conjugated port typing (`~P`, SysML 8.3.12.3) types its usage by the conjugated port definition,
-        // named as its chain resolves (`P::~P`, see `specializationTarget`), not by the original alone.
-        const conjugatedTyping = this.findOwnHeaderRule(ctx, this.language.grammar.sysmlRule(SysMLv2Parser.RULE_conjugatedPortTyping));
-        const conjugatedChain = conjugatedTyping && this.specializationTarget(conjugatedTyping)?.chain;
-        if (conjugatedChain) return [joinQualifiedName(conjugatedChain.flatMap(({ names: segments }) => segments))];
-
         // Try structured extraction from the parse tree first.
         // Walk children (recursing into declaration wrappers) looking for
         // specialization / typing rules whose names typically contain
@@ -2762,6 +2756,13 @@ export class SymbolTable {
     }
 
     private collectQualifiedTypeNames(ctx: ParserRuleContext, names: string[]): void {
+        // A conjugated port typing (`~P`, SysML 8.3.12.3) types its usage by the conjugated port definition,
+        // named as its chain resolves (`P::~P`, see `specializationTarget`), not by the original alone.
+        if (this.language.grammar.is(ctx, this.language.grammar.sysmlRule(SysMLv2Parser.RULE_conjugatedPortTyping))) {
+            const chain = this.specializationTarget(ctx)?.chain;
+            if (chain) names.push(joinQualifiedName(chain.flatMap(({ names: segments }) => segments)));
+            return;
+        }
         if (ctx.ruleIndex === this.language.grammar.kermlRule(KerMLParser.RULE_qualifiedName)) {
             const name = this.extractTextFromSubtree(ctx);
             if (name) names.push(name);

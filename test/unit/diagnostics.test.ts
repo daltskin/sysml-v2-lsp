@@ -4802,6 +4802,92 @@ package Demo {
         ]);
     });
 
+    it('checks each typing of a usage, whichever order a valid conjugated typing and a non-port definition are written in (SysML 8.3.12.3)', async () => {
+        for (const typings of [
+            "P::'~P', Bad::'~Bad'", "Bad::'~Bad', P::'~P'",
+            '~P, ~Bad', '~Bad, ~P',
+            "P::'~P', ~Bad", "~Bad, P::'~P'",
+            "~P, Bad::'~Bad'", "Bad::'~Bad', ~P",
+        ]) {
+            const diags = await getSemanticDiagnostics(`
+package Demo {
+    port def P;
+    part def Bad;
+    port p : ${typings};
+}
+`);
+            expect(diags.filter(d => d.code === 'unresolved-type').map(d => d.message), typings).toEqual([
+                "Type 'Bad::~Bad' is not defined in the current document or standard library: 'Bad' is not a port definition",
+            ]);
+        }
+    });
+
+    it('reports an unresolved typing of a usage of every kind, written first or last, and for a typing written as a definition', async () => {
+        const kinds: Array<[string, string]> = [
+            ['part', 'part def'], ['item', 'item def'], ['attribute', 'attribute def'], ['port', 'port def'],
+            ['action', 'action def'], ['state', 'state def'], ['constraint', 'constraint def'],
+            ['requirement', 'requirement def'], ['calc', 'calc def'], ['connection', 'connection def'],
+            ['interface', 'interface def'], ['occurrence', 'occurrence def'], ['allocation', 'allocation def'],
+            ['view', 'view def'], ['case', 'case def'], ['analysis', 'analysis case def'], ['use case', 'use case def'],
+            ['ref part', 'part def'], ['abstract part', 'part def'],
+        ];
+        for (const [usage, definition] of kinds) {
+            for (const typings of ['Ok, Missing', 'Missing, Ok', 'Ok, Missing, Ok']) {
+                const diags = await getSemanticDiagnostics(`
+package Demo {
+    ${definition} Ok;
+    ${usage} a : ${typings};
+    ${usage} b defined by ${typings};
+}
+`);
+                expect(diags.filter(d => d.code === 'unresolved-type').map(d => d.message), `${usage} : ${typings}`).toEqual([
+                    "Type 'Missing' is not defined in the current document or standard library",
+                    "Type 'Missing' is not defined in the current document or standard library",
+                ]);
+            }
+        }
+    });
+
+    it('reports an unresolved typing of a KerML feature of every kind, written first or last, and an unresolved specialization of a classifier', () => {
+        const kinds: Array<[string, string]> = [
+            ['feature', 'class'], ['step', 'behavior'], ['expr', 'function'], ['connector', 'assoc'],
+            ['abstract feature', 'class'], ['readonly feature', 'class'], ['in feature', 'class'],
+        ];
+        for (const [feature, classifier] of kinds) {
+            for (const typings of ['Ok, Missing', 'Missing, Ok', 'Ok, Missing, Ok']) {
+                expect(semanticOf({ 'k.kerml': `package K { ${classifier} Ok; ${feature} a : ${typings}; ${feature} b typed by ${typings}; }` }, 'k.kerml', 'unresolved-type'), `${feature} : ${typings}`).toEqual([
+                    "Type 'Missing' is not defined in the current document or standard library",
+                    "Type 'Missing' is not defined in the current document or standard library",
+                ]);
+            }
+        }
+        for (const specializations of ['Ok, Missing', 'Missing, Ok']) {
+            expect(semanticOf({ 'k.kerml': `package K { class Ok; class C specializes ${specializations}; }` }, 'k.kerml', 'unresolved-type'), specializations).toEqual([
+                "Type 'Missing' is not defined in the current document or standard library",
+            ]);
+        }
+    });
+
+    it('reports every unresolved typing of a usage, a plain one next to a conjugated one included', async () => {
+        const diags = await getSemanticDiagnostics(`
+package Demo {
+    port def P;
+    part def Ok;
+    part a : Ok, Missing;
+    port b : Missing, ~P;
+    port c : ~P, Nope::Gone;
+    port d : ~P, ~Ok, Missing;
+}
+`);
+        expect(diags.filter(d => d.code === 'unresolved-type').map(d => d.message)).toEqual([
+            "Type 'Missing' is not defined in the current document or standard library",
+            "Type 'Missing' is not defined in the current document or standard library",
+            "Type 'Nope::Gone' is not defined in the current document or standard library",
+            "Type 'Ok::~Ok' is not defined in the current document or standard library: 'Ok' is not a port definition",
+            "Type 'Missing' is not defined in the current document or standard library",
+        ]);
+    });
+
     it('does not name a package as not a port definition for a conjugate of a name it does not end with', async () => {
         const diags = await getSemanticDiagnostics(`
 package Pkg {

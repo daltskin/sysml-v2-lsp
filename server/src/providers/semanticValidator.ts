@@ -239,36 +239,39 @@ export class SemanticValidator {
         indexes: SymbolIndexes,
         libraryNames: Set<string>,
     ): Diagnostic[] {
-        if (!symbol.typeName) return [];
+        // Every typing of a usage is checked (SysML 7.6.3, 8.2.2.6.5), as the `sysml/model` diagnostics do.
+        const diagnostics: Diagnostic[] = [];
+        for (const written of symbol.typeNames) {
+            const { resolved, strippedTypeName: typeName, conjugatedBase, ambiguousBase } =
+                resolveTypeName(written, symbol, this.namespaceResolver, indexes, libraryNames);
+            if (resolved) continue;
 
-        const { resolved, strippedTypeName: typeName, conjugatedBase, ambiguousBase } =
-            resolveTypeName(symbol.typeName, symbol, this.namespaceResolver, indexes, libraryNames);
-        if (resolved) return [];
+            const isMandatory = symbol.multiplicityRange &&
+                symbol.multiplicityRange.lower >= 1;
 
-        const isMandatory = symbol.multiplicityRange &&
-            symbol.multiplicityRange.lower >= 1;
+            const severity = isMandatory
+                ? DiagnosticSeverity.Error
+                : DiagnosticSeverity.Warning;
 
-        const severity = isMandatory
-            ? DiagnosticSeverity.Error
-            : DiagnosticSeverity.Warning;
+            let message = ambiguousBase !== undefined
+                ? `Type '${typeName}' is ambiguous: '${ambiguousBase}' names more than one element in scope`
+                : `Type '${typeName}' is not defined in the current document or standard library`;
+            if (conjugatedBase !== undefined) message += `: '${conjugatedBase}' is not a port definition`;
+            if (isMandatory) {
+                const multStr = symbol.multiplicity ?? '1';
+                message += ` (feature '${displayName(symbol)}' requires multiplicity [${multStr}])`;
+            }
 
-        let message = ambiguousBase !== undefined
-            ? `Type '${typeName}' is ambiguous: '${ambiguousBase}' names more than one element in scope`
-            : `Type '${typeName}' is not defined in the current document or standard library`;
-        if (conjugatedBase !== undefined) message += `: '${conjugatedBase}' is not a port definition`;
-        if (isMandatory) {
-            const multStr = symbol.multiplicity ?? '1';
-            message += ` (feature '${displayName(symbol)}' requires multiplicity [${multStr}])`;
+            diagnostics.push({
+                severity,
+                range: symbol.selectionRange,
+                message,
+                source: 'sysml',
+                code: 'unresolved-type',
+                data: { typeName, elementName: nameText(symbol), symbolId: symbol.symbolId },
+            });
         }
-
-        return [{
-            severity,
-            range: symbol.selectionRange,
-            message,
-            source: 'sysml',
-            code: 'unresolved-type',
-            data: { typeName, elementName: nameText(symbol), symbolId: symbol.symbolId },
-        }];
+        return diagnostics;
     }
 
     /**

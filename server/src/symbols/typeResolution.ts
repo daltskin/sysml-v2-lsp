@@ -9,7 +9,7 @@
 import { resolveLibraryType } from '../library/libraryIndex.js';
 import { NamespaceResolver, SymbolIndexes } from './namespaceResolver.js';
 import { SysMLElementKind, SysMLSymbol } from './sysmlElements.js';
-import { conjugateBaseName, splitQualifiedName } from '../utils/identUtils.js';
+import { conjugateBaseName, joinQualifiedName, splitQualifiedName } from '../utils/identUtils.js';
 
 /**
  * Standard library types that are always available (from Kernel libraries).
@@ -96,8 +96,10 @@ export function resolveTypeName(
 
     // A conjugated typing resolves when its target, by ID, is a conjugated port definition (SysML 8.2.2.12 Note 2, 8.3.12.3).
     // The name lookup above misses it where the port definition is named through an alias, as the conjugate is no member of
-    // the alias. The typing is the usage's first one, as `typeName` is (`typingOf` reads it the same way).
-    const typing = conjugatedName ? symbol.ownedSpecializations?.find(specialization => specialization.kind === 'typing') : undefined;
+    // the alias. The typing is the one written as `strippedTypeName`: a usage may have several typings (SysML 7.6.3,
+    // 8.2.2.6.5), and a valid one must not resolve another.
+    const typing = conjugatedName ? symbol.ownedSpecializations?.find(specialization =>
+        specialization.kind === 'typing' && joinQualifiedName((specialization.chain ?? []).flatMap(({ names }) => names)) === strippedTypeName) : undefined;
     const relationship = typing && indexes.registry.relationshipOf(typing);
     const targetId = relationship ? resolver.resolveTarget(relationship, indexes).targetId : undefined;
     const typedByConjugate = targetId !== undefined && indexes.registry.getElement(targetId)?.kind === SysMLElementKind.ConjugatedPortDef;
