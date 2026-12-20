@@ -101,6 +101,65 @@ describe('sysml/model qualified names', () => {
         ]);
     });
 
+    it('reports null for a later owned member with an earlier one\'s name, even of a distinguishable kind (KerML 8.3.2.1.2)', () => {
+        const all = elementsOf(parse(`package P { part def X; attribute def X; part def Y; }`));
+        expect(all.map(({ type, qualifiedName }) => ({ type, qualifiedName }))).toEqual([
+            { type: 'package', qualifiedName: 'P' },
+            { type: 'part def', qualifiedName: 'P::X' },
+            { type: 'attribute def', qualifiedName: null },
+            { type: 'part def', qualifiedName: 'P::Y' },
+        ]);
+        // Each is its own element.
+        expect(new Set(all.map(e => e.symbolId)).size).toBe(all.length);
+    });
+
+    it('reports null for every member, at any depth, of a later same-named member', () => {
+        const all = elementsOf(parse(`package P {
+    part def A { part x; }
+    part def A { part y { part z; } }
+}
+`));
+        expect(names(all)).toEqual([
+            { displayName: 'P', qualifiedName: 'P' },
+            { displayName: 'A', qualifiedName: 'P::A' },
+            { displayName: 'x', qualifiedName: 'P::A::x' },
+            { displayName: 'A', qualifiedName: null },
+            { displayName: 'y', qualifiedName: null },
+            { displayName: 'z', qualifiedName: null },
+        ]);
+    });
+
+    it('applies the same rule to KerML members, and to top-level elements of one document', () => {
+        const kermlUri = 'file:///dup.kerml';
+        const kerml = elementsOf(parse(`package P { classifier A { feature x; } classifier A { feature y; } }`, kermlUri), kermlUri);
+        expect(names(kerml)).toEqual([
+            { displayName: 'P', qualifiedName: 'P' },
+            { displayName: 'A', qualifiedName: 'P::A' },
+            { displayName: 'x', qualifiedName: 'P::A::x' },
+            { displayName: 'A', qualifiedName: null },
+            { displayName: 'y', qualifiedName: null },
+        ]);
+
+        const top = elementsOf(parse(`part def T;\nattribute def T;\n`));
+        expect(top.map(e => e.qualifiedName)).toEqual(['T', null]);
+    });
+
+    it('compares names only: an element with just a short name is not a same-named member', () => {
+        const all = elementsOf(parse(`package P { part def <X>; part def X; }`));
+        expect(all.slice(1).map(e => e.qualifiedName)).toEqual(['P::X', 'P::X']);
+    });
+
+    it('keeps a reopened package one element: its declarations keep its name, its members are compared across them', () => {
+        const all = elementsOf(parse(`package P { part def A; }\npackage P { part def B; attribute def A; }\n`));
+        expect(names(all)).toEqual([
+            { displayName: 'P', qualifiedName: 'P' },
+            { displayName: 'A', qualifiedName: 'P::A' },
+            { displayName: 'P', qualifiedName: 'P' },
+            { displayName: 'B', qualifiedName: 'P::B' },
+            { displayName: 'A', qualifiedName: null },
+        ]);
+    });
+
     it('agrees with resolvedTypes and sysml/elementLookup for the same element', () => {
         const text = `package P {
     part def A { part 'frame'; }

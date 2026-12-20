@@ -11,7 +11,7 @@ import { Range } from 'vscode-languageserver/node';
 import { analyseComplexity, type ComplexityReport } from '../analysis/complexityAnalyzer.js';
 import { DocumentManager } from '../documentManager.js';
 import { getLibraryPackageNames } from '../library/libraryIndex.js';
-import type { Declaration } from '../symbols/elementRegistry.js';
+import type { Declaration, RegistryElement } from '../symbols/elementRegistry.js';
 import { clashNamesOf, describeConflictingDeclarations, findConflicts, otherDeclarations } from '../symbols/namespaceResolver.js';
 import { describeNamingIssue, SymbolTable } from '../symbols/symbolTable.js';
 import { OwnedSpecialization, KerMLElementKind, SysMLSymbol, ambiguityLabel, clashRange, declaredNamesOf, isDefinition, displayName, ReferenceChain, isAnonymous, isFlow, isUsage, nameText, toMetaclassName, SysMLElementKind, getKind, specializationLanguage, referenceSubsettingOf, verifyingCaseOf } from '../symbols/sysmlElements.js';
@@ -185,6 +185,12 @@ interface ModelContext {
     inheritedSubjectOf(symbol: SysMLSymbol): SysMLSymbol | undefined;
     /** The declarations of the element `symbol` is a declaration of, when it has more than one. */
     declarationsOf(symbol: SysMLSymbol): readonly Declaration[] | undefined;
+    /**
+     * Whether no member declared before the element `symbol` is a declaration of, or before any of its
+     * owners, has its name in its namespace (`ElementRegistry.hasEarlierSameNamedMember`): without one,
+     * it has a qualified name if its owners do (KerML 8.3.2.1.2 `deriveElementQualifiedName`).
+     */
+    isFirstOfItsNameInEveryOwner(symbol: SysMLSymbol): boolean;
 }
 
 /**
@@ -468,7 +474,9 @@ export class SysMLModelProvider {
             name: nameFields(symbol).name,
             ...(symbol.shortName !== undefined && { shortName: symbol.shortName }),
             ...declaredNamesOf(symbol),
-            qualifiedName: symbol.qualifiedName === undefined ? null : escapedQualifiedName(symbol.qualifiedName, reservedKeywords),
+            // Null for a later same-named member of its namespace, and every member of one (KerML 8.3.2.1.2).
+            qualifiedName: symbol.qualifiedName === undefined || !context.isFirstOfItsNameInEveryOwner(symbol)
+                ? null : escapedQualifiedName(symbol.qualifiedName, reservedKeywords),
             displayName: displayName(symbol),
             symbolId: symbol.symbolId,
             range: this.rangeToDTO(symbol.range),
@@ -514,6 +522,26 @@ export class SysMLModelProvider {
         const registry = symbolTable.getElementRegistry();
         const indexes = symbolTable.getIndexes();
         const resolver = symbolTable.getResolver();
+        // By element ID, for this model only: each owner is looked at once, however many members it has.
+        const firstOfItsName = new Map<string, boolean>();
+        // Walks up the owners without recursion, and stops at an owner seen before.
+        const isFirstOfItsName = (element: RegistryElement): boolean => {
+            const chain: RegistryElement[] = [];
+            const seen = new Set<string>();
+            let known: boolean | undefined;
+            for (let e: RegistryElement | undefined = element; e && !seen.has(e.symbolId); e = e.ownerId === undefined ? undefined : registry.getElement(e.ownerId)) {
+                known = firstOfItsName.get(e.symbolId);
+                if (known !== undefined) break;
+                seen.add(e.symbolId);
+                chain.push(e);
+            }
+            let first = known ?? true;
+            for (const e of chain.reverse()) {
+                first = first && !registry.hasEarlierSameNamedMember(e);
+                firstOfItsName.set(e.symbolId, first);
+            }
+            return first;
+        };
         return {
             targetIdOf: specialization => {
                 const relationship = registry.relationshipOf(specialization);
@@ -530,6 +558,10 @@ export class SysMLModelProvider {
             declarationsOf: symbol => {
                 const declarations = registry.elementOf(symbol)?.declarations;
                 return declarations && declarations.length > 1 ? declarations : undefined;
+            },
+            isFirstOfItsNameInEveryOwner: symbol => {
+                const element = registry.elementOf(symbol);
+                return element === undefined || isFirstOfItsName(element);
             },
         };
     }
