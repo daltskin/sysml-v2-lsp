@@ -21,6 +21,23 @@ import { FilterExpr, ImportTarget, OwnedSpecialization, ReferenceChain, KerMLEle
 /** Rules that are an element's body (`...Body`), where its declaration ends */
 const BODY_RULES = RuleSet.matching(ruleName => ruleName.endsWith('Body'));
 
+/** The names of the rules between a body and its imports: its items, elements and parts (`calculationBodyPart`, `actionBodyItem`, `typeBodyElement`, ...). */
+export const BODY_ITEM_RULE_NAME = /Body(Item|Element|Part)$/;
+const BODY_ITEM_RULES = RuleSet.matching(ruleName => BODY_ITEM_RULE_NAME.test(ruleName));
+
+/**
+ * The bodies whose items may be imports: package, namespace and type bodies (KerML 8.2.3.4.1,
+ * 8.2.4.1.1), a function's body (KerML 8.2.5.7.1), and SysML's definition, interface, action,
+ * state, calculation, requirement, case and view bodies (SysML 8.2.2). Enumeration, metadata and
+ * relationship bodies allow none.
+ */
+export const IMPORT_OWNING_BODY_RULE_NAMES: readonly string[] = [
+    'packageBody', 'namespaceBody', 'typeBody', 'functionBody', 'definitionBody', 'interfaceBody',
+    'actionBody', 'stateDefBody', 'stateUsageBody', 'calculationBody', 'requirementBody', 'caseBody',
+    'viewDefinitionBody', 'viewBody',
+];
+const IMPORT_OWNING_BODY_RULES = RuleSet.matching(ruleName => IMPORT_OWNING_BODY_RULE_NAMES.includes(ruleName));
+
 /**
  * The items of a namespace's body that can be an import or a package's filter:
  * KerML's namespace and type body elements (KerML 8.2.3.4.1, 8.2.4.1.1), and
@@ -530,7 +547,7 @@ const RE_DEFINED_BY = /definedby\s*([A-Za-z_]\w*(?:::\w+)*(?:\s*,\s*[A-Za-z_]\w*
  * a safety net against an unexpectedly deep parse tree, consistent with the
  * same "don't go too deep" cap already used elsewhere in this file.
  */
-const MAX_RULE_SEARCH_DEPTH = 6;
+export const MAX_RULE_SEARCH_DEPTH = 6;
 
 const RE_TYPING = /:(?![:>])\s*('[^']+'|[A-Za-z_]\w*(?:::\w+)*)/;
 /**
@@ -669,7 +686,7 @@ export class SymbolTable {
             if (isView(symbol)) this.ownViewProperties.set(symbol, viewPropertiesOf(symbol));
         }
         // SysML 7.5.5: a document's body is its root namespace's, its imports among them.
-        this.registry.setDocument(uri, declarations, this.extractImportsFromBody(tree));
+        this.registry.setDocument(uri, declarations, this.extractRootImports(tree));
         // The symbols by element follow the registry, which only now has this document.
         this.allSymbolsCache = undefined;
     }
@@ -1531,7 +1548,7 @@ export class SymbolTable {
         // namespaces and types, so their own body can contain `import`
         // statements, not just a package's -- `filter` (§7.5.4), by contrast,
         // is grammar-restricted to package bodies only.
-        const importTargets = (isPackage || kind === KerMLElementKind.Namespace || isType(kind)) ? this.extractImportTargets(ctx, kind) : undefined;
+        const importTargets = (isPackage || kind === KerMLElementKind.Namespace || isType(kind)) ? this.extractImportTargets(ctx) : undefined;
         const filterConditions = isPackage ? this.extractPackageFilterConditions(ctx) : undefined;
         const connectorEnds = this.extractConnectorEnds(ctx, kind);
 
@@ -3431,34 +3448,43 @@ export class SymbolTable {
     }
 
     /**
-     * Extract `import` statements owned directly by a namespace's body --
-     * a package's `packageBody`, or a definition/usage's `definitionBody`
-     * (usages reuse the same rule via `usageBody: definitionBody;`). Per
-     * §7.5.1, "all kinds of SysML definitions and usages are also
-     * namespaces... all rules discussed generically for namespaces...
-     * apply generically to packages, definitions and usages" -- an
-     * `import` inside e.g. `part def Vehicle { import Lib::Engine; ... }`
-     * is a real import of that definition's own namespace, not a no-op.
-     *
-     * Only searches the ONE body rule that matches `ownKind` (never tries
-     * `packageBody` for a definition/usage or vice versa), and the search
-     * itself never crosses into a nested named declaration's own body
-     * (`findOwnBodyRule`, not the unbounded `findRule`) -- without both of
-     * those, a definition containing a nested `package Sub { import ...; }`
-     * would have that nested package's *own* `packageBody` found first by
-     * an unbounded search (reachable via `definitionBody` →
-     * `definitionBodyItem` → ... → `package` → `packageBody`), wrongly
-     * attributing `Sub`'s own imports to the outer definition in place of
-     * the definition's own (the search stops at the first match).
+     * Extract `import` statements owned by an element's own body. Per §7.5.1, all kinds of
+     * definitions and usages are namespaces, so an `import` in the body of any of them (§8.2.2:
+     * definition, interface, action, state, calculation, requirement, case and view bodies; KerML
+     * 8.2.5.7.1 function bodies) is a real import of that element, not a no-op. The search never
+     * crosses into a nested named declaration (`findOwnBodyRule`, not the unbounded `findRule`), so
+     * a nested package's imports are never attributed to the outer element.
      */
-    private extractImportTargets(ctx: ParserRuleContext, ownKind: SysMLElementKind | KerMLElementKind): ImportTarget[] {
+    private extractImportTargets(ctx: ParserRuleContext): ImportTarget[] {
+        const body = this.findOwnBodyRule(ctx, IMPORT_OWNING_BODY_RULES.in(this.language.grammar));
+        return body ? this.extractOwnImports(body) : [];
+    }
+
+    /**
+     * The imports owned by an element's body: those among its body items, however deep the body's
+     * own rules nest them (an action body's items reach `nonBehaviorBodyItem`, a calculation
+     * body's reach `actionBodyItem`). The walk descends only through those item rules, so it needs
+     * no depth limit and never enters an expression, a nested declaration or another body (a
+     * metadata body, a relationship body), whose imports belong to that element.
+     */
+    private extractOwnImports(body: ParserRuleContext): ImportTarget[] {
         const g = this.language.grammar;
-        const bodyRule = ownKind === KerMLElementKind.Package ? g.kermlRule(KerMLParser.RULE_packageBody)
-            : ownKind === KerMLElementKind.Namespace ? g.kermlRule(KerMLParser.RULE_namespaceBody)
-            : isDefinition(ownKind) || isUsageKind(ownKind) ? g.sysmlRule(SysMLv2Parser.RULE_definitionBody)
-            : g.kermlRule(KerMLParser.RULE_typeBody);
-        const body = this.findOwnBodyRule(ctx, bodyRule);
-        return body ? this.extractImportsFromBody(body) : [];
+        const importRule = g.kermlRule(KerMLParser.RULE_importRule);
+        const results: ImportTarget[] = [];
+        const visit = (node: ParserRuleContext): void => {
+            for (let i = 0; i < node.getChildCount(); i++) {
+                const child = node.getChild(i);
+                if (!(child instanceof ParserRuleContext)) continue;
+                if (child.ruleIndex === importRule) {
+                    const parsed = this.parseImportRule(child);
+                    if (parsed) results.push({ ...parsed, range: contextToRange(child) });
+                } else if (BODY_ITEM_RULES.has(g, child.ruleIndex)) {
+                    visit(child);
+                }
+            }
+        };
+        visit(body);
+        return results;
     }
 
     /**
@@ -3470,22 +3496,25 @@ export class SymbolTable {
      * ownership"). Used to find a body rule that belongs to `ctx` itself,
      * never one nested inside it.
      */
-    private findOwnBodyRule(ctx: ParserRuleContext, ruleIndex: number, depth = 0): ParserRuleContext | undefined {
-        if (ctx.ruleIndex === ruleIndex) return ctx;
+    private findOwnBodyRule(ctx: ParserRuleContext, ruleIndexes: ReadonlySet<number>, depth = 0): ParserRuleContext | undefined {
+        if (ruleIndexes.has(ctx.ruleIndex)) return ctx;
         if (depth > MAX_RULE_SEARCH_DEPTH) return undefined;
         for (let i = 0; i < ctx.getChildCount(); i++) {
             const child = ctx.getChild(i);
             if (!(child instanceof ParserRuleContext)) continue;
-            if (child.ruleIndex === ruleIndex) return child;
+            if (ruleIndexes.has(child.ruleIndex)) return child;
             if (this.language.declaresElement(child.ruleIndex)) continue;
-            const found = this.findOwnBodyRule(child, ruleIndex, depth + 1);
+            const found = this.findOwnBodyRule(child, ruleIndexes, depth + 1);
             if (found) return found;
         }
         return undefined;
     }
 
-    /** Scan a body rule's direct body items (`NAMESPACE_BODY_ITEM_RULES`) for an `importRule`, per `extractImportTargets`. */
-    private extractImportsFromBody(body: ParserRuleContext): ImportTarget[] {
+    /**
+     * Scan a document's root namespace for its own imports: the direct items of the document's body
+     * (SysML 7.5.5). An element's body is scanned by `extractOwnImports`.
+     */
+    private extractRootImports(body: ParserRuleContext): ImportTarget[] {
         const results: ImportTarget[] = [];
         for (let j = 0; j < body.getChildCount(); j++) {
             const bodyItem = body.getChild(j);

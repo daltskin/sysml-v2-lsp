@@ -4794,6 +4794,81 @@ package Demo {
     });
 });
 
+describe('names imported inside an element body', () => {
+    const bodies = ['interface def', 'action def', 'state def', 'calc def', 'constraint def', 'requirement def', 'use case def', 'verification def', 'view def', 'concern def', 'viewpoint def', 'analysis def',
+        'interface', 'action', 'state', 'calc', 'constraint', 'requirement', 'concern', 'viewpoint', 'use case', 'analysis', 'verification', 'view'];
+
+    it.each(bodies)('resolves a member typed by an imported name in a %s', async keyword => {
+        const diags = await getSemanticDiagnostics(`package Lib { part def Engine; }\npackage U { ${keyword} T { private import Lib::Engine; attribute engine : Engine; } }`);
+        expect(diags.filter(d => d.code === 'unresolved-type')).toEqual([]);
+    });
+
+    it('resolves a name imported in a KerML function and predicate body', async () => {
+        for (const keyword of ['function', 'predicate']) {
+            const uri = 'file:///imports.kerml';
+            const diags = await getSemanticDiagnosticsForUri([{ uri, text: `package Lib { classifier Engine; }\npackage U { ${keyword} T { private import Lib::Engine; feature engine : Engine; } }` }], uri);
+            expect(diags.filter(d => d.code === 'unresolved-type')).toEqual([]);
+        }
+    });
+
+    it('resolves a name imported by an outer element inside its nested elements and packages', async () => {
+        const diags = await getSemanticDiagnostics(`package Lib { part def Engine; }
+package U {
+    action def A {
+        private import Lib::Engine;
+        action inner { attribute e1 : Engine; }
+        part p { attribute e2 : Engine; }
+        package Q { part def R { attribute e3 : Engine; } }
+    }
+}`);
+        expect(diags.filter(d => d.code === 'unresolved-type')).toEqual([]);
+    });
+
+    it.each(['action def', 'state def', 'calc def', 'requirement def', 'view def'])('makes a name publicly imported in a %s visible through that element, a private import not', async keyword => {
+        const run = async (visibility: string) => (await getSemanticDiagnostics(`package Lib { part def Engine; }
+package U {
+    ${keyword} A { ${visibility} import Lib::Engine; }
+    package Via { private import U::A::*; attribute viaWildcard : Engine; }
+    attribute viaPath : U::A::Engine;
+}`)).filter(d => d.code === 'unresolved-type').map(d => d.data?.typeName).sort();
+        expect(await run('public')).toEqual([]);
+        expect(await run('private')).toEqual(['Engine', 'U::A::Engine']);
+    });
+
+    it.each([
+        ['public', []],
+        ['protected', ['outside']],
+        ['private', ['inherited', 'outside']],
+    ])('makes a %s import of an action definition visible to its own members, its specialization and the outside as the visibility says', async (visibility, unresolved) => {
+        const diags = await getSemanticDiagnostics(`package Lib { part def Engine; }
+package U {
+    action def A { ${visibility} import Lib::Engine; attribute own : Engine; }
+    action def B :> A { attribute inherited : Engine; }
+    attribute outside : U::A::Engine;
+}`);
+        expect(diags.filter(d => d.code === 'unresolved-type').map(d => d.data?.elementName).sort()).toEqual(unresolved);
+    });
+
+    it('does not leak an import of a nested element or package up into the elements around it', async () => {
+        const diags = await getSemanticDiagnostics(`package Lib { part def Engine; }
+package U {
+    action def A {
+        action inner { private import Lib::Engine; attribute ok1 : Engine; }
+        package Q { private import Lib::Engine; part def R { attribute ok2 : Engine; } }
+        attribute outerA : Engine;
+        part outerP { attribute outerB : Engine; }
+    }
+    attribute outside : Engine;
+}`);
+        expect(diags.filter(d => d.code === 'unresolved-type').map(d => d.data?.elementName).sort()).toEqual(['outerA', 'outerB', 'outside']);
+    });
+
+    it('does not leak an import outside the element that owns it', async () => {
+        const diags = await getSemanticDiagnostics('package Lib { part def Engine; }\npackage U { action def A { private import Lib::Engine; }\n action def B { attribute engine : Engine; } }');
+        expect(diags.filter(d => d.code === 'unresolved-type').map(d => d.message)).toEqual([expect.stringContaining("'Engine'")]);
+    });
+});
+
 describe('name clashes between conforming kinds (KerML 8.3.2.4.3, 8.3.2.4.5)', () => {
     // Two members of one namespace with a common name are indistinguishable when one's kind conforms
     // to the other's (SysML 8.3.11.3 `PartUsage` specializes `ItemUsage`; 8.3.11.2 `PartDefinition`
