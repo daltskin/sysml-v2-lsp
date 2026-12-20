@@ -5,7 +5,7 @@ import { getLibraryPackageNames, resolveLibraryType } from '../library/libraryIn
 import { NamespaceResolver, SymbolIndexes, buildSymbolIndexes, clashNamesOf, describeConflictingDeclarations, findConflicts, otherDeclarations, ownerOf } from '../symbols/namespaceResolver.js';
 import { KerMLElementKind, SysMLSymbol, ambiguityLabel, clashRange, displayName, isAnonymous, isDefinition, isKerMLClassifier, isKerMLFeature, isUsage, memberNamesOf, nameText, SysMLElementKind, verifyingCaseOf } from '../symbols/sysmlElements.js';
 import { describeNamingIssue, NamingIssue, SymbolTable } from '../symbols/symbolTable.js';
-import { resolveTypeName } from '../symbols/typeResolution.js';
+import { occurrenceOf, resolveTypeName } from '../symbols/typeResolution.js';
 import { escapedName, scanFeaturePaths, splitQualifiedName } from '../utils/identUtils.js';
 import { SYSML_RESERVED_KEYWORDS } from '../utils/sysmlKeywords.js';
 import { VERIFY_OUTSIDE_OBJECTIVE_CODE, VERIFY_OUTSIDE_OBJECTIVE_MESSAGE } from '../parser/verifyPlacement.js';
@@ -166,9 +166,9 @@ export class SemanticValidator {
     ): Diagnostic[] {
         // Every typing of a usage is checked (SysML 7.6.3, 8.2.2.6.5), as the `sysml/model` diagnostics do.
         const diagnostics: Diagnostic[] = [];
-        for (const written of symbol.typeNames) {
+        for (const [index, written] of symbol.typeNames.entries()) {
             const { resolved, strippedTypeName: typeName, conjugatedBase, ambiguousBase } =
-                resolveTypeName(written, symbol, this.namespaceResolver, indexes, libraryNames);
+                resolveTypeName(written, symbol, this.namespaceResolver, indexes, libraryNames, occurrenceOf(symbol.typeNames, index));
             if (resolved) continue;
 
             const isMandatory = symbol.multiplicityRange &&

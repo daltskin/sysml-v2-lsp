@@ -15,7 +15,7 @@ import type { Declaration } from '../symbols/elementRegistry.js';
 import { clashNamesOf, describeConflictingDeclarations, findConflicts, otherDeclarations } from '../symbols/namespaceResolver.js';
 import { describeNamingIssue, SymbolTable } from '../symbols/symbolTable.js';
 import { OwnedSpecialization, KerMLElementKind, SysMLSymbol, ambiguityLabel, clashRange, declaredNamesOf, isDefinition, displayName, ReferenceChain, isAnonymous, isFlow, isUsage, nameText, toMetaclassName, SysMLElementKind, getKind, specializationLanguage, referenceSubsettingOf, verifyingCaseOf } from '../symbols/sysmlElements.js';
-import { resolveTypeName } from '../symbols/typeResolution.js';
+import { occurrenceOf, resolveTypeName } from '../symbols/typeResolution.js';
 
 import type {
     ActivityActionDTO,
@@ -1437,9 +1437,9 @@ export class SysMLModelProvider {
             }
 
             // Check for unresolved type references (check all typeNames)
-            for (const tn of symbol.typeNames) {
+            for (const [index, tn] of symbol.typeNames.entries()) {
                 const { resolved, strippedTypeName, conjugatedBase, ambiguousBase } =
-                    resolveTypeName(tn, symbol, resolver, workspaceIndexes, libraryNames);
+                    resolveTypeName(tn, symbol, resolver, workspaceIndexes, libraryNames, occurrenceOf(symbol.typeNames, index));
                 if (!resolved) {
                     diagnostics.push({
                         code: 'unresolved-type',

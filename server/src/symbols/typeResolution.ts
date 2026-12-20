@@ -81,6 +81,7 @@ export function resolveTypeName(
     resolver: NamespaceResolver,
     indexes: SymbolIndexes,
     libraryNames: Set<string>,
+    occurrence = 0,
 ): { resolved: boolean; strippedTypeName: string; conjugatedBase?: string; ambiguousBase?: string } {
     const kwMatch = typeName.match(/^([A-Z][A-Za-z_0-9]*?)(redefines|subsets|references|connect|bind|default|via|accept|send|flow|allocate|assign|decide|merge|join|fork)([A-Z])/);
     const strippedTypeName = kwMatch ? kwMatch[1] : typeName;
@@ -98,14 +99,18 @@ export function resolveTypeName(
     // The name lookup above misses it where the port definition is named through an alias, as the conjugate is no member of
     // the alias. The typing is the one written as `strippedTypeName`: a usage may have several typings (SysML 7.6.3,
     // 8.2.2.6.5), and a valid one must not resolve another.
-    const typing = conjugatedName ? symbol.ownedSpecializations?.find(specialization =>
-        specialization.kind === 'typing' && joinQualifiedName((specialization.chain ?? []).flatMap(({ names }) => names)) === strippedTypeName) : undefined;
+    // Typings written differently can read alike (`~$::P` and `~P` are both `P::~P`): `occurrence` says which of them
+    // this is, counted in written order among the typings of that name (`occurrenceOf`).
+    const typing = conjugatedName ? symbol.ownedSpecializations?.filter(specialization =>
+        specialization.kind === 'typing' && joinQualifiedName((specialization.chain ?? []).flatMap(({ names }) => names)) === strippedTypeName)[occurrence] : undefined;
+    // A global typing (`$::`, KerML 7.2.5.1) starts in the global namespace: a name in scope does not resolve it.
+    const globalTyping = typing?.chain?.[0]?.global === true;
     const relationship = typing && indexes.registry.relationshipOf(typing);
     const targetId = relationship ? resolver.resolveTarget(relationship, indexes).targetId : undefined;
     const typedByConjugate = targetId !== undefined && indexes.registry.getElement(targetId)?.kind === SysMLElementKind.ConjugatedPortDef;
 
     const resolved = (
-        resolver.isLocallyVisible(symbol, strippedTypeName, indexes) ||
+        (!globalTyping && resolver.isLocallyVisible(symbol, strippedTypeName, indexes)) ||
         typedByConjugate ||
         STANDARD_LIBRARY_TYPES.has(strippedTypeName) ||
         rootInLibrary ||
@@ -123,4 +128,9 @@ export function resolveTypeName(
     const conjugatedBase = base !== undefined && ambiguousBase === undefined && resolver.isLocallyVisible(symbol, base, indexes) ? base : undefined;
 
     return { resolved, strippedTypeName, conjugatedBase, ambiguousBase };
+}
+
+/** Which of the equal entries of `typeNames` the one at `index` is, counting from 0 in written order. */
+export function occurrenceOf(typeNames: readonly string[], index: number): number {
+    return typeNames.slice(0, index).filter(name => name === typeNames[index]).length;
 }

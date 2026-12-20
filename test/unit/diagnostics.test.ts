@@ -4926,6 +4926,65 @@ package Demo {
         }
     });
 
+    it('checks each typing of a usage by its own global qualifier, not by its normalised name (KerML 7.2.5.1, SysML 8.3.12.3)', async () => {
+        // `~$::P` is the conjugate of the global port definition, `~P` that of the part definition `Local::P`: both read `P::~P`.
+        for (const typings of [
+            '~$::P, ~P', '~P, ~$::P', "$::P::'~P', P::'~P'", "P::'~P', $::P::'~P'",
+            "~$::P, P::'~P'", "P::'~P', ~$::P",
+        ]) {
+            const diags = await getSemanticDiagnostics(`
+port def P;
+package Local {
+    part def P;
+    port p : ${typings};
+}
+`);
+            expect(diags.filter(d => d.code === 'unresolved-type').map(d => d.message), typings).toEqual([
+                "Type 'P::~P' is not defined in the current document or standard library: 'P' is not a port definition",
+            ]);
+        }
+    });
+
+    it('resolves a conjugated typing through qualified and global names of nested packages, for the port definition itself only (KerML 7.2.5.1, 8.2.3.5.1, SysML 8.3.12.3)', async () => {
+        // `Demo::P` is a port definition and `Demo::Local::P`, `Demo::Local::Inner::P` are part definitions, then the other way round.
+        const unresolved = (name: string) => `Type '${name}::~P' is not defined in the current document or standard library: '${name}' is not a port definition`;
+        const cases: Array<[string, string, string[]]> = [
+            ['port def P;', '~Demo::P', []],
+            ['port def P;', "$::Demo::P::'~P'", []],
+            ['port def P;', '~$::Demo::P', []],
+            ['port def P;', '~Local::P', [unresolved('Local::P')]],
+            ['port def P;', '~Inner::P', [unresolved('Inner::P')]],
+            ['port def P;', '~$::Demo::Local::P', [unresolved('Demo::Local::P')]],
+            ['port def P;', '~$::Demo::P, ~P', [unresolved('P')]],
+            ['port def P;', '~P, ~$::Demo::P', [unresolved('P')]],
+            ['part def P;', '~Local::P', []],
+            ['part def P;', '~$::Demo::Local::P', []],
+            ['part def P;', '~Demo::P', [unresolved('Demo::P')]],
+            ['part def P;', '~$::Demo::P', [unresolved('Demo::P')]],
+            ['part def P;', '~P', [unresolved('P')]],
+            ['part def P;', '~Local::P, ~Demo::P', [unresolved('Demo::P')]],
+            ['part def P;', '~Demo::P, ~Local::P', [unresolved('Demo::P')]],
+        ];
+        for (const [demoP, typings, expected] of cases) {
+            // The port definition is `Demo::P` in the first half of the cases, `Demo::Local::P` in the second.
+            const portInLocal = demoP === 'part def P;';
+            const text = `
+package Demo {
+    ${demoP}
+    package Local {
+        ${portInLocal ? 'port def P;' : 'part def P;'}
+        package Inner {
+            part def P;
+            port p : ${typings};
+        }
+    }
+}
+`;
+            const diags = await getSemanticDiagnostics(text);
+            expect(diags.filter(d => d.code === 'unresolved-type').map(d => d.message), `${demoP} ${typings}`).toEqual(expected);
+        }
+    });
+
     it('reports an unresolved typing of a usage of every kind, written first or last, and for a typing written as a definition', async () => {
         const kinds: Array<[string, string]> = [
             ['part', 'part def'], ['item', 'item def'], ['attribute', 'attribute def'], ['port', 'port def'],
