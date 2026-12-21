@@ -3,6 +3,9 @@ import { TextDocument } from 'vscode-languageserver-textdocument';
 import { DocumentManager } from '../../server/src/documentManager.js';
 import { SemanticValidator } from '../../server/src/providers/semanticValidator.js';
 import { SysMLModelProvider } from '../../server/src/model/sysmlModelProvider.js';
+import { HoverProvider } from '../../server/src/providers/hoverProvider.js';
+import { DefinitionProvider } from '../../server/src/providers/definitionProvider.js';
+import { DocumentSymbolProvider } from '../../server/src/providers/documentSymbolProvider.js';
 import { SysMLElementKind, type SysMLSymbol } from '../../server/src/symbols/sysmlElements.js';
 
 async function buildST(text: string, uri = 'test://test.sysml') {
@@ -184,6 +187,33 @@ describe('metadata usage symbols (SysML 7.27.2, 8.2.2.27)', () => {
         expect(unresolvedTypes(`package Demo {\n${lib}@MD { :>> level : Engine; }\n}`)).toHaveLength(1);
         expect(unresolvedTypes(`package Demo {\n${lib}@MD { private import Lib::Engine; :>> level : Engine; }\n}`)).toEqual([]);
         expect(unresolvedTypes(`package Demo {\n${lib}metadata m : MD { private import Lib::Engine; ref :>> level : Engine; }\n}`)).toEqual([]);
+    });
+
+    it('resolves body features typed by library types, plain or qualified with their library package, and keeps their values', () => {
+        const text = `package Demo {
+    metadata def MD {
+        attribute b : Boolean; attribute r : Real; attribute s : String; attribute i : Integer; attribute n : Natural;
+        attribute qb : ScalarValues::Boolean; attribute qr : ScalarValues::Real; attribute qs : ScalarValues::String; attribute qi : ScalarValues::Integer;
+    }
+    metadata m : MD {
+        :>> b : Boolean = true;
+        :>> r : Real = 1.5;
+        :>> s : String = "text";
+        :>> i : Integer = 3;
+        :>> n : Natural = 5;
+        :>> qb : ScalarValues::Boolean = false;
+        :>> qr : ScalarValues::Real = 2.5;
+        :>> qs : ScalarValues::String = "q";
+        :>> qi : ScalarValues::Integer = 4;
+    }
+}`;
+        expect(unresolvedTypes(text)).toEqual([]);
+        const { usages, childrenOf } = analyse(text);
+        expect(childrenOf(usages[0]).map(c => [c.name, c.typeNames, c.featureValue?.expression])).toEqual([
+            ['b', ['Boolean'], 'true'], ['r', ['Real'], '1.5'], ['s', ['String'], '"text"'], ['i', ['Integer'], '3'], ['n', ['Natural'], '5'],
+            ['qb', ['ScalarValues::Boolean'], 'false'], ['qr', ['ScalarValues::Real'], '2.5'],
+            ['qs', ['ScalarValues::String'], '"q"'], ['qi', ['ScalarValues::Integer'], '4'],
+        ]);
     });
 
     it('keeps the imports of a metadata body from its owner and from sibling usages', () => {
@@ -410,11 +440,134 @@ describe('metadata usage symbols (SysML 7.27.2, 8.2.2.27)', () => {
         expect(named('r').metadataAnnotations).toEqual(['MD']);
     });
 
+    it('keeps prefix metadata of nested elements on each element: none leaks to its owner or a sibling', () => {
+        const { usages, named } = analyse(`package Demo {
+    metadata def MD;
+    #MD part p { #MD attribute x; part q { #MD part def Z; } part s; }
+    #MD action act { #MD action inner; }
+}`);
+        expect(usages).toHaveLength(0);
+        const tagged = ['p', 'x', 'Z', 'act', 'inner'];
+        for (const name of tagged) expect(named(name).metadataAnnotations, name).toEqual(['MD']);
+        for (const name of ['q', 's']) expect(named(name).metadataAnnotations, name).toBeUndefined();
+    });
+
     it('gives a metadata usage a symbol in a KerML-free SysML document with a short name', () => {
         const { named } = analyse(`package Demo {
     metadata def MD;
     metadata <s1> m3 : MD;
 }`);
         expect(named('m3').shortName).toBe('s1');
+    });
+});
+
+describe('metadata body error recovery (SysML 8.2.2.27 MetadataBodyUsage)', () => {
+    const header = `package Demo {
+    metadata def MD { attribute level : Integer; attribute other : Integer; }
+`;
+
+    it('creates no element for a body usage without a redefined feature', () => {
+        const { usages, childrenOf } = analyse(`${header}    metadata m : MD { :>> ; :>> other = 2; }\n}`);
+        expect(childrenOf(usages[0]).map(c => [c.name, c.featureValue?.expression])).toEqual([['other', '2']]);
+    });
+
+    it('creates no element from the tokens left after a skipped `meta` in a value', () => {
+        const { usages, childrenOf } = analyse(`${header}    metadata m : MD { :>> level = 1 meta Integer; :>> other = 2; }\n}`);
+        expect(childrenOf(usages[0]).map(c => [c.name, c.featureValue?.expression])).toEqual([['level', '1'], ['other', '2']]);
+    });
+
+    it('keeps a body usage whose own redefinition is valid when its value is broken', () => {
+        const { usages, childrenOf } = analyse(`${header}    metadata m : MD { :>> level = ; }\n}`);
+        expect(childrenOf(usages[0]).map(c => [c.name, c.featureValue?.expression])).toEqual([['level', undefined]]);
+    });
+});
+
+describe('metadata usage with a skipped `about` keyword (SysML 8.2.2.27, KerML 8.3.2.3)', () => {
+    it('annotates no owner when error recovery skipped the `about` of its clause', () => {
+        const { usages, ownerOf } = analyse(`package Demo {
+    part a;
+    metadata def MD;
+    metadata e : about a;
+}`);
+        expect(usages).toHaveLength(1);
+        expect(ownerOf(usages[0])?.name).toBe('Demo');
+        expect(usages[0].annotatedElements).toEqual([]);
+    });
+});
+
+describe('type of a metadata usage (SysML 8.3.27.3)', () => {
+    const uri = 'test://type.sysml';
+    function invalidTypes(text: string): string[] {
+        const dm = new DocumentManager();
+        dm.parse(TextDocument.create(uri, 'sysml', 1, text));
+        return new SemanticValidator(dm).validate(uri).filter(d => d.code === 'invalid-metadata-type').map(d => d.message);
+    }
+
+    it('accepts a metadata definition, also through an alias and a qualified name', () => {
+        expect(invalidTypes(`package Demo {
+    package Lib { metadata def MD; }
+    alias A for Lib::MD;
+    metadata a : Lib::MD; metadata b : A; @Lib::MD; @A;
+}`)).toEqual([]);
+    });
+
+    it('reports a type that is another kind of element, by its short name as well', () => {
+        const text = `package Demo {
+    metadata def MD;
+    part def PD; part p; attribute att;
+    metadata <sh> m : MD;
+    metadata x : PD; metadata y : p; @att; @sh;
+}`;
+        expect(invalidTypes(text)).toHaveLength(4);
+    });
+
+    it('leaves an unresolved type to `unresolved-type`', () => {
+        expect(invalidTypes('package Demo { @Missing; }')).toEqual([]);
+    });
+
+    it('accepts a library metadata definition', () => {
+        expect(invalidTypes('package Demo { metadata def Tag :> SemanticMetadata; @Tag; metadata t : Tag; }')).toEqual([]);
+    });
+});
+
+describe('editor features of a metadata usage (SysML 7.27.2)', () => {
+    const uri = 'test://editor.sysml';
+    const text = `package Demo {
+    metadata def MD { attribute level : Integer; }
+    part a;
+    metadata m : MD about a { :>> level = 1; }
+    @MD;
+}`;
+    const lines = text.split('\n');
+    const dm = new DocumentManager();
+    dm.parse(TextDocument.create(uri, 'sysml', 1, text));
+    /** The position one character into the first `word` in line `line`. */
+    const at = (line: number, word: string) => ({ textDocument: { uri }, position: { line, character: lines[line].indexOf(word) + 1 } });
+    const hover = (line: number, word: string) => (new HoverProvider(dm).provideHover(at(line, word))?.contents as { value: string } | undefined)?.value ?? '';
+
+    it('hovers a metadata usage with its kind, qualified name and type', () => {
+        expect(hover(3, 'm :')).toBe('**MetadataUsage** `m`\n\nQualified name: `Demo::m`\n\nType: `MD`');
+    });
+
+    it('hovers its metadata definition and its `about` target', () => {
+        expect(hover(3, 'MD')).toContain('**MetadataDefinition** `MD`');
+        expect(hover(4, 'MD')).toContain('**MetadataDefinition** `MD`');
+        expect(hover(3, 'a {')).toContain('**PartUsage** `a`');
+    });
+
+    it('goes from the type, the anonymous usage\'s type and an `about` target to their declarations', () => {
+        const definition = (line: number, word: string) => new DefinitionProvider(dm).provideDefinition(at(line, word) as never);
+        expect(definition(3, 'MD')?.range.start).toEqual({ line: 1, character: 17 });
+        expect(definition(4, 'MD')?.range.start).toEqual({ line: 1, character: 17 });
+        expect(definition(3, 'a {')?.range.start).toEqual({ line: 2, character: 9 });
+    });
+
+    it('lists the usages in the document outline, with their body features', () => {
+        const outline = new DocumentSymbolProvider(dm).provideDocumentSymbols({ textDocument: { uri } } as never);
+        const members = outline[0].children!;
+        expect(members.map(c => [c.name, c.detail])).toEqual([
+            ['MD', 'MetadataDefinition'], ['a', 'PartUsage'], ['m', 'MetadataUsage'], ['@MD', 'MetadataUsage'],
+        ]);
+        expect(members[2].children!.map(c => c.name)).toEqual(['level']);
     });
 });

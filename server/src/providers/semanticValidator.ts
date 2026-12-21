@@ -3,7 +3,7 @@ import { DocumentManager } from '../documentManager.js';
 import { languageOf } from '../language/languages.js';
 import { getLibraryPackageNames, resolveLibraryType } from '../library/libraryIndex.js';
 import { NamespaceResolver, SymbolIndexes, buildSymbolIndexes, clashNamesOf, describeConflictingDeclarations, findConflicts, otherDeclarations, ownerOf } from '../symbols/namespaceResolver.js';
-import { KerMLElementKind, SysMLSymbol, ambiguityLabel, clashRange, displayName, isAnonymous, isDefinition, isKerMLClassifier, isKerMLFeature, isUsage, memberNamesOf, nameText, SysMLElementKind, verifyingCaseOf } from '../symbols/sysmlElements.js';
+import { conformsTo, KerMLElementKind, SysMLSymbol, ambiguityLabel, clashRange, displayName, isAnonymous, isDefinition, isKerMLClassifier, isKerMLFeature, isUsage, memberNamesOf, nameText, SysMLElementKind, verifyingCaseOf } from '../symbols/sysmlElements.js';
 import { describeNamingIssue, NamingIssue, SymbolTable } from '../symbols/symbolTable.js';
 import { occurrenceOf, resolveTypeName } from '../symbols/typeResolution.js';
 import { escapedName, scanFeaturePaths, splitQualifiedName } from '../utils/identUtils.js';
@@ -126,6 +126,7 @@ export class SemanticValidator {
         for (const symbol of symbols) {
             diagnostics.push(
                 ...this.checkUnresolvedType(symbol, indexes, libraryNames),
+                ...this.checkMetadataUsageType(symbol, indexes),
                 ...this.checkInvalidMultiplicity(symbol),
                 ...this.checkEmptyEnum(symbol, symbols),
                 ...this.checkNamingConvention(symbol),
@@ -193,6 +194,33 @@ export class SemanticValidator {
                 message,
                 source: 'sysml',
                 code: 'unresolved-type',
+                data: { typeName, elementName: nameText(symbol), symbolId: symbol.symbolId },
+            });
+        }
+        return diagnostics;
+    }
+
+    /**
+     * Rule: A metadata usage is typed by a metadata definition (SysML 8.3.27.3 MetadataUsage: its type is a
+     * Metaclass, which a metadata definition is). A name that resolves to another kind of element is an error; one that
+     * does not resolve is `unresolved-type`'s.
+     */
+    private checkMetadataUsageType(symbol: SysMLSymbol, indexes: SymbolIndexes): Diagnostic[] {
+        if (symbol.kind !== SysMLElementKind.MetadataUsage) return [];
+        const diagnostics: Diagnostic[] = [];
+        for (const specialization of symbol.ownedSpecializations ?? []) {
+            if (specialization.kind !== 'typing') continue;
+            const relationship = indexes.registry.relationshipOf(specialization);
+            const targetId = relationship ? this.namespaceResolver.resolveTarget(relationship, indexes).targetId : undefined;
+            const target = targetId === undefined ? undefined : indexes.registry.getElement(targetId);
+            if (!target || conformsTo(target.kind, KerMLElementKind.Metaclass)) continue;
+            const typeName = relationship!.target;
+            diagnostics.push({
+                severity: DiagnosticSeverity.Error,
+                range: symbol.selectionRange,
+                message: `Type '${typeName}' is not a metadata definition: a metadata usage is typed by a metadata definition`,
+                source: 'sysml',
+                code: 'invalid-metadata-type',
                 data: { typeName, elementName: nameText(symbol), symbolId: symbol.symbolId },
             });
         }

@@ -1553,6 +1553,11 @@ export class SymbolTable {
             return undefined;
         }
 
+        // A body usage made of what error recovery left (`:>> ;`, the `Integer;` after a skipped `meta`) was never declared.
+        if (ctx.ruleIndex === this.language.grammar.sysmlRule(SysMLv2Parser.RULE_metadataBodyUsage) && this.isRecoveredMetadataBodyUsage(ctx)) {
+            return undefined;
+        }
+
         // Only a flow's payload is a payload feature here, not an accept action's payload parameter.
         if (kind === KerMLElementKind.PayloadFeature && !this.isFlowPayload(ctx)) {
             return undefined;
@@ -1730,6 +1735,17 @@ export class SymbolTable {
     }
 
     /**
+     * Whether `ctx`, a `MetadataBodyUsage` (SysML 8.2.2.27), is no declaration of its own: it follows tokens the
+     * parser skipped, or its redefinition (the feature it is named after, KerML 8.3.3.3.4) is missing or broken.
+     * Only its own redefinition is read: an error in its body or value leaves the declaration valid.
+     */
+    private isRecoveredMetadataBodyUsage(ctx: ParserRuleContext): boolean {
+        if (this.followsSkippedTokens(ctx)) return true;
+        const redefinition = this.findOwnHeaderRule(ctx, this.language.grammar.kermlRule(KerMLParser.RULE_ownedRedefinition));
+        return !redefinition || redefinition.getText() === '' || this.hasErrorNode(redefinition);
+    }
+
+    /**
      * Whether `ctx`, a `PayloadFeature`, is a flow's payload (8.2.2.16 `FlowPayloadFeature`,
      * KerML 8.2.5.9.2 `PayloadFeatureMember`), not an accept action's payload parameter (8.2.2.18
      * `PayloadParameter`), a reference usage of its own, nor one of skipped tokens left by error recovery.
@@ -1864,10 +1880,22 @@ export class SymbolTable {
      */
     private extractAnnotatedElements(ctx: ParserRuleContext): ReferenceChain[] | undefined {
         const g = this.language.grammar;
-        if (g.token(ctx, g.kermlToken(KerMLLexer.ABOUT)) === null) return undefined;
+        if (g.token(ctx, g.kermlToken(KerMLLexer.ABOUT)) === null && !this.hasSkippedAbout(ctx)) return undefined;
         const annotations: ParserRuleContext[] = [];
         this.findOwnHeaderRules(ctx, g.kermlRule(KerMLParser.RULE_annotation), annotations);
         return annotations.filter(annotation => !this.hasErrorNode(annotation)).map(annotation => this.referenceChainOf(annotation.getText()));
+    }
+
+    /**
+     * Whether error recovery skipped an `about` keyword inside the usage's declaration (`metadata m : about a;`): the
+     * clause is written, if malformed, so the usage does not annotate its owner.
+     */
+    private hasSkippedAbout(ctx: ParserRuleContext): boolean {
+        const g = this.language.grammar;
+        const declaration = g.child(ctx, g.kermlRule(KerMLParser.RULE_metadataFeatureDeclaration));
+        const skipped = (node: ParserRuleContext): boolean => node.children.some(child =>
+            child instanceof ErrorNode ? child.symbol.type === g.kermlToken(KerMLLexer.ABOUT) : child instanceof ParserRuleContext && skipped(child));
+        return declaration !== null && declaration !== undefined && skipped(declaration);
     }
 
     /**
