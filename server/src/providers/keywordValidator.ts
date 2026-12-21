@@ -1,6 +1,8 @@
 import { KerMLLexer } from '../generated/KerMLLexer.js';
 import { SysMLv2Lexer } from '../generated/SysMLv2Lexer.js';
-import { Token } from 'antlr4ng';
+import { KerMLParser } from '../generated/KerMLParser.js';
+import { SysMLv2Parser } from '../generated/SysMLv2Parser.js';
+import { ParserRuleContext, type ParseTree, Token } from 'antlr4ng';
 import { Diagnostic, DiagnosticSeverity } from 'vscode-languageserver/node';
 import { type GrammarBinding, TokenSet } from '../language/grammarBinding.js';
 import { ParseResult } from '../parser/parseDocument.js';
@@ -301,7 +303,39 @@ export function validateKeywords(result: ParseResult): Diagnostic[] {
     const rejected = kermlKeywordsOf(grammar)
         ? rejectedTokenIndexes(grammar, result.tree, result.errors.map(e => e.offendingSymbol), allTokens)
         : undefined;
-    return validateKeywordTokens(grammar, visibleTokens, rejected);
+    return validateKeywordTokens(grammar, visibleTokens, rejected, result.tree);
+}
+
+/** SysML 8.2.2.27: extension metadata precedes the usage's own identification. */
+function metadataPrefixedUsageNames(grammar: GrammarBinding, tree: ParseTree | null | undefined, visibleTokens: readonly Token[]): Set<number> {
+    const names = new Set<number>();
+    const extendedUsage = grammar.sysmlRule(SysMLv2Parser.RULE_extendedUsage);
+    if (!tree || extendedUsage < 0) return names;
+    const hash = grammar.kermlToken(KerMLLexer.HASH);
+    if (!visibleTokens.some(token => token.type === hash)) return names;
+    const pending = [tree];
+    while (pending.length > 0) {
+        const node = pending.pop()!;
+        if (!(node instanceof ParserRuleContext)) continue;
+        if (grammar.is(node, extendedUsage)) {
+            const usage = grammar.child(node, grammar.sysmlRule(SysMLv2Parser.RULE_usage));
+            const completion = grammar.child(usage, grammar.sysmlRule(SysMLv2Parser.RULE_usageCompletion));
+            const body = grammar.child(completion, grammar.sysmlRule(SysMLv2Parser.RULE_usageBody));
+            const completionStart = grammar.child(completion, grammar.kermlRule(KerMLParser.RULE_valuePart))?.start ?? body?.start;
+            // Recovery may leave a name followed by a malformed or missing body.
+            if (completion?.start?.tokenIndex === completionStart?.tokenIndex &&
+                (body?.start?.type === grammar.kermlToken(KerMLLexer.SEMI) ||
+                    body?.start?.type === grammar.kermlToken(KerMLLexer.LBRACE))) {
+                const declaration = grammar.child(usage, grammar.sysmlRule(SysMLv2Parser.RULE_usageDeclaration));
+                const identification = grammar.child(declaration, grammar.kermlRule(KerMLParser.RULE_identification));
+                for (const name of grammar.children(identification, grammar.kermlRule(KerMLParser.RULE_name))) {
+                    if (name.start && name.start.tokenIndex >= 0) names.add(name.start.tokenIndex);
+                }
+            }
+        }
+        for (const child of node.children) pending.push(child);
+    }
+    return names;
 }
 
 /**
@@ -310,8 +344,9 @@ export function validateKeywords(result: ParseResult): Diagnostic[] {
  * word the parser rejected (`rejected`, `rejectedTokenIndexes`) is a misplaced
  * keyword: a KerML name, also one in an expression, may be spelled like a SysML keyword.
  */
-export function validateKeywordTokens(grammar: GrammarBinding, visibleTokens: readonly Token[], rejected: ReadonlySet<number> | undefined): Diagnostic[] {
+export function validateKeywordTokens(grammar: GrammarBinding, visibleTokens: readonly Token[], rejected: ReadonlySet<number> | undefined, tree?: ParseTree | null): Diagnostic[] {
     const diagnostics: Diagnostic[] = [];
+    const usageNames = metadataPrefixedUsageNames(grammar, tree, visibleTokens);
     for (let i = 0; i < visibleTokens.length; i++) {
         const token = visibleTokens[i];
 
@@ -330,6 +365,7 @@ export function validateKeywordTokens(grammar: GrammarBinding, visibleTokens: re
 
         // Only check IDENTIFIER tokens
         if (token.type !== grammar.kermlToken(KerMLLexer.IDENTIFIER)) continue;
+        if (usageNames.has(token.tokenIndex)) continue;
 
         const text = token.text;
         if (!text) continue;

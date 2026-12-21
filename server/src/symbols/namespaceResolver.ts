@@ -14,7 +14,7 @@
  */
 
 import { canonicalUri, isSameDocumentUri } from '../utils/documentUri.js';
-import { joinQualifiedName, scanFeaturePaths, splitQualifiedName } from '../utils/identUtils.js';
+import { conjugateBaseName, joinQualifiedName, scanFeaturePaths, splitQualifiedName } from '../utils/identUtils.js';
 import { ElementRegistry, RegistryElement, RegistryRelationship } from './elementRegistry.js';
 import { FilterExpr, ImportTarget, ReferenceChain, KerMLElementKind, SysMLSymbol, isAnonymous, isDefinition, isType, memberNamesOf, SysMLElementKind, getKind, isPayloadFeature, areIndistinguishable, conformsTo } from './sysmlElements.js';
 
@@ -431,6 +431,17 @@ export class NamespaceResolver {
         return this.resolveNameFrom(symbol, name, indexes) !== undefined;
     }
 
+    /**
+     * Whether `name`, written in the namespace owning `symbol`, names more than one element (SysML 7.5.3): every
+     * candidate counts, as an import's target does, where `isLocallyVisible` takes the first one. An alias is ambiguous
+     * when its target is (KerML 7.2.5.2).
+     */
+    isAmbiguousFrom(symbol: SysMLSymbol, name: string, indexes: SymbolIndexes): boolean {
+        const found = this.resolveSegments(this.owningScope(symbol, indexes), splitQualifiedName(name), indexes, undefined, 'general').at(-1);
+        if (found?.ambiguous) return true;
+        return found?.symbol?.kind === KerMLElementKind.Alias && this.aliasedElementOf(found.symbol, indexes).ambiguous;
+    }
+
     /** Resolve a (possibly qualified) name from the namespace owning `symbol`. */
     resolveNameFrom(symbol: SysMLSymbol, name: string, indexes: SymbolIndexes): SysMLSymbol | undefined {
         return this.resolveFrom(this.owningScope(symbol, indexes), name, indexes).symbol;
@@ -488,8 +499,8 @@ export class NamespaceResolver {
     /**
      * The element a relationship of the registry targets (SysML 7.2.3
      * `target`), cached per `indexes`; none when its target is unresolved or
-     * ambiguous, or a conjugated port typing (`~P`), whose conjugated port
-     * definition the server records no element for.
+     * ambiguous. A conjugated port typing (`~P`, `P::'~P'`) targets the conjugate
+     * owned by `P` (SysML 7.12.3), which is an element like any other.
      */
     resolveTarget(relationship: RegistryRelationship, indexes: SymbolIndexes): TargetResolution {
         const cache = this.cacheOf(indexes);
@@ -558,25 +569,84 @@ export class NamespaceResolver {
             return segments[segments.length - 1];
         }
         const chain = relationship.chain;
-        if (!chain || chain.length === 0 || relationship.conjugated) return { ambiguous: false };
+        if (!chain || chain.length === 0) return { ambiguous: false };
         const [first] = chain;
         const single = chain.length === 1;
         if ((relationship.kind === 'typing' || relationship.kind === 'specializes') && single) {
             const start = first.global ? GLOBAL_NAMESPACE : this.owningScope(declaring, indexes);
+            // A conjugated typing `~Q` is the conjugate of the port definition its qualifier names (SysML 8.2.2.12 Note 2),
+            // found through that port definition's own members, so a short name (`~sP`) gives the same conjugate as `~P`.
+            // `A::'~A'` names the same conjugate (SysML 8.2.2.12 Note 2), even where the parser gives it a plain typing: it is
+            // then found through `A`, which an alias does not have as a member, so it is resolved as the conjugate too.
+            if (relationship.kind === 'typing' && (relationship.conjugated || conjugateBaseName(joinQualifiedName(first.names)) !== undefined)) {
+                const conjugate = this.conjugateOfPort(first.names, start, this.namedAfter(declaring), indexes);
+                if (conjugate.symbol || conjugate.ambiguous) return conjugate;
+            }
+            // A conjugated port definition specializes the conjugate of each general (SysML 8.3.12.2): the general's
+            // name, however written, resolves to a port definition whose conjugate is the general.
+            if (relationship.kind === 'specializes' && relationship.conjugated) {
+                const general = this.resolveSegments(start, first.names, indexes, this.namedAfter(declaring), 'general').at(-1);
+                const conjugate = general?.symbol ? this.conjugateOf(general.symbol, indexes) : { ambiguous: false };
+                if (conjugate.symbol || conjugate.ambiguous) return conjugate;
+                return { ambiguous: general?.ambiguous ?? false };
+            }
+            // A name that resolves to an alias is the alias's member element, not the alias (KerML 7.2.5.2, 8.2.3.5.1).
             const keep = relationship.kind === 'typing' ? this.partTypeFilter(declaring) : undefined;
-            const segments = this.resolveSegments(start, first.names, indexes, this.namedAfter(declaring), 'general', keep);
-            return segments[segments.length - 1];
+            const general = this.resolveSegments(start, first.names, indexes, this.namedAfter(declaring), 'general', keep).at(-1);
+            if (general?.symbol?.kind !== KerMLElementKind.Alias) return general ?? { ambiguous: false };
+            return this.aliasedElementOf(general.symbol, indexes);
         }
         // A redefinition declared on its own names its redefined feature from its namespace, as its specific.
         if (relationship.kind === 'redefinition' && single && !first.global && !relationship.specific) {
-            // KerML 8.2.3.5.1: a feature of a type redefines one of its owner's generals' features.
+            // KerML 8.2.3.5.1: a feature of a type redefines one of its owner's generals' features. A conjugate's own
+            // features are copies of its original's, so the conjugate is such a type too (SysML 8.3.12.2).
             const owningType = owner.ownerId === undefined ? undefined : indexes.registry.getElement(owner.ownerId);
             const owningSymbol = owningType && this.symbolOf(owningType, indexes);
-            if (owningSymbol && isType(owningSymbol.kind)) {
+            if (owningSymbol && (isType(owningSymbol.kind) || owningSymbol.kind === SysMLElementKind.ConjugatedPortDef)) {
                 return this.resolveRedefinedFeature(owningSymbol, joinQualifiedName(first.names), indexes);
             }
         }
         return this.resolveChain(declaring, chain, indexes);
+    }
+
+    /**
+     * The conjugate of the port definition that a conjugated typing's qualifier names (SysML 7.12.3, 8.3.12.3), found
+     * among that port definition's own members. No symbol when the qualifier names no port definition, so the typing
+     * is resolved as written; ambiguous when the qualifier is an alias for more than one element.
+     */
+    private conjugateOfPort(names: readonly string[], start: NamespaceScope | undefined, excluding: SysMLSymbol | undefined, indexes: SymbolIndexes): NameResolution {
+        const qualifier = names.slice(0, -1);
+        if (qualifier.length === 0) return { ambiguous: false };
+        const segments = this.resolveSegments(start, qualifier, indexes, excluding, 'general');
+        return this.conjugateOf(segments[segments.length - 1]?.symbol, indexes);
+    }
+
+    /**
+     * The conjugated port definition among the members of `port`; no symbol unless `port` (an alias followed to its
+     * element) is a port definition, and ambiguous when that alias is.
+     */
+    private conjugateOf(element: SysMLSymbol | undefined, indexes: SymbolIndexes): NameResolution {
+        const port = element && this.aliasedElementOf(element, indexes);
+        if (port?.ambiguous) return port;
+        if (port?.symbol?.kind !== SysMLElementKind.PortDef) return { ambiguous: false };
+        return { symbol: this.ownedMembersOf(port.symbol, indexes).find(member => member.kind === SysMLElementKind.ConjugatedPortDef), ambiguous: false };
+    }
+
+    /**
+     * The element an alias is for (KerML 7.2.5.2): its target, the name after `for`, resolved from the namespace owning
+     * the alias, followed through aliases for aliases. Its target is resolved as an import's is (SysML 7.5.3), every
+     * element of that name counting, so a target naming more than one element is ambiguous. No symbol when the target
+     * doesn't resolve or comes back to an alias already followed (`alias A for A;`, a cycle). Any other element is its own.
+     */
+    aliasedElementOf(element: SysMLSymbol, indexes: SymbolIndexes, followed = new Set<string>()): NameResolution {
+        if (element.kind !== KerMLElementKind.Alias) return { symbol: element, ambiguous: false };
+        const target = element.aliasTarget;
+        if (!target || followed.has(element.symbolId)) return { ambiguous: false };
+        followed.add(element.symbolId);
+        const start = target.global ? GLOBAL_NAMESPACE : this.owningScope(element, indexes);
+        const member = this.resolveSegments(start, [...target.names], indexes, this.namedAfter(element), 'import').at(-1);
+        if (member?.ambiguous || !member?.symbol) return { ambiguous: member?.ambiguous ?? false };
+        return this.aliasedElementOf(member.symbol, indexes, followed);
     }
 
     /**
@@ -1115,7 +1185,8 @@ export class NamespaceResolver {
         payloads.forEach(addOwned);
 
         const owner = this.symbolOf(scope, indexes);
-        if (owner && isType(owner.kind)) this.addInheritedMembers(owner, scope, indexes, addMember);
+        // A conjugated port definition inherits the features of its original, as a type does (SysML 8.3.12.2).
+        if (owner && (isType(owner.kind) || owner.kind === SysMLElementKind.ConjugatedPortDef)) this.addInheritedMembers(owner, scope, indexes, addMember);
         // KerML 7.2.5.4: the names of the memberships of a namespace are distinct, inherited ones included, so
         // a flow's payload leaves no inherited member of its name in the flow (a typing and a subsetting agree).
         for (const payload of payloads) {

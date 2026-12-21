@@ -5,7 +5,7 @@ import { getLibraryPackageNames, resolveLibraryType } from '../library/libraryIn
 import { NamespaceResolver, SymbolIndexes, buildSymbolIndexes, clashNamesOf, describeConflictingDeclarations, findConflicts, otherDeclarations, ownerOf } from '../symbols/namespaceResolver.js';
 import { KerMLElementKind, SysMLSymbol, ambiguityLabel, clashRange, displayName, isAnonymous, isDefinition, isKerMLClassifier, isKerMLFeature, isUsage, memberNamesOf, nameText, SysMLElementKind, verifyingCaseOf } from '../symbols/sysmlElements.js';
 import { describeNamingIssue, NamingIssue, SymbolTable } from '../symbols/symbolTable.js';
-import { resolveTypeName } from '../symbols/typeResolution.js';
+import { occurrenceOf, resolveTypeName } from '../symbols/typeResolution.js';
 import { escapedName, scanFeaturePaths, splitQualifiedName } from '../utils/identUtils.js';
 import { SYSML_RESERVED_KEYWORDS } from '../utils/sysmlKeywords.js';
 import { VERIFY_OUTSIDE_OBJECTIVE_CODE, VERIFY_OUTSIDE_OBJECTIVE_MESSAGE } from '../parser/verifyPlacement.js';
@@ -164,33 +164,39 @@ export class SemanticValidator {
         indexes: SymbolIndexes,
         libraryNames: Set<string>,
     ): Diagnostic[] {
-        if (!symbol.typeName) return [];
+        // Every typing of a usage is checked (SysML 7.6.3, 8.2.2.6.5), as the `sysml/model` diagnostics do.
+        const diagnostics: Diagnostic[] = [];
+        for (const [index, written] of symbol.typeNames.entries()) {
+            const { resolved, strippedTypeName: typeName, conjugatedBase, ambiguousBase } =
+                resolveTypeName(written, symbol, this.namespaceResolver, indexes, libraryNames, occurrenceOf(symbol.typeNames, index));
+            if (resolved) continue;
 
-        const { resolved, strippedTypeName: typeName } =
-            resolveTypeName(symbol.typeName, symbol, this.namespaceResolver, indexes, libraryNames);
-        if (resolved) return [];
+            const isMandatory = symbol.multiplicityRange &&
+                symbol.multiplicityRange.lower >= 1;
 
-        const isMandatory = symbol.multiplicityRange &&
-            symbol.multiplicityRange.lower >= 1;
+            const severity = isMandatory
+                ? DiagnosticSeverity.Error
+                : DiagnosticSeverity.Warning;
 
-        const severity = isMandatory
-            ? DiagnosticSeverity.Error
-            : DiagnosticSeverity.Warning;
+            let message = ambiguousBase !== undefined
+                ? `Type '${typeName}' is ambiguous: '${ambiguousBase}' names more than one element in scope`
+                : `Type '${typeName}' is not defined in the current document or standard library`;
+            if (conjugatedBase !== undefined) message += `: '${conjugatedBase}' is not a port definition`;
+            if (isMandatory) {
+                const multStr = symbol.multiplicity ?? '1';
+                message += ` (feature '${displayName(symbol)}' requires multiplicity [${multStr}])`;
+            }
 
-        let message = `Type '${typeName}' is not defined in the current document or standard library`;
-        if (isMandatory) {
-            const multStr = symbol.multiplicity ?? '1';
-            message += ` (feature '${displayName(symbol)}' requires multiplicity [${multStr}])`;
+            diagnostics.push({
+                severity,
+                range: symbol.selectionRange,
+                message,
+                source: 'sysml',
+                code: 'unresolved-type',
+                data: { typeName, elementName: nameText(symbol), symbolId: symbol.symbolId },
+            });
         }
-
-        return [{
-            severity,
-            range: symbol.selectionRange,
-            message,
-            source: 'sysml',
-            code: 'unresolved-type',
-            data: { typeName, elementName: nameText(symbol), symbolId: symbol.symbolId },
-        }];
+        return diagnostics;
     }
 
     /**
@@ -911,10 +917,8 @@ export class SemanticValidator {
             const rType = rSym.typeNames[0] ?? rSym.typeName;
             if (!lType || !rType || lType === rType) continue;
 
-            // Skip conjugated pairs: ~PortType is compatible with PortType
-            if (lType === '~' + rType || rType === '~' + lType) continue;
-            if (lType.startsWith('~') && lType.slice(1) === rType) continue;
-            if (rType.startsWith('~') && rType.slice(1) === lType) continue;
+            // Skip conjugated pairs: a conjugated port definition is compatible with its original (SysML 7.12.3)
+            if (this.isConjugateConnection(lSym, rSym, indexes)) continue;
 
             // Skip connections inside interface definitions
             const matchLine = text.substring(0, connect.start).split('\n').length - 1;
@@ -937,8 +941,9 @@ export class SemanticValidator {
             const lDef = lDefSyms.find(s => isDefinition(s.kind));
             const rDef = rDefSyms.find(s => isDefinition(s.kind));
             // Check if the definition has child symbols (features) by looking at byParent index
-            const lChildren = lDef ? this.namespaceResolver.ownedMembersOf(lDef, indexes) : [];
-            const rChildren = rDef ? this.namespaceResolver.ownedMembersOf(rDef, indexes) : [];
+            // A port definition's conjugate is implied, not declared, so it is no feature of the definition (SysML 7.12.3).
+            const lChildren = lDef ? this.namespaceResolver.ownedMembersOf(lDef, indexes).filter(s => !s.conjugated) : [];
+            const rChildren = rDef ? this.namespaceResolver.ownedMembersOf(rDef, indexes).filter(s => !s.conjugated) : [];
             if (lChildren.length === 0 && rChildren.length === 0) continue;
 
             // Skip when port types share a common feature name — this indicates
@@ -1009,6 +1014,42 @@ export class SemanticValidator {
         if (feature) return feature.kind === SysMLElementKind.PortUsage ? feature : undefined;
         const sameName = indexes.portsByName.get(path[path.length - 1]) ?? [];
         return sameName.length === 1 ? sameName[0] : undefined;
+    }
+
+    /**
+     * Whether a connection's two ends are a conjugated port definition and its original (SysML 7.12.3, 8.3.12.2),
+     * or one end is typed by a `~X` that resolves to no conjugate (its unresolved type is reported on its own).
+     * Decided by the elements the ends' typings resolve to, not by how the type names are written.
+     */
+    private isConjugateConnection(left: SysMLSymbol, right: SysMLSymbol, indexes: SymbolIndexes): boolean {
+        const lEnd = this.typingOf(left, indexes);
+        const rEnd = this.typingOf(right, indexes);
+        if (!lEnd || !rEnd) return false;
+        if ((lEnd.conjugated && lEnd.targetId === undefined) || (rEnd.conjugated && rEnd.targetId === undefined)) return true;
+        const lPort = this.portOf(lEnd.targetId, indexes);
+        const rPort = this.portOf(rEnd.targetId, indexes);
+        return lPort !== undefined && rPort !== undefined && lPort.original === rPort.original && lPort.conjugated !== rPort.conjugated;
+    }
+
+    /** The typing of a connection end: its target's `symbolId`, undefined when the target resolves to no element. */
+    private typingOf(end: SysMLSymbol, indexes: SymbolIndexes): { targetId: string | undefined; conjugated: boolean } | undefined {
+        const typing = end.ownedSpecializations?.find(specialization => specialization.kind === 'typing');
+        if (!typing) return undefined;
+        const relationship = indexes.registry.relationshipOf(typing);
+        const targetId = relationship ? this.namespaceResolver.resolveTarget(relationship, indexes).targetId : undefined;
+        return { targetId, conjugated: typing.conjugated === true };
+    }
+
+    /**
+     * The port definition an element of `targetId` is, by ID: the element itself, or for a conjugated port
+     * definition, its original, which owns it (SysML 7.12.3). Undefined when there is no such element.
+     */
+    private portOf(targetId: string | undefined, indexes: SymbolIndexes): { original: string; conjugated: boolean } | undefined {
+        const element = targetId === undefined ? undefined : indexes.registry.getElement(targetId);
+        if (!element || targetId === undefined) return undefined;
+        const conjugated = element.kind === SysMLElementKind.ConjugatedPortDef;
+        const original = conjugated ? element.ownerId : targetId;
+        return original === undefined ? undefined : { original, conjugated };
     }
 
     /** The feature `name` of `owner`: its own member, else a member of one of its types or their supertypes. */

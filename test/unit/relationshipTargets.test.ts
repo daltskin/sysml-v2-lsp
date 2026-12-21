@@ -116,7 +116,7 @@ package P {
         expect(at(A, 1, 'import')).toBe('file:///w/b.sysml:0');
     });
 
-    it('gives no target for an unresolved, an ambiguous and a conjugated port typing target', () => {
+    it('gives no target for an unresolved and an ambiguous target, and a conjugated port typing targets the conjugate, at the original\'s range', () => {
         const { at, ambiguousAt } = targets([doc(`package P {
     part def A;
     part def A;
@@ -130,7 +130,8 @@ package P {
         expect(ambiguousAt(A, 4)).toBe(true);
         expect(at(A, 5)).toBeUndefined();
         expect(ambiguousAt(A, 5)).toBe(false);
-        expect(at(A, 6)).toBeUndefined();
+        // SysML 7.12.3: `~Pt` targets the conjugate of `Pt`, which has `Pt`'s range (line 3).
+        expect(at(A, 6)).toBe(`${A}:3`);
     });
 
     it('follows a chain through a feature that only redefines, its name as written or quoted', () => {

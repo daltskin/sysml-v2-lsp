@@ -3312,13 +3312,13 @@ package Demo {
                 expect(specializationsOf(model, ['Demo', 'p', 'q3'])).toEqual([['subsetting', 'm', ':>']]);
                 expect(specializationsOf(model, ['Demo', 'p', 'c1'])).toEqual([['subsetting', 'engine.cylinder', ':>']]);
                 expect(specializationsOf(model, ['Demo', 'p', 'c2'])).toEqual([['subsetting', "'my.engine'.'the cylinder'", ':>']]);
-                expect(specializationsOf(model, ['Demo', 'p', 'cp'])).toEqual([['typing', '~P', undefined]]);
+                expect(specializationsOf(model, ['Demo', 'p', 'cp'])).toEqual([['typing', "P::'~P'", undefined]]);
                 expect(specializationsOf(model, ['Demo', 'p', 'c3'])).toEqual([['subsetting', "'my.engine'", ':>']]);
                 expect(specializationsOf(model, ['Demo', 'p', 'c4'])).toEqual([['subsetting', "Base::'my.engine'", ':>']]);
-                expect(specializationsOf(model, ['Demo', 'p', 'cp2'])).toEqual([['typing', '~Demo::P', undefined]]);
-                // The `~` of a conjugated port typing is outside the quotes (SysML 7.12.3); a conjugated port
-                // definition by its own name (SysML 8.3.12.3) stays quoted, apart from the conjugation `~P`.
-                expect(specializationsOf(model, ['Demo', 'p', 'cp3'])).toEqual([['typing', "~'P-1'", undefined]]);
+                expect(specializationsOf(model, ['Demo', 'p', 'cp2'])).toEqual([['typing', "Demo::P::'~P'", undefined]]);
+                // A conjugated port typing names its conjugate as written in the chain (SysML 7.12.3, 8.2.2.12 Note 2),
+                // so `~'P-1'` is `'P-1'::'~P-1'`; the name of a port definition is quoted as its own name is.
+                expect(specializationsOf(model, ['Demo', 'p', 'cp3'])).toEqual([['typing', "'P-1'::'~P-1'", undefined]]);
                 expect(specializationsOf(model, ['Demo', 'p', 'cp4'])).toEqual([['typing', "P::'~P'", undefined]]);
                 expect(specializationsOf(model, ['Demo', 'p', 'cp5'])).toEqual([['typing', "'~P'", undefined]]);
                 // Quoted short names, with and without a `.`, as targets and on the declaring element.
@@ -3329,6 +3329,417 @@ package Demo {
                 expect(specializationsOf(model, ['Demo', 'p', 'n.1'])).toEqual([['subsetting', 'alpha', ':>']]);
                 expect(specializationsOf(model, ['Demo', 'p', 'sb2'])).toEqual([['redefinition', 'beta', ':>>']]);
                 expect(specializationsOf(model, ['Demo', 'Def.1'])).toEqual([['specializes', 'Base', ':>']]);
+            });
+
+            it('reports a conjugate of a port definition as an element of kind conjugate owned by it, and a conjugated typing as conjugated (SysML 7.12.3, 8.3.12.2, 8.3.12.3)', async () => {
+                const model = await getModelForText(`
+package Demo {
+    port def P { in x : ScalarValues::Real; }
+    part p { port pc : ~P; port pd : P::'~P'; port pe : P; }
+}
+`, ['elements']);
+                const port = find(model, ['Demo', 'P']);
+                const conjugate = find(model, ['Demo', 'P', '~P']);
+                expect(conjugate.type).toBe('conjugated');
+                expect(conjugate.children.map((c: { name: string }) => c.name)).toEqual(['x']);
+                expect(conjugate.children[0].attributes['direction']).toBe('out');
+                const typingOf = (name: string) => (find(model, ['Demo', 'p', name]).relationships as any[])
+                    .find(r => r.type === 'typing');
+                for (const name of ['pc', 'pd']) {
+                    expect(typingOf(name)).toMatchObject({ target: "P::'~P'", isConjugatedPort: true, targetId: conjugate.symbolId, portDefinitionId: port.symbolId });
+                }
+                expect(typingOf('pe')).toMatchObject({ target: 'P', targetId: port.symbolId });
+                expect(typingOf('pe').isConjugatedPort).toBeUndefined();
+                expect(typingOf('pe').portDefinitionId).toBeUndefined();
+            });
+
+            it('gives a conjugate its own symbolId, different from the port definition it conjugates (SysML 7.12.3)', async () => {
+                const model = await getModelForText(`
+package Demo {
+    port def P { in x : ScalarValues::Real; }
+}
+`, ['elements']);
+                const port = find(model, ['Demo', 'P']);
+                const conjugate = find(model, ['Demo', 'P', '~P']);
+                expect(conjugate.symbolId).toEqual(expect.any(String));
+                expect(conjugate.symbolId).not.toBe(port.symbolId);
+            });
+
+            it('does not mark a subsetting of a conjugate as a conjugated typing (SysML 8.3.12.3 is a typing only)', async () => {
+                const model = await getModelForText(`
+package Demo {
+    port def P { in x : ScalarValues::Real; }
+    part p { port pf :> P::'~P'; }
+}
+`, ['elements']);
+                const subsetting = (find(model, ['Demo', 'p', 'pf']).relationships as any[])
+                    .find(r => r.type === 'subsetting');
+                expect(subsetting.targetId).toBe(find(model, ['Demo', 'P', '~P']).symbolId);
+                expect(subsetting.isConjugatedPort).toBeUndefined();
+                expect(subsetting.portDefinitionId).toBeUndefined();
+            });
+
+            it('types a usage by the conjugate of a port definition written by its short name (SysML 8.2.2.12 Note 2)', async () => {
+                const model = await getModelForText(`
+package Demo {
+    port def <sP> P { in x : ScalarValues::Real; }
+    part p { port s : ~sP; }
+}
+`, ['elements']);
+                const typing = (find(model, ['Demo', 'p', 's']).relationships as any[]).find(r => r.type === 'typing');
+                expect(typing).toMatchObject({ isConjugatedPort: true, targetId: find(model, ['Demo', 'P', '~P']).symbolId, portDefinitionId: find(model, ['Demo', 'P']).symbolId });
+            });
+
+            it('redefines the conjugate of an inherited feature by the conjugate of that feature, not by itself (SysML 8.3.12.2, 8.2.3.5.1)', async () => {
+                const model = await getModelForText(`
+package Demo {
+    port def G { in g : ScalarValues::Real; }
+    port def P :> G { out item :>> g; }
+}
+`, ['elements']);
+                const redefinition = (find(model, ['Demo', 'P', '~P', 'g']).relationships as any[]).find(r => r.type === 'redefinition');
+                expect(redefinition.targetId).toBe(find(model, ['Demo', 'G', '~G', 'g']).symbolId);
+                expect(redefinition.targetId).not.toBe(find(model, ['Demo', 'P', '~P', 'g']).symbolId);
+            });
+
+            // The target of a subsetting's `targetId`, read from the usage's own relationships (SysML 7.9.5, 8.2.2.12).
+            const subsettingTargetId = (model: any, path: string[]) => (find(model, path).relationships as any[])
+                .find(r => r.type === 'subsetting')?.targetId;
+
+            it('gives a conjugate the features it inherits from the original\'s general, conjugated (SysML 8.3.12.2)', async () => {
+                const model = await getModelForText(`
+package Demo {
+    port def Base { in item a : Anything; }
+    port def Mid :> Base { in item m : Anything; }
+    port def Der :> Mid { in item b : Anything; }
+    part def H { port u : ~Der { in item c :> a; in item d :> m; in item e :> b; in item f :> nosuch; } }
+}
+`, ['elements']);
+                expect(find(model, ['Demo', 'Base', '~Base', 'a']).attributes['direction']).toBe('out');
+                expect(subsettingTargetId(model, ['Demo', 'H', 'u', 'c'])).toBe(find(model, ['Demo', 'Base', '~Base', 'a']).symbolId);
+                expect(subsettingTargetId(model, ['Demo', 'H', 'u', 'd'])).toBe(find(model, ['Demo', 'Mid', '~Mid', 'm']).symbolId);
+                expect(subsettingTargetId(model, ['Demo', 'H', 'u', 'e'])).toBe(find(model, ['Demo', 'Der', '~Der', 'b']).symbolId);
+                expect(subsettingTargetId(model, ['Demo', 'H', 'u', 'f'])).toBeUndefined();
+            });
+
+            it('gives a conjugate inheriting from a general written by its short name the general\'s conjugated features (SysML 8.3.12.2, 8.2.2.5.1)', async () => {
+                const model = await getModelForText(`
+package Demo {
+    port def <b> Base { in item f : Anything; }
+    port def Derived :> b;
+    part def H { port p : ~Derived { in item x :> f; } }
+}
+`, ['elements']);
+                expect(subsettingTargetId(model, ['Demo', 'H', 'p', 'x'])).toBe(find(model, ['Demo', 'Base', '~Base', 'f']).symbolId);
+            });
+
+            it('types a usage by, and specializes a conjugate from, a port definition written through an alias as its conjugate (SysML 8.2.2.12 Note 2, 8.3.12.2)', async () => {
+                const model = await getModelForText(`
+package Demo {
+    port def P { in item f : Anything; }
+    alias AP for P;
+    part a : ~AP;
+    part b : AP::'~AP';
+    port def D :> AP;
+    part def H { port p : ~D { in item x :> f; } }
+}
+`, ['elements', 'diagnostics']);
+                const typingTargetId = (path: string[]) => (find(model, path).relationships as any[]).find(r => r.type === 'typing')?.targetId;
+                const conjugateId = find(model, ['Demo', 'P', '~P']).symbolId;
+                expect(typingTargetId(['Demo', 'a'])).toBe(conjugateId);
+                expect(typingTargetId(['Demo', 'b'])).toBe(conjugateId);
+                expect(subsettingTargetId(model, ['Demo', 'H', 'p', 'x'])).toBe(find(model, ['Demo', 'P', '~P', 'f']).symbolId);
+                expect(model.diagnostics!.filter(d => d.code === 'unresolved-type')).toEqual([]);
+            });
+
+            it('types a usage by, and specializes from, the element an alias is for, not the alias, through an alias for an alias (KerML 7.2.5.2, 8.2.3.5.1)', async () => {
+                const model = await getModelForText(`
+package Demo {
+    port def P { in item f : Anything; }
+    alias AP for P;
+    alias AAP for AP;
+    alias Loop for Loop;
+    part x : AP;
+    part y : AAP;
+    part w : Loop;
+    port def D :> AP;
+}
+`, ['elements']);
+                const typingTargetId = (path: string[]) => (find(model, path).relationships as any[]).find(r => r.type === 'typing')?.targetId;
+                const portId = find(model, ['Demo', 'P']).symbolId;
+                expect(typingTargetId(['Demo', 'x'])).toBe(portId);
+                expect(typingTargetId(['Demo', 'y'])).toBe(portId);
+                expect((find(model, ['Demo', 'D']).relationships as any[]).find(r => r.type === 'specializes')?.targetId).toBe(portId);
+                expect(typingTargetId(['Demo', 'w'])).toBeUndefined();
+            });
+
+            it('gives no conjugate to a conjugated typing through an alias whose target is ambiguous, in either import order (KerML 7.2.5.2, SysML 8.3.12.3)', async () => {
+                const typingTargetId = (model: any, path: string[]) => (find(model, path).relationships as any[]).find(r => r.type === 'typing')?.targetId;
+                for (const [first, second] of [['A1', 'A2'], ['A2', 'A1']]) {
+                    const model = await getModelForText(`
+package A1 { port def P; }
+package A2 { port def P; }
+package Amb {
+    public import ${first}::*;
+    public import ${second}::*;
+    alias A for P;
+    port direct : ~P;
+    port aliasPort : ~A;
+}
+`, ['elements', 'diagnostics']);
+                    expect(typingTargetId(model, ['Amb', 'direct'])).toBeUndefined();
+                    expect(typingTargetId(model, ['Amb', 'aliasPort'])).toBeUndefined();
+                    expect(model.diagnostics!.filter(d => d.code === 'unresolved-type').map(d => d.message)).toEqual([
+                        "Type 'P::~P' is ambiguous: 'P' names more than one element in scope",
+                        "Type 'A::~A' is ambiguous: 'A' names more than one element in scope",
+                    ]);
+                }
+            });
+
+            it('keeps the multiplicity of a feature in its conjugated copy, as conjugation reverses only its direction (SysML 8.3.12.2, 8.3.12.4)', async () => {
+                const model = await getModelForText(`
+package Demo {
+    port def P { in item f : Anything [2..4]; in item g : Anything [*]; in item h : Anything [1..*]; }
+    part def H { port p : ~P; }
+}
+`, ['elements']);
+                expect(find(model, ['Demo', 'P', 'f']).attributes['multiplicity']).toBe('2..4');
+                expect(find(model, ['Demo', 'P', '~P', 'f']).attributes['multiplicity']).toBe('2..4');
+                expect(find(model, ['Demo', 'P', '~P', 'f']).attributes['direction']).toBe('out');
+                expect(find(model, ['Demo', 'P', '~P', 'g']).attributes['multiplicity']).toBe('*');
+                expect(find(model, ['Demo', 'P', '~P', 'h']).attributes['multiplicity']).toBe('1..*');
+            });
+
+            it('gives a conjugate of a diamond or of several generals the features of each general once (SysML 8.3.12.2)', async () => {
+                const model = await getModelForText(`
+package Demo {
+    port def A { in item a : Anything; }
+    port def B :> A { in item b : Anything; }
+    port def C :> A { in item c : Anything; }
+    port def D :> B, C { in item d : Anything; }
+    port def Q1 { in item q1 : Anything; }
+    port def Q2 { in item q2 : Anything; }
+    port def X :> Q1, Q2 { in item x : Anything; }
+    part def H { port u : ~D { in item p :> a; } port v : ~X { in item r :> q1; in item s :> q2; } }
+}
+`, ['elements']);
+                expect(subsettingTargetId(model, ['Demo', 'H', 'u', 'p'])).toBe(find(model, ['Demo', 'A', '~A', 'a']).symbolId);
+                expect(subsettingTargetId(model, ['Demo', 'H', 'v', 'r'])).toBe(find(model, ['Demo', 'Q1', '~Q1', 'q1']).symbolId);
+                expect(subsettingTargetId(model, ['Demo', 'H', 'v', 's'])).toBe(find(model, ['Demo', 'Q2', '~Q2', 'q2']).symbolId);
+            });
+
+            it('resolves a feature inherited by a conjugate through a cycle of generals, and does not loop (SysML 8.3.12.2)', async () => {
+                const model = await getModelForText(`
+package Demo {
+    port def Cy1 :> Cy3 { in item a : Anything; }
+    port def Cy2 :> Cy1 { in item b : Anything; }
+    port def Cy3 :> Cy2 { in item c : Anything; }
+    part def H { port u : ~Cy3 { in item k :> a; } }
+}
+`, ['elements']);
+                expect(subsettingTargetId(model, ['Demo', 'H', 'u', 'k'])).toBe(find(model, ['Demo', 'Cy1', '~Cy1', 'a']).symbolId);
+            });
+
+            it('resolves a feature of a general declared after the usage (SysML 8.3.12.2)', async () => {
+                const model = await getModelForText(`
+package Demo {
+    part def H { port u : ~Der { in item p :> a; } }
+    port def Der :> Base { in item b : Anything; }
+    port def Base { in item a : Anything; }
+}
+`, ['elements']);
+                expect(subsettingTargetId(model, ['Demo', 'H', 'u', 'p'])).toBe(find(model, ['Demo', 'Base', '~Base', 'a']).symbolId);
+            });
+
+            it('gives a conjugate\'s own redefinition of an inherited feature the place of the inherited one (SysML 8.3.12.2)', async () => {
+                const model = await getModelForText(`
+package Demo {
+    port def Base { in item a : Anything; }
+    port def Der :> Base { in item a : Anything; }
+    part def H { port u : ~Der { in item p :> a; } }
+}
+`, ['elements']);
+                expect(subsettingTargetId(model, ['Demo', 'H', 'u', 'p'])).toBe(find(model, ['Demo', 'Der', '~Der', 'a']).symbolId);
+            });
+
+            it('gives each feature of a conjugate the types and specializations of the original, nested ones too (SysML 7.12.3, 8.3.12.2)', async () => {
+                const model = await getModelForText(`
+package Demo {
+    port def Inner;
+    port def P {
+        in x : ScalarValues::Real;
+        out s :> x;
+        port inner : Inner { out w : ScalarValues::Real; }
+    }
+}
+`, ['elements', 'relationships']);
+                // Each feature's relationships match the original's, whatever the conjugate's direction.
+                expect(specializationsOf(model, ['Demo', 'P', '~P', 'x'])).toEqual(specializationsOf(model, ['Demo', 'P', 'x']));
+                expect(specializationsOf(model, ['Demo', 'P', '~P', 'x'])).toEqual([['typing', 'ScalarValues::Real', undefined]]);
+                expect(specializationsOf(model, ['Demo', 'P', '~P', 's'])).toEqual([['subsetting', 'x', ':>']]);
+                expect(specializationsOf(model, ['Demo', 'P', '~P', 'inner'])).toEqual([['typing', 'Inner', undefined]]);
+                expect(specializationsOf(model, ['Demo', 'P', '~P', 'inner', 'w'])).toEqual([['typing', 'ScalarValues::Real', undefined]]);
+            });
+
+            it('reports a conjugated typing of a non-port definition as not conjugated, and as an unresolved type naming it (SysML 7.12.3, 8.3.12.3)', async () => {
+                const model = await getModelForText(`
+package Demo {
+    part def Pt;
+    part u : ~Pt;
+    part v : Pt::'~Pt';
+}
+`, ['elements', 'relationships', 'diagnostics']);
+                for (const name of ['u', 'v']) {
+                    const typing = (find(model, ['Demo', name]).relationships as any[]).find(r => r.type === 'typing');
+                    expect(typing.isConjugatedPort).toBeUndefined();
+                    expect(typing.portDefinitionId).toBeUndefined();
+                    expect(typing.targetId).toBeUndefined();
+                }
+                expect(model.diagnostics!.filter(d => d.code === 'unresolved-type').map(d => d.message)).toEqual([
+                    "Type 'Pt::~Pt' could not be resolved in the current scope: 'Pt' is not a port definition",
+                    "Type 'Pt::~Pt' could not be resolved in the current scope: 'Pt' is not a port definition",
+                ]);
+            });
+
+            it('checks each typing of a usage, whichever order a valid conjugated typing and a non-port definition are written in (SysML 8.3.12.3)', async () => {
+                for (const typings of [
+                    "P::'~P', Bad::'~Bad'", "Bad::'~Bad', P::'~P'",
+                    '~P, ~Bad', '~Bad, ~P',
+                    "P::'~P', ~Bad", '~Bad, P::\'~P\'',
+                    "~P, Bad::'~Bad'", "Bad::'~Bad', ~P",
+                ]) {
+                    const model = await getModelForText(`
+package Demo {
+    port def P;
+    part def Bad;
+    port p : ${typings};
+}
+`, ['diagnostics']);
+                    expect(model.diagnostics!.filter(d => d.code === 'unresolved-type').map(d => d.message), typings).toEqual([
+                        "Type 'Bad::~Bad' could not be resolved in the current scope: 'Bad' is not a port definition",
+                    ]);
+                }
+            });
+
+            it('checks each typing of a usage by its own global qualifier, not by its normalised name (KerML 7.2.5.1, SysML 8.3.12.3)', async () => {
+                // `~$::P` is the conjugate of the global port definition, `~P` that of the part definition `Local::P`: both read `P::~P`.
+                for (const typings of [
+                    '~$::P, ~P', '~P, ~$::P', "$::P::'~P', P::'~P'", "P::'~P', $::P::'~P'",
+                    "~$::P, P::'~P'", "P::'~P', ~$::P",
+                ]) {
+                    const model = await getModelForText(`
+port def P;
+package Local {
+    part def P;
+    port p : ${typings};
+}
+`, ['diagnostics']);
+                    expect(model.diagnostics!.filter(d => d.code === 'unresolved-type').map(d => d.message), typings).toEqual([
+                        "Type 'P::~P' could not be resolved in the current scope: 'P' is not a port definition",
+                    ]);
+                }
+            });
+
+            it('resolves a conjugated typing through qualified and global names of nested packages, for the port definition itself only (KerML 7.2.5.1, 8.2.3.5.1, SysML 8.3.12.3)', async () => {
+                // `Demo::P` is a port definition and `Demo::Local::P`, `Demo::Local::Inner::P` are part definitions, then the other way round.
+                const unresolved = (name: string) => `Type '${name}::~P' could not be resolved in the current scope: '${name}' is not a port definition`;
+                const cases: Array<[string, string, string[]]> = [
+                    ['port def P;', '~Demo::P', []],
+                    ['port def P;', "$::Demo::P::'~P'", []],
+                    ['port def P;', '~$::Demo::P', []],
+                    ['port def P;', '~Local::P', [unresolved('Local::P')]],
+                    ['port def P;', '~Inner::P', [unresolved('Inner::P')]],
+                    ['port def P;', '~$::Demo::Local::P', [unresolved('Demo::Local::P')]],
+                    ['port def P;', '~$::Demo::P, ~P', [unresolved('P')]],
+                    ['port def P;', '~P, ~$::Demo::P', [unresolved('P')]],
+                    ['part def P;', '~Local::P', []],
+                    ['part def P;', '~$::Demo::Local::P', []],
+                    ['part def P;', '~Demo::P', [unresolved('Demo::P')]],
+                    ['part def P;', '~$::Demo::P', [unresolved('Demo::P')]],
+                    ['part def P;', '~P', [unresolved('P')]],
+                    ['part def P;', '~Local::P, ~Demo::P', [unresolved('Demo::P')]],
+                    ['part def P;', '~Demo::P, ~Local::P', [unresolved('Demo::P')]],
+                ];
+                for (const [demoP, typings, expected] of cases) {
+                    // The port definition is `Demo::P` in the first half of the cases, `Demo::Local::P` in the second.
+                    const portInLocal = demoP === 'part def P;';
+                    const text = `
+package Demo {
+    ${demoP}
+    package Local {
+        ${portInLocal ? 'port def P;' : 'part def P;'}
+        package Inner {
+            part def P;
+            port p : ${typings};
+        }
+    }
+}
+`;
+                    const model = await getModelForText(text, ['diagnostics']);
+                    expect(model.diagnostics!.filter(d => d.code === 'unresolved-type').map(d => d.message), `${demoP} ${typings}`).toEqual(expected);
+                }
+            });
+
+            it('reports an unresolved typing of a usage of every kind, written first or last, and for a typing written as a definition', async () => {
+                const kinds: Array<[string, string]> = [
+                    ['part', 'part def'], ['item', 'item def'], ['attribute', 'attribute def'], ['port', 'port def'],
+                    ['action', 'action def'], ['state', 'state def'], ['constraint', 'constraint def'],
+                    ['requirement', 'requirement def'], ['calc', 'calc def'], ['connection', 'connection def'],
+                    ['interface', 'interface def'], ['occurrence', 'occurrence def'], ['allocation', 'allocation def'],
+                    ['view', 'view def'], ['case', 'case def'], ['analysis', 'analysis case def'], ['use case', 'use case def'],
+                    ['ref part', 'part def'], ['abstract part', 'part def'],
+                ];
+                for (const [usage, definition] of kinds) {
+                    for (const typings of ['Ok, Missing', 'Missing, Ok', 'Ok, Missing, Ok']) {
+                        const model = await getModelForText(`
+package Demo {
+    ${definition} Ok;
+    ${usage} a : ${typings};
+    ${usage} b defined by ${typings};
+}
+`, ['diagnostics']);
+                        expect(model.diagnostics!.filter(d => d.code === 'unresolved-type').map(d => d.message), `${usage} : ${typings}`).toEqual([
+                            "Type 'Missing' could not be resolved in the current scope",
+                            "Type 'Missing' could not be resolved in the current scope",
+                        ]);
+                    }
+                }
+            });
+
+            it('reports an unresolved typing of a KerML feature of every kind, written first or last', async () => {
+                const kinds: Array<[string, string]> = [
+                    ['feature', 'class'], ['step', 'behavior'], ['expr', 'function'], ['connector', 'assoc'],
+                    ['abstract feature', 'class'], ['readonly feature', 'class'], ['in feature', 'class'],
+                ];
+                for (const [feature, classifier] of kinds) {
+                    for (const typings of ['Ok, Missing', 'Missing, Ok', 'Ok, Missing, Ok']) {
+                        const model = await getModelForText(
+                            `package K { ${classifier} Ok; ${feature} a : ${typings}; ${feature} b typed by ${typings}; }`,
+                            ['diagnostics'], 'test://multi-typing.kerml');
+                        expect(model.diagnostics!.filter(d => d.code === 'unresolved-type').map(d => d.message), `${feature} : ${typings}`).toEqual([
+                            "Type 'Missing' could not be resolved in the current scope",
+                            "Type 'Missing' could not be resolved in the current scope",
+                        ]);
+                    }
+                }
+            });
+
+            it('reports each typing of a usage by its own target, a plain typing before a conjugated one included (SysML 8.3.12.3)', async () => {
+                const model = await getModelForText(`
+package Demo {
+    port def P;
+    port def Q;
+    part def Bad;
+    port a : ~P, ~Q;
+    port b : Q, ~P;
+    port c : ~P, Bad;
+}
+`, ['elements', 'relationships', 'diagnostics']);
+                const typings = (name: string) => (find(model, ['Demo', name]).relationships as any[]).filter(r => r.type === 'typing');
+                expect(typings('a').map(r => [r.target, r.isConjugatedPort])).toEqual([["P::'~P'", true], ["Q::'~Q'", true]]);
+                expect(typings('b').map(r => [r.target, r.isConjugatedPort])).toEqual([['Q', undefined], ["P::'~P'", true]]);
+                expect(typings('c').map(r => [r.target, r.isConjugatedPort])).toEqual([["P::'~P'", true], ['Bad', undefined]]);
+                expect(model.diagnostics!.filter(d => d.code === 'unresolved-type')).toEqual([]);
             });
 
             it('reports the specializations of each kind-specific declaration', async () => {
@@ -3628,9 +4039,9 @@ package Q {
 }
 `, ['elements', 'resolvedTypes']);
                 // SysML 7.12.3: the `~` of a conjugated port typing is outside the quotes.
-                expect(specializationsOf(model, ['Q', 'p1', 'c'])).toEqual([['typing', "~'P-1'", undefined]]);
+                expect(specializationsOf(model, ['Q', 'p1', 'c'])).toEqual([['typing', "'P-1'::'~P-1'", undefined]]);
                 expect(specializationsOf(model, ['Q', 'p1', 't'])).toEqual([['typing', "Q::'P-1'", undefined]]);
-                expect(specializationsOf(model, ['Q', 'p1', 'u'])).toEqual([['typing', "~Q::'P-1'", undefined]]);
+                expect(specializationsOf(model, ['Q', 'p1', 'u'])).toEqual([['typing', "Q::'P-1'::'~P-1'", undefined]]);
                 expect(specializationsOf(model, ['Q', 'x1'])).toEqual([['typing', "'Part Def'", undefined]]);
                 // SysML 7.2.2: a reserved keyword and a non-ASCII name aren't basic names; an unreserved keyword is.
                 expect(specializationsOf(model, ['Q', 'x2'])).toEqual([['typing', "'part'", undefined]]);

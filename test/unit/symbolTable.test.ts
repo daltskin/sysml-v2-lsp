@@ -2,6 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { displayName, isAnonymous, type SysMLSymbol, SysMLElementKind } from '../../server/src/symbols/sysmlElements.js';
 import { TextDocument } from 'vscode-languageserver-textdocument';
 import { DocumentManager } from '../../server/src/documentManager.js';
+import { Transition, type RuleTransition } from 'antlr4ng';
+import { KERML_LANGUAGE, SYSML_LANGUAGE, type LanguageDefinition } from '../../server/src/language/languages.js';
+import { BODY_ITEM_RULE_NAME, IMPORT_OWNING_BODY_RULE_NAMES, MAX_RULE_SEARCH_DEPTH } from '../../server/src/symbols/symbolTable.js';
 
 /** Helper: parse text and build a symbol table */
 async function buildST(text: string, uri = 'test://test.sysml') {
@@ -3211,5 +3214,156 @@ package Demo {
         expect(v1).toMatchObject({ kind: SysMLElementKind.OccurrenceUsage, parentId: v!.symbolId });
         expect(st.getSymbol('Demo::V::v1::a')?.parentId).toBe(v1!.symbolId);
         expect(st.getSymbol('Demo::a')).toBeUndefined();
+    });
+});
+
+describe('imports owned by an element body (SysML 7.5.1, 8.2.2)', () => {
+    const owners = [
+        'part def', 'part', 'item def', 'port def', 'metadata def',
+        'interface def', 'interface', 'action def', 'action', 'state def', 'state', 'calc def', 'calc',
+        'constraint def', 'constraint', 'requirement def', 'requirement', 'concern def', 'concern',
+        'viewpoint def', 'viewpoint', 'use case def', 'use case', 'analysis def', 'analysis',
+        'verification def', 'verification', 'view def', 'view',
+    ];
+
+    function importsOf(text: string, qualifiedName: string): string[] {
+        const dm = new DocumentManager();
+        dm.parse(TextDocument.create('file:///m/i.sysml', 'sysml', 1, text));
+        const symbol = dm.getWorkspaceSymbolTable().getSymbol(qualifiedName);
+        return (symbol?.importTargets ?? []).map(i => `${i.kind}:${i.target}`);
+    }
+
+    it.each(owners)('records an import in the body of a %s', owner => {
+        expect(importsOf(`package P { ${owner} T { private import Lib::Engine; } }`, 'P::T')).toEqual(['membership:Lib::Engine']);
+    });
+
+    it.each(['perform action', 'exhibit state', 'include use case'])('records an import in the body of a %s usage', owner => {
+        expect(importsOf(`package P { part def Q { ${owner} T { private import Lib::Engine; } } }`, 'P::Q::T')).toEqual(['membership:Lib::Engine']);
+    });
+
+    it.each(['function', 'predicate', 'expr', 'bool', 'inv', 'behavior', 'interaction'])('records an import in a KerML %s body', keyword => {
+        const dm = new DocumentManager();
+        dm.parse(TextDocument.create('file:///m/i.kerml', 'kerml', 1, `package P { ${keyword} T { private import Lib::Engine; } }`));
+        expect(dm.getWorkspaceSymbolTable().getSymbol('P::T')?.importTargets?.map(i => i.target)).toEqual(['Lib::Engine']);
+    });
+
+    it('records an import that follows other members of an action, state, calculation or requirement body', () => {
+        for (const owner of ['action def', 'state def', 'calc def', 'requirement def']) {
+            expect(importsOf(`package P { ${owner} T { attribute a; private import Lib::Engine; attribute b; } }`, 'P::T')).toEqual(['membership:Lib::Engine']);
+        }
+    });
+
+    it.each([
+        ['follows', 'private import Lib::Engine; part def Engine;'],
+        ['precedes', 'part def Engine; private import Lib::Engine;'],
+        ['is a namespace import and follows', 'private import Lib::*; part def Engine;'],
+    ])('resolves a name to the owned member of the element, whether the import %s it', (_, members) => {
+        const dm = new DocumentManager();
+        dm.parse(TextDocument.create('file:///m/h.sysml', 'sysml', 1, `package Lib { attribute def Engine; }\npackage P { action def A { ${members} } }`));
+        const st = dm.getWorkspaceSymbolTable();
+        expect(st.getResolver().resolveReferenceIn(st.getSymbol('P::A'), 'Engine', st.getIndexes()).symbol?.qualifiedName).toBe('P::A::Engine');
+    });
+
+    it('resolves a name to the import of the nearest element, before a member of an outer one', () => {
+        const dm = new DocumentManager();
+        dm.parse(TextDocument.create('file:///m/h.sysml', 'sysml', 1, 'package Lib { attribute def Engine; }\npackage P { part def Engine; action def A { private import Lib::Engine; } }'));
+        const st = dm.getWorkspaceSymbolTable();
+        expect(st.getResolver().resolveReferenceIn(st.getSymbol('P::A'), 'Engine', st.getIndexes()).symbol?.qualifiedName).toBe('Lib::Engine');
+    });
+
+    it('keeps an import of a nested element with that element', () => {
+        const text = 'package P { action def T { private import A::*; action n { private import B::*; } package Q { private import C::*; } part p { private import D::*; } } }';
+        expect(importsOf(text, 'P::T')).toEqual(['namespace-shallow:A']);
+        expect(importsOf(text, 'P::T::n')).toEqual(['namespace-shallow:B']);
+        expect(importsOf(text, 'P::T::Q')).toEqual(['namespace-shallow:C']);
+        expect(importsOf(text, 'P::T::p')).toEqual(['namespace-shallow:D']);
+    });
+});
+
+describe('the grammar rules that own imports (SysML 8.2.2, KerML 8.2.4.1.1, 8.2.5.7.1)', () => {
+    /** The rules each rule of a language's grammar references, by name, read from the parser's ATN. */
+    function references(language: LanguageDefinition): Map<string, Set<string>> {
+        const { atn, ruleNames } = language.grammar;
+        const result = new Map<string, Set<string>>();
+        ruleNames.forEach((name, rule) => {
+            const referenced = new Set<string>();
+            const seen = new Set<number>();
+            const pending = [atn.ruleToStartState[rule]!];
+            while (pending.length > 0) {
+                const state = pending.pop()!;
+                // The rule's stop state is left out: it returns to every caller of the rule.
+                if (seen.has(state.stateNumber) || state === atn.ruleToStopState[rule]) continue;
+                seen.add(state.stateNumber);
+                for (const transition of state.transitions) {
+                    if (transition.transitionType === Transition.RULE) {
+                        const call = transition as RuleTransition;
+                        referenced.add(ruleNames[call.ruleIndex]!);
+                        pending.push(call.followState);
+                    } else {
+                        pending.push(transition.target);
+                    }
+                }
+            }
+            result.set(name, referenced);
+        });
+        return result;
+    }
+
+    const languages = [['KerML', KERML_LANGUAGE], ['SysML', SYSML_LANGUAGE]] as const;
+    /** Metadata bodies hold imports, but a metadata usage has no symbol to own them (a known problem). */
+    const metadataBodies = ['metadataBody', 'metadataBodyElement'];
+
+    it('names only rules that exist in a grammar', () => {
+        const all = new Set(languages.flatMap(([, language]) => language.grammar.ruleNames));
+        expect(IMPORT_OWNING_BODY_RULE_NAMES.filter(name => !all.has(name))).toEqual([]);
+    });
+
+    it.each(languages)('has imports only in item rules and metadata bodies, in %s', (_, language) => {
+        const holders = [...references(language)].filter(([, referenced]) => referenced.has('importRule')).map(([name]) => name);
+        expect(holders.filter(name => !BODY_ITEM_RULE_NAME.test(name) && !metadataBodies.includes(name))).toEqual([]);
+    });
+
+    it.each(languages)('reaches every item rule holding an import from a listed body, in %s', (_, language) => {
+        const graph = references(language);
+        const reached = new Set<string>();
+        const pending = IMPORT_OWNING_BODY_RULE_NAMES.filter(name => graph.has(name));
+        while (pending.length > 0) {
+            for (const name of graph.get(pending.pop()!)!) {
+                if (BODY_ITEM_RULE_NAME.test(name) && !reached.has(name)) { reached.add(name); pending.push(name); }
+            }
+        }
+        const holders = [...graph].filter(([name, referenced]) => referenced.has('importRule') && BODY_ITEM_RULE_NAME.test(name) && !metadataBodies.includes(name)).map(([name]) => name);
+        expect(holders.filter(name => !reached.has(name))).toEqual([]);
+    });
+
+    it.each(languages)('lists every body that holds item rules, in %s', (_, language) => {
+        const unlisted = [...references(language)]
+            .filter(([name, referenced]) => name.endsWith('Body') && !metadataBodies.includes(name) && [...referenced].some(rule => BODY_ITEM_RULE_NAME.test(rule)))
+            .map(([name]) => name)
+            .filter(name => !IMPORT_OWNING_BODY_RULE_NAMES.includes(name));
+        expect(unlisted).toEqual([]);
+    });
+
+    it.each(languages)('finds the body of every element within the search depth, in %s', (_, language) => {
+        const { ruleNames } = language.grammar;
+        const graph = references(language);
+        const declaring = new Set(ruleNames.filter((_name, rule) => language.declaresElement(rule)));
+        /** A body that is no listed one and wraps none (`usageBody` wraps `definitionBody`): relationship, enumeration and metadata bodies, which own no import. */
+        const isOtherBody = (name: string): boolean => name.endsWith('Body') && !IMPORT_OWNING_BODY_RULE_NAMES.includes(name)
+            && ![...graph.get(name)!].some(rule => IMPORT_OWNING_BODY_RULE_NAMES.includes(rule));
+        /** The rule steps from `start` to the nearest listed body, through neither another declaration nor a body that owns no import: its own body (`findOwnBodyRule`). */
+        const distanceToBody = (start: string): number | undefined => {
+            let frontier = [start];
+            const seen = new Set(frontier);
+            for (let distance = 0; frontier.length > 0; distance++) {
+                if (frontier.some(name => IMPORT_OWNING_BODY_RULE_NAMES.includes(name))) return distance;
+                frontier = frontier.filter(name => !isOtherBody(name)).flatMap(name => [...graph.get(name)!]).filter(name => !seen.has(name) && !declaring.has(name) && seen.add(name));
+            }
+            return undefined;
+        };
+        // A payload feature declares no body: a listed body is reachable from it only through an expression.
+        const withoutBody = ['payloadFeature'];
+        const tooDeep = [...declaring].filter(name => !withoutBody.includes(name) && (distanceToBody(name) ?? 0) > MAX_RULE_SEARCH_DEPTH + 1);
+        expect(tooDeep).toEqual([]);
     });
 });
