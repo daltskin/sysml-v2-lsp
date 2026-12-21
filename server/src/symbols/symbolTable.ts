@@ -28,13 +28,13 @@ const BODY_ITEM_RULES = RuleSet.matching(ruleName => BODY_ITEM_RULE_NAME.test(ru
 /**
  * The bodies whose items may be imports: package, namespace and type bodies (KerML 8.2.3.4.1,
  * 8.2.4.1.1), a function's body (KerML 8.2.5.7.1), and SysML's definition, interface, action,
- * state, calculation, requirement, case and view bodies (SysML 8.2.2). Enumeration, metadata and
- * relationship bodies allow none.
+ * state, calculation, requirement, case and view bodies (SysML 8.2.2), and a metadata body
+ * (SysML 8.2.2.27 MetadataBody). Enumeration and relationship bodies allow none.
  */
 export const IMPORT_OWNING_BODY_RULE_NAMES: readonly string[] = [
     'packageBody', 'namespaceBody', 'typeBody', 'functionBody', 'definitionBody', 'interfaceBody',
     'actionBody', 'stateDefBody', 'stateUsageBody', 'calculationBody', 'requirementBody', 'caseBody',
-    'viewDefinitionBody', 'viewBody',
+    'viewDefinitionBody', 'viewBody', 'metadataBody',
 ];
 const IMPORT_OWNING_BODY_RULES = RuleSet.matching(ruleName => IMPORT_OWNING_BODY_RULE_NAMES.includes(ruleName));
 
@@ -950,6 +950,31 @@ export class SymbolTable {
     }
 
     /**
+     * The IDs of the elements a metadata usage annotates (SysML 7.27.2): each element of its `about` list,
+     * resolved by ID from the namespace that owns the usage, not from inside it, in order; an `about`
+     * name that resolves to no element gives none. Without an `about` clause, its owner (the root namespace
+     * has none); with a malformed clause, no element.
+     */
+    annotatedElementIdsOf(symbol: SysMLSymbol): string[] {
+        if (symbol.kind !== SysMLElementKind.MetadataUsage) return [];
+        const chains = symbol.annotatedElements;
+        if (chains === undefined) return symbol.parentId ? [symbol.parentId] : [];
+        return chains.flatMap((chain, index) => {
+            const relationship: RegistryRelationship = {
+                symbolId: `${symbol.symbolId}#annotated-element-${index}`,
+                kind: 'referenceSubsetting',
+                ownerId: symbol.symbolId,
+                sourceId: symbol.symbolId,
+                target: chain.map(segment => segment.names.join('::')).join('.'),
+                chain,
+                declarations: [{ uri: symbol.uri, range: symbol.range }],
+            };
+            const id = this.resolver.resolveTarget(relationship, this.getIndexes()).targetId;
+            return id === undefined ? [] : [id];
+        });
+    }
+
+    /**
      * The ID of the action a perform action usage performs (SysML 7.17.2): the element its reference subsetting
      * (`perform a;`) resolves to. Undefined for one that declares its own name, and for one that names no element.
      */
@@ -1375,6 +1400,12 @@ export class SymbolTable {
             if (feature.ownedSpecializations) {
                 copy.ownedSpecializations = feature.ownedSpecializations.map(specialization => ({ ...specialization }));
             }
+            // A copied metadata usage is shown by its declaration when it has no name, and keeps the elements it
+            // names after `about`; without them it annotates its owner (SysML 7.27.2), the conjugate.
+            if (feature.kind === SysMLElementKind.MetadataUsage) {
+                copy.declaration = feature.declaration;
+                copy.annotatedElements = feature.annotatedElements;
+            }
             // Conjugation reverses direction only (SysML 8.3.12.4): the copy keeps the feature's multiplicity bounds.
             if (feature.multiplicity !== undefined) copy.multiplicity = feature.multiplicity;
             if (feature.multiplicityRange !== undefined) copy.multiplicityRange = { ...feature.multiplicityRange };
@@ -1540,6 +1571,7 @@ export class SymbolTable {
         const verification = kind === SysMLElementKind.VerifyRequirementUsage
             ? this.extractVerification(ctx)
             : undefined;
+        const annotatedElements = kind === SysMLElementKind.MetadataUsage ? this.extractAnnotatedElements(ctx) : undefined;
         const requirementKind = kind === SysMLElementKind.RequirementConstraintUsage
             ? this.requirementConstraintKindOf(ctx)
             : undefined;
@@ -1680,6 +1712,7 @@ export class SymbolTable {
             flowEndHeads: isFlow(kind) ? this.extractFlowEndHeads(ctx) : undefined,
             satisfaction,
             verification,
+            annotatedElements,
             requirementKind,
             transitionTrigger: transition?.trigger,
             controlFlows: controlFlows && controlFlows.length > 0 ? controlFlows : undefined,
@@ -1821,6 +1854,20 @@ export class SymbolTable {
         // The textual notation declares a satisfy with `assert` before `satisfy` (SysML 8.2.2.21.2).
         const asserted = this.language.grammar.token(ctx, this.language.grammar.sysmlToken(SysMLv2Lexer.ASSERT)) !== null;
         return { requirement, subject, subjectPath, subjectChain, negated, asserted };
+    }
+
+    /**
+     * The references of a metadata usage's `about` list, in order (SysML 8.2.2.27 MetadataUsage), read
+     * from its own declaration, never from its body. Undefined without an `about` clause: the usage then
+     * annotates its owner. An entry with a syntax error is left out, the clause staying: a usage whose
+     * `about` list is malformed annotates no owner (`annotatedElementIdsOf`).
+     */
+    private extractAnnotatedElements(ctx: ParserRuleContext): ReferenceChain[] | undefined {
+        const g = this.language.grammar;
+        if (g.token(ctx, g.kermlToken(KerMLLexer.ABOUT)) === null) return undefined;
+        const annotations: ParserRuleContext[] = [];
+        this.findOwnHeaderRules(ctx, g.kermlRule(KerMLParser.RULE_annotation), annotations);
+        return annotations.filter(annotation => !this.hasErrorNode(annotation)).map(annotation => this.referenceChainOf(annotation.getText()));
     }
 
     /**
@@ -2973,6 +3020,12 @@ export class SymbolTable {
                 } else if (g.is(child, g.kermlRule(KerMLParser.RULE_ownedFeatureTyping)) && g.is(node, g.kermlRule(KerMLParser.RULE_payloadFeature))) {
                     // A payload written as its typing alone (8.2.2.16 `PayloadFeature`).
                     add('typing', [child]);
+                } else if (g.is(child, g.kermlRule(KerMLParser.RULE_metadataFeatureDeclaration))) {
+                    // A metadata usage's typing, its metadata definition (SysML 8.2.2.27 MetadataUsageDeclaration).
+                    add('typing', [g.child(child, g.kermlRule(KerMLParser.RULE_ownedFeatureTyping))]);
+                } else if (g.is(child, g.kermlRule(KerMLParser.RULE_ownedRedefinition)) && g.is(node, g.sysmlRule(SysMLv2Parser.RULE_metadataBodyUsage))) {
+                    // The feature a metadata body's reference usage redefines (SysML 8.2.2.27 MetadataBodyUsage).
+                    add('redefinition', [child], g.token(node, g.kermlToken(KerMLLexer.COLON_GT_GT)) ?? g.token(node, g.kermlToken(KerMLLexer.REDEFINES)));
                 } else if (g.is(child, g.kermlRule(KerMLParser.RULE_ownedReferenceSubsetting)) && REFERENCE_SHORTHAND_RULES.has(g, node.ruleIndex)) {
                     add('referenceSubsetting', [child]);
                 } else if (g.is(child, g.sysmlRule(SysMLv2Parser.RULE_subclassificationPart)) || g.is(child, g.kermlRule(KerMLParser.RULE_superclassingPart))) {

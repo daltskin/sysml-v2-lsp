@@ -155,11 +155,11 @@ const SYSML_RULE_KINDS: RuleKinds = {
         // declaration (8.2.2.6.5 `OwnedFeatureTyping`, `ConjugatedPortTyping`),
         // which are part of their feature's declaration, not elements.
         [KerMLParser.RULE_featureTyping, null],                                     // 107
-        // In SysML these productions declare a Dependency (8.2.2.3) and a
-        // MetadataUsage (8.2.2.27), not KerML's MetadataFeature; neither is
+        // In SysML this production declares a Dependency (8.2.2.3), not KerML's; it is not
         // reported as an element of a SysML document.
         [KerMLParser.RULE_dependency, null],                                        // 24
-        [KerMLParser.RULE_metadataFeature, null],                                   // 178
+        // and this one a MetadataUsage (`metadata m : MD { ... }`, `@MD { ... }`; SysML 7.27.2, 8.2.2.27).
+        [KerMLParser.RULE_metadataFeature, SysMLElementKind.MetadataUsage],         // 178
     ],
     sysml: [
         [SysMLv2Parser.RULE_partDefinition, SysMLElementKind.PartDef],              // 237
@@ -185,6 +185,8 @@ const SYSML_RULE_KINDS: RuleKinds = {
         [SysMLv2Parser.RULE_viewDefinition, SysMLElementKind.ViewDef],              // 412
         [SysMLv2Parser.RULE_viewpointDefinition, SysMLElementKind.ViewpointDef],    // 423
         [SysMLv2Parser.RULE_metadataDefinition, SysMLElementKind.MetadataDef],      // 427
+        // A metadata body's feature value (`:>> level = 1;`) is a reference usage (SysML 8.2.2.27 MetadataBodyUsage).
+        [SysMLv2Parser.RULE_metadataBodyUsage, SysMLElementKind.RefUsage],          // 430
         [SysMLv2Parser.RULE_partUsage, SysMLElementKind.PartUsage],                 // 238
         [SysMLv2Parser.RULE_attributeUsage, SysMLElementKind.AttributeUsage],       // 215
         [SysMLv2Parser.RULE_portUsage, SysMLElementKind.PortUsage],                 // 242

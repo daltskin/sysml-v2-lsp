@@ -147,6 +147,7 @@ export const SysMLElementKind = {
     EventOccurrenceUsage: kindOf('event occurrence', 'EventOccurrenceUsage', 'usage', ['OccurrenceUsage']),
     RefUsage: kindOf('ref', 'ReferenceUsage', 'usage', ['Usage']),
     MetadataDef: kindOf('metadata def', 'MetadataDefinition', 'definition', ['ItemDefinition', 'Metaclass']),
+    MetadataUsage: kindOf('metadata', 'MetadataUsage', 'usage', ['ItemUsage', 'MetadataFeature']),
     RenderingDef: kindOf('rendering def', 'RenderingDefinition', 'definition', ['PartDefinition']),
     RenderingUsage: kindOf('rendering', 'RenderingUsage', 'usage', ['PartUsage']),
     CaseDef: kindOf('case def', 'CaseDefinition', 'definition', ['CalculationDefinition']),
@@ -310,6 +311,12 @@ export interface SysMLSymbol {
      * declaration (`verify requirement q : Q`), or its shorthand reference (`verify Q;`), as written.
      */
     verification?: { requirement?: string };
+    /**
+     * The elements a metadata usage names after `about`, as written, each a reference to resolve
+     * (`annotatedElementIdsOf`); undefined without an `about` clause, the usage then annotating its owner
+     * (SysML 7.27.2, 8.2.2.27 MetadataUsage; KerML 8.2.3.3 Annotation).
+     */
+    annotatedElements?: ReferenceChain[];
     /**
      * For an assumed or required constraint usage of a requirement (SysML 8.3.21.6, 8.3.21.7): whether
      * the membership is an `assumption` (`assume`) or a `requirement` (`require`).

@@ -174,7 +174,7 @@ export interface SysMLElementDTO {
      *   'view', 'view def',
      *   'viewpoint', 'viewpoint def',
      *   'comment', 'doc', 'import', 'alias',
-     *   'metadata def',
+     *   'metadata', 'metadata def',
      *   'rendering', 'rendering def',
      *   'case', 'case def',
      *   'analysis case def', 'verification def',
@@ -292,7 +292,7 @@ export interface RelationshipDTO {
      *   'referenceSubsetting', 'crossSubsetting',
      *   'conjugation', 'disjoining', 'differencing', 'intersecting', 'unioning',
      *   'connection', 'binding', 'succession', 'allocation',
-     *   'dependency', 'satisfy', 'verify',
+     *   'dependency', 'satisfy', 'verify', 'annotation',
      *   'features', 'flow', 'transition'
      */
     type: string;
@@ -300,7 +300,9 @@ export interface RelationshipDTO {
     /**
      * The language whose abstract syntax defines the relationship (KerML 8.3,
      * SysML 8.3): KerML's specializations, but SysML's conjugated port typing
-     * (`: ~P`, SysML 8.3.12.3) and the relationships its usages give.
+     * (`: ~P`, SysML 8.3.12.3) and the relationships its usages give. The `annotation`
+     * of a metadata usage is KerML's `Annotation` (KerML 8.3.2.3), which SysML takes over
+     * unchanged, so its language is `kerml` in a SysML document too.
      */
     language: 'kerml' | 'sysml';
 
