@@ -20,11 +20,11 @@
  *   npx tsx scripts/update-library.ts --newer         print the latest release tag if it is newer than the recorded one
  */
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { writeLibraryElementIds } from './libraryElementIds.js';
-import { BACKUP_PREFIX, LIBRARY_REPO, isReleaseTag, latestRelease, newerRelease, recordedRelease, replaceLibrary } from './libraryRelease.js';
+import { LIBRARY_REPO, isReleaseTag, latestRelease, newerRelease, recordedRelease, replaceLibrary, withCache } from './libraryRelease.js';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const libraryDir = join(root, 'sysml.library');
@@ -73,20 +73,12 @@ async function update(release: string | undefined, keepCache: boolean): Promise<
     const tag = release ?? latestRelease(await fetchTags());
     if (!isReleaseTag(tag)) throw new Error(`'${tag}' is not a release of ${LIBRARY_REPO} (YYYY-MM or YYYY-MM.N): a branch or another tag is not taken`);
     const before = recordedRelease(libraryDir);
-    if (existsSync(cacheDir) && readdirSync(cacheDir).some(name => name.startsWith(`${BACKUP_PREFIX}-`))) {
-        throw new Error(`${cacheDir} holds the backup of the library of an update that failed; restore from it if sysml.library/ is incomplete, then remove ${cacheDir} and run the update again`);
-    }
-    rmSync(cacheDir, { recursive: true, force: true });
-    try {
+    await withCache(cacheDir, keepCache, async () => {
         const downloaded = await downloadRelease(tag);
         replaceLibrary(libraryDir, downloaded.library, tag, cacheDir, prepared => {
             console.log(`Extracted the IDs of ${writeLibraryElementIds(downloaded.xmi, prepared, tag)} library elements.`);
         });
-    } catch (error) {
-        console.error(`The update failed; ${cacheDir} is kept, with the downloaded release and, if one was made, the backup of the library.`);
-        throw error;
-    }
-    if (!keepCache) rmSync(cacheDir, { recursive: true, force: true });
+    });
     console.log(`The standard library is that of SysML v2 release ${tag}${before ? `; it was ${before}` : ''}.`);
 }
 

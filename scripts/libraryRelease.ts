@@ -5,25 +5,26 @@
  * `library.release` in `sysml.library/.element-ids.json` records which one. Only a monthly release or one of its updates is a
  * release tag: `YYYY-MM` or `YYYY-MM.N`. Used by `update-library.ts`.
  *
- * The update, in steps (`update-library.ts` does 1, 2 and the cache part of 8, `replaceLibrary` 3 to 8):
+ * The update, in steps (`update-library.ts` does 1 and the download of 2, `withCache` the cache handling of 2 and 8, `replaceLibrary` 3 to 8):
  * 1. Choose the release: the one asked for or the latest, and only a release tag, never a branch.
  * 2. Refuse to start when the cache (`.sysml-library-cache/`) holds the backup of a failed update; otherwise empty
  *    the cache and download the release into it. Only its `sysml.library/` and `sysml.library.xmi/` are unpacked.
  * 3. Copy the release's `sysml.library/` to a prepared directory in the cache and run the prepare step on it:
  *    it extracts the element IDs from the XMI files and writes `.element-ids.json`, which records the release.
  *    If this fails, `sysml.library/` has not been touched.
- * 4. Copy the entries of `sysml.library/` to a backup directory in the cache and verify the copy (SHA-256). If this
- *    fails, `sysml.library/` has not been touched.
+ * 4. Copy the entries of `sysml.library/` to a backup directory in the cache (`previous-*`) and verify the copy
+ *    (SHA-256). If this fails, `sysml.library/` has not been touched.
  * 5. Delete all entries of `sysml.library/`.
  * 6. Copy the prepared entries into `sysml.library/` and verify the copy against the prepared directory (SHA-256):
  *    every file present, equal and no other.
- * 7. If step 5 or 6 fails, restore the old library from the backup and rethrow the error: when step 6 had started,
- *    first empty `sysml.library/` of what is left of the new library; then copy back the backup's files that are
- *    missing or differ (a file that is already the same is left alone, as replacing it can fail on a read-only
- *    directory or a locked file) and verify the result (SHA-256). If restoring fails too, the error says so and
- *    names the backup.
- * 8. If everything worked, remove the prepared and backup directories, and `update-library.ts` the cache, unless
- *    `--keep-cache` is given. If anything failed, they all stay, for inspection and recovery.
+ * 7. If step 5 or 6 fails (a read-only or locked file, for example), restore the old library from the backup and
+ *    rethrow the error: when step 6 had started, first empty `sysml.library/` of what is left of the new library;
+ *    then copy back the backup's files that are missing or differ (a file that is already the same is left alone,
+ *    as replacing it can fail on a read-only directory or a locked file although nothing is wrong with it) and
+ *    verify the result (SHA-256). If restoring fails too, the error says so and names the backup.
+ * 8. If everything worked, remove the prepared and backup directories and, unless `--keep-cache` is given, the cache.
+ *    If anything failed, they all stay, for inspection and recovery; the next `make update-library` refuses to start
+ *    while the cache holds a backup, so a kept backup is never emptied by the next run.
  */
 import { createHash } from 'node:crypto';
 import { type Dirent, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
@@ -178,4 +179,26 @@ export function replaceLibrary(libraryDir: string, stagedDir: string, release: s
     install(libraryDir, prepared, backup);
     rmSync(prepared, { recursive: true, force: true });
     rmSync(backup, { recursive: true, force: true });
+}
+
+/**
+ * Run `work` with `cacheDir` as an empty cache, and clean up after it (steps 2 and 8 of the update).
+ *
+ * It refuses to start while the cache holds the backup of an update that failed, so that backup is
+ * never emptied by the next run; otherwise it empties the cache first. If `work` throws, the whole
+ * cache stays (the backup, the prepared copy and the download included) and the error is rethrown. If it
+ * works, the cache is removed, unless `keepCache`.
+ */
+export async function withCache(cacheDir: string, keepCache: boolean, work: () => void | Promise<void>): Promise<void> {
+    if (existsSync(cacheDir) && readdirSync(cacheDir).some(name => name.startsWith(`${BACKUP_PREFIX}-`))) {
+        throw new Error(`${cacheDir} holds the backup of the library of an update that failed; restore from it if sysml.library/ is incomplete, then remove ${cacheDir} and run the update again`);
+    }
+    rmSync(cacheDir, { recursive: true, force: true });
+    try {
+        await work();
+    } catch (error) {
+        console.error(`The update failed; ${cacheDir} is kept, with the downloaded release and, if one was made, the backup of the library.`);
+        throw error;
+    }
+    if (!keepCache) rmSync(cacheDir, { recursive: true, force: true });
 }

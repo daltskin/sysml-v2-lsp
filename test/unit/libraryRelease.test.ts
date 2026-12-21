@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, sep } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -158,9 +158,18 @@ describe('replacing the library copy', () => {
     });
 
     it('restores the previous library when emptying it fails after some entries are deleted', () => {
+        mkdirSync(join(library, 'Kernel Libraries', 'EmptyDir'));
         const last = readdirSync(library).at(-1)!;
         failing.remove = path => inLibrary(path) && path.endsWith(last);
         expect(() => replaceLibrary(library, staged, '2026-10', work)).toThrow(/EPERM/);
+        expectPreviousLibrary();
+        expect(existsSync(join(library, 'Kernel Libraries', 'EmptyDir'))).toBe(true);
+    });
+
+    it('reports the original error, not a failed restore, when nothing in the library can be deleted or replaced', () => {
+        failing.remove = inLibrary;
+        failing.copy = to => inLibrary(to) ? 'fail' : undefined; // a file that is already the same is not copied back
+        expect(() => replaceLibrary(library, staged, '2026-10', work)).toThrow(/^EPERM: .*remove/);
         expectPreviousLibrary();
     });
 
@@ -175,47 +184,6 @@ describe('replacing the library copy', () => {
         expect(() => replaceLibrary(library, staged, '2026-10', work)).toThrow(/so did restoring the previous one.*previous-/);
         const [backup] = readdirSync(work).filter(name => name.startsWith(`${BACKUP_PREFIX}-`));
         expect(readFileSync(join(work, backup, 'Kernel Libraries', 'A.kerml'), 'utf8')).toBe('old A'); // the old library is kept there
-    });
-
-    // Real permissions, not the mocked file system; not possible on Windows, and root ignores them.
-    const realPermissions = process.platform !== 'win32' && process.getuid?.() !== 0;
-
-    it.skipIf(!realPermissions)('restores the previous library when a read-only directory blocks deleting part of it', () => {
-        write(join(library, 'Kernel Libraries', 'Sub', 'S.kerml'), 'old S');
-        mkdirSync(join(library, 'Kernel Libraries', 'EmptyDir'));
-        const readOnly = join(library, 'Kernel Libraries', 'Sub');
-        chmodSync(readOnly, 0o555);
-        try {
-            expect(() => replaceLibrary(library, staged, '2026-10', work, prepared => write(join(prepared, ELEMENT_IDS_FILE), '{"library":{"release":"2026-10"}}'))).toThrow(/EACCES/);
-        } finally {
-            chmodSync(readOnly, 0o755);
-        }
-        expectPreviousLibrary();
-        expect(readFileSync(join(readOnly, 'S.kerml'), 'utf8')).toBe('old S');
-        expect(existsSync(join(library, 'Kernel Libraries', 'EmptyDir'))).toBe(true);
-        expect(existsSync(join(library, 'Systems Library'))).toBe(false);
-    });
-
-    it.skipIf(!realPermissions)('reports the original error, not a failed restore, when nothing in a read-only library can be deleted', () => {
-        chmodSync(library, 0o555);
-        try {
-            expect(() => replaceLibrary(library, staged, '2026-10', work)).toThrow(/^EACCES/);
-        } finally {
-            chmodSync(library, 0o755);
-        }
-        expectPreviousLibrary();
-    });
-
-    it.skipIf(!realPermissions)('restores the previous library when a file of the release cannot be read for the copy', () => {
-        mkdirSync(join(library, 'Kernel Libraries', 'EmptyDir'));
-        const unreadable = (prepared: string) => {
-            write(join(prepared, ELEMENT_IDS_FILE), '{"library":{"release":"2026-10"}}');
-            chmodSync(join(prepared, 'Systems Library', 'B.sysml'), 0o000);
-        };
-        expect(() => replaceLibrary(library, staged, '2026-10', work, unreadable)).toThrow(/EACCES/);
-        expectPreviousLibrary();
-        expect(existsSync(join(library, 'Kernel Libraries', 'EmptyDir'))).toBe(true);
-        expect(existsSync(join(library, 'Systems Library'))).toBe(false);
     });
 
     it('installs what the release has, whatever its folders are called, and removes the rest', () => {
