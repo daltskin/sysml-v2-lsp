@@ -48,6 +48,36 @@ describe('keyword diagnostics by the document\'s language', () => {
         expect(diagnosticsOf('kerml', 'package P { classifier class; }').syntax).toEqual(["'class' is a reserved KerML keyword and cannot be used as a name. Consider renaming it (e.g., 'myClass')."]);
     });
 
+    it('does not treat a function call at the start of a body expression as a misplaced keyword', () => {
+        const sysml = diagnosticsOf('sysml', [
+            'package P {',
+            '  private import NumericalFunctions::*;',
+            '  constraint def C {',
+            '    in x : ScalarValues::Integer[1..*];',
+            '    sum(x) <= 42',
+            '  }',
+            '}',
+        ].join('\n'));
+        expect([sysml.syntax, sysml.keywords, sysml.workerKeywords, sysml.unknown]).toEqual([[], [], [], []]);
+
+        const kerml = diagnosticsOf('kerml', [
+            'package P {',
+            '  private import NumericalFunctions::*;',
+            '  inv { isZero(0) }',
+            '}',
+        ].join('\n'));
+        expect([kerml.syntax, kerml.keywords, kerml.workerKeywords, kerml.unknown]).toEqual([[], [], [], []]);
+
+        const sysmlControl = diagnosticsOf('sysml', 'package P { constraint def C { 42 <= 42 } }');
+        const kermlControl = diagnosticsOf('kerml', 'package P { inv { 0 == 0 } }');
+        expect([sysmlControl.syntax, sysmlControl.workerKeywords, sysmlControl.unknown]).toEqual([[], [], []]);
+        expect([kermlControl.syntax, kermlControl.workerKeywords, kermlControl.unknown]).toEqual([[], [], []]);
+
+        expect(diagnosticsOf('sysml', 'package P { banana A; }').unknown).toEqual([
+            "Unexpected 'banana'. Expected a SysML keyword (package, part, attribute, action, etc.)",
+        ]);
+    });
+
     it('never flags the name of a metadata annotation, written with `@` or `#` (KerML 8.2.5.12)', () => {
         const checks = diagnosticsOf('kerml', 'package P { metaclass Classifed; metaclass Clasified; @Classifed { } classifier C { @Clasified; } #Classifed feature f; }');
         expect([checks.keywords, checks.workerKeywords, checks.unknown]).toEqual([[], [], []]);

@@ -400,7 +400,10 @@ export function flagUnknownIdentifiers(grammar: GrammarBinding, tokenStream: Com
             const next = visible[i + 1];
             // If followed by ':', '=', '{', ':>', ':>>', ';' →
             // this could be a valid usage name — skip
-            if (next.type === grammar.kermlToken(KerMLLexer.COLON) ||
+            // Both grammars allow `qualifiedName argumentList` as a baseExpression,
+            // including as the result expression in a body.
+            if (next.type === grammar.kermlToken(KerMLLexer.LPAREN) ||
+                next.type === grammar.kermlToken(KerMLLexer.COLON) ||
                 next.type === grammar.kermlToken(KerMLLexer.EQ) ||
                 next.type === grammar.kermlToken(KerMLLexer.LBRACE) ||
                 next.type === grammar.kermlToken(KerMLLexer.COLON_GT) ||
