@@ -4329,7 +4329,7 @@ function checksOf(language: 'kerml' | 'sysml', text: string) {
         syntax: new DiagnosticsProvider(dm).getDiagnostics(uri).map(d => d.message),
         // The main thread's and the parse worker's keyword checks give the same messages.
         keywords: validateKeywords(result).map(d => d.message),
-        workerKeywords: validateKeywordsFromTokens(grammar, result.tokenStream, undefined, rejectedTokenIndexes(grammar, result.tree, result.errors.map(e => e.offendingSymbol), result.tokenStream.getTokens())).map(d => d.message),
+        workerKeywords: validateKeywordsFromTokens(grammar, result.tokenStream, undefined, rejectedTokenIndexes(grammar, result.tree, result.errors.map(e => e.offendingSymbol), result.tokenStream.getTokens()), result.tree).map(d => d.message),
         unknown: flagUnknownIdentifiers(grammar, result.tokenStream).map(d => d.message),
         semantic: (code: string) => new SemanticValidator(dm).validate(uri).filter(d => d.code === code).map(d => d.message),
     };
