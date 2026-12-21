@@ -104,6 +104,7 @@ export function validateKeywordsFromTokens(
     tokenStream: CommonTokenStream,
     prebuiltVisible?: Token[],
     rejected?: ReadonlySet<number>,
+    tree?: ParseTree | null,
 ): SerializedDiagnostic[] {
     let visible: Token[];
     if (prebuiltVisible) {
@@ -113,7 +114,7 @@ export function validateKeywordsFromTokens(
         visible = tokenStream.getTokens().filter(t => t.channel === 0 && t.type !== Token.EOF);
     }
     // In a KerML document, a missing `rejected` checks no word: nothing was rejected.
-    return validateKeywordTokens(grammar, visible, kermlKeywordsOf(grammar) ? rejected ?? new Set() : undefined)
+    return validateKeywordTokens(grammar, visible, kermlKeywordsOf(grammar) ? rejected ?? new Set() : undefined, tree)
         .map(diagnostic => ({ ...diagnostic, severity: diagnostic.severity ?? 1, source: diagnostic.source ?? 'sysml', code: diagnostic.code === undefined ? undefined : String(diagnostic.code) }) as SerializedDiagnostic);
 }
 
@@ -592,7 +593,7 @@ function handleParseRequest(msg: ParseRequest): void {
     }
 
     // Keyword validation (uses pre-built visible array, runs in ~5ms)
-    const keywordDiagnostics = validateKeywordsFromTokens(grammar, tokenStream, visible, rejectedTokenIndexes(grammar, tree, offending, allTokens));
+    const keywordDiagnostics = validateKeywordsFromTokens(grammar, tokenStream, visible, rejectedTokenIndexes(grammar, tree, offending, allTokens), tree);
 
     // Merge unknown-identifier diagnostics (avoids duplicates with ANTLR errors)
     const errorPositions = new Set(errors.map(e => `${e.line}:${e.column}`));

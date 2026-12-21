@@ -33,6 +33,8 @@ it('preserves syntax errors and keyword messages in worker and main-thread diagn
         parserMessage?: string;
         syntaxLine?: number;
         unexpectedIdentifier?: string;
+        unexpectedKeyword?: string;
+        expectedKeyword?: string;
         expectNoErrors?: boolean;
     }> = {
         keywordName: { text: 'part def part;', asName: true },
@@ -41,6 +43,24 @@ it('preserves syntax errors and keyword messages in worker and main-thread diagn
         repeatedDirectionBasicName: { text: 'part def B { in attribute in y; }', asName: false, parserMessage: "extraneous input 'in'" },
         repeatedDirectionUnrestrictedName: { text: "part def B { in attribute in 'y'; }", asName: false, parserMessage: "extraneous input 'in'" },
         repeatedDirectionUnreservedKeywordName: { text: 'part def B { in attribute in type; }', asName: false, parserMessage: "extraneous input 'in'" },
+        metadataEndName: {
+            text: 'package P {\n private import CauseAndEffect::*;\n part def A;\n #multicausation connection def Link {\n end #cause cause1 : A;\n end #effect effect1 : A;\n }\n}',
+            asName: false,
+            unexpectedKeyword: 'cause1',
+            expectNoErrors: true,
+        },
+        metadataEndControl: {
+            text: 'package P {\n private import CauseAndEffect::*;\n part def A;\n #multicausation connection def Link {\n end #cause origin1 : A;\n end #effect effect1 : A;\n }\n}',
+            asName: false,
+            expectNoErrors: true,
+        },
+        metadataEndWithErrors: {
+            text: 'package P { part def A; connection def Link { end #cause cause1 : A; #cause atribute b : A; part def C { in attribute in y; } } }',
+            asName: false,
+            unexpectedKeyword: 'cause1',
+            expectedKeyword: 'atribute',
+            parserMessage: "extraneous input 'in'",
+        },
         sysmlCallResult: {
             text: 'package P {\n private import NumericalFunctions::*;\n constraint def C {\n in x : ScalarValues::Integer[1..*];\n sum(x) <= 42\n }\n}',
             asName: false,
@@ -84,7 +104,7 @@ it('preserves syntax errors and keyword messages in worker and main-thread diagn
         }) && Date.now() < deadline) {
             await new Promise(resolve => setTimeout(resolve, 100));
         }
-        for (const [name, { asName, languageId = 'sysml', parserMessage, syntaxLine, unexpectedIdentifier, expectNoErrors }] of Object.entries(cases)) {
+        for (const [name, { asName, languageId = 'sysml', parserMessage, syntaxLine, unexpectedIdentifier, unexpectedKeyword, expectedKeyword, expectNoErrors }] of Object.entries(cases)) {
             const uri = `file:///${name}.${languageId}`;
             const sets = published.get(uri) ?? [];
             expect(workerParsed.has(uri), `${name} parsed by the worker`).toBe(true);
@@ -100,6 +120,12 @@ it('preserves syntax errors and keyword messages in worker and main-thread diagn
                 }
                 if (unexpectedIdentifier) {
                     expect(diagnostics.some(d => Diagnostic.getMessageString(d).includes(`Unexpected '${unexpectedIdentifier}'`)), name).toBe(false);
+                }
+                if (unexpectedKeyword) {
+                    expect(diagnostics.some(d => Diagnostic.getMessageString(d).includes(`Unknown keyword '${unexpectedKeyword}'`)), name).toBe(false);
+                }
+                if (expectedKeyword) {
+                    expect(diagnostics.some(d => Diagnostic.getMessageString(d).includes(`Unknown keyword '${expectedKeyword}'`)), name).toBe(true);
                 }
                 if (expectNoErrors) {
                     expect(diagnostics.some(d => d.severity === 1), name).toBe(false);

@@ -17,7 +17,7 @@ function diagnosticsOf(language: 'kerml' | 'sysml', text: string) {
         syntax: new DiagnosticsProvider(dm).getDiagnostics(uri).map(d => d.message),
         // The main thread's and the parse worker's keyword checks give the same messages.
         keywords: validateKeywords(result).map(d => d.message),
-        workerKeywords: validateKeywordsFromTokens(grammar, result.tokenStream, undefined, rejectedTokenIndexes(grammar, result.tree, result.errors.map(e => e.offendingSymbol), result.tokenStream.getTokens())).map(d => d.message),
+        workerKeywords: validateKeywordsFromTokens(grammar, result.tokenStream, undefined, rejectedTokenIndexes(grammar, result.tree, result.errors.map(e => e.offendingSymbol), result.tokenStream.getTokens()), result.tree).map(d => d.message),
         unknown: flagUnknownIdentifiers(grammar, result.tokenStream).map(d => d.message),
         semantic: (code: string) => new SemanticValidator(dm).validate(uri).filter(d => d.code === code).map(d => d.message),
     };
@@ -81,6 +81,41 @@ describe('keyword diagnostics by the document\'s language', () => {
     it('never flags the name of a metadata annotation, written with `@` or `#` (KerML 8.2.5.12)', () => {
         const checks = diagnosticsOf('kerml', 'package P { metaclass Classifed; metaclass Clasified; @Classifed { } classifier C { @Clasified; } #Classifed feature f; }');
         expect([checks.keywords, checks.workerKeywords, checks.unknown]).toEqual([[], [], []]);
+    });
+
+    it.each([
+        'end #cause cause1 : A;',
+        'end #cause origin1 : A;',
+        "end #cause 'cause1' : A;",
+        'end #CauseAndEffect::cause cause1 : A;',
+        'end #effect #cause cause1 : A;',
+        'end #cause <cause1> cause2 : A;',
+        'end #cause\n cause1 // name, not a keyword\n : A;',
+        '#cause atribute : A;',
+        '#cause atribute : A = null;',
+        '#cause atribute : A { attribute b : A; }',
+    ])('accepts a metadata-prefixed usage name: %s (SysML 8.2.2.27)', member => {
+        const checks = diagnosticsOf('sysml', `package P { part def A; connection def Link { ${member} } }`);
+        expect([checks.syntax, checks.keywords, checks.workerKeywords, checks.unknown]).toEqual([[], [], [], []]);
+    });
+
+    it('does not hide a nearby typo or syntax error when a metadata-prefixed usage has a name', () => {
+        const checks = diagnosticsOf('sysml', 'package P { part def A; connection def Link { end #cause cause1 : A; atribute def B; part def C { in attribute in y; } } }');
+        expect(checks.keywords).toEqual(["Unknown keyword 'atribute'. Did you mean 'attribute'?"]);
+        expect(checks.workerKeywords).toEqual(checks.keywords);
+        expect(checks.unknown).toEqual(["Unexpected 'atribute'. Expected a SysML keyword (package, part, attribute, action, etc.)"]);
+        expect(checks.syntax.some(message => message.startsWith("extraneous input 'in'"))).toBe(true);
+    });
+
+    it.each([
+        '#cause atribute b : A;',
+        '#cause atribute b {}',
+        '#cause atribute def B;',
+    ])('keeps typo hints when recovery leaves an incomplete metadata-prefixed usage: %s', member => {
+        const checks = diagnosticsOf('sysml', `package P { part def A; connection def Link { ${member} } }`);
+        expect(checks.syntax.length).toBeGreaterThan(0);
+        expect(checks.keywords).toEqual(["Unknown keyword 'atribute'. Did you mean 'attribute'?"]);
+        expect(checks.workerKeywords).toEqual(checks.keywords);
     });
 
     it('never flags a name spelled like a SysML keyword, nor a reference or an expression', () => {
