@@ -416,7 +416,7 @@ describe('the language of elements and relationships', () => {
         const sysml = relationshipsOf('file:///r/s.sysml');
         expect(sysml).toContainEqual(['typing', 'P', 'kerml']);
         // A conjugated port typing is SysML's own (SysML 8.3.12.3), as are its usages' relationships.
-        expect(sysml).toContainEqual(['typing', '~P', 'sysml']);
+        expect(sysml).toContainEqual(['typing', "P::'~P'", 'sysml']);
         expect(sysml).toContainEqual(['flow', 'b.y', 'sysml']);
         expect(sysml).toContainEqual(['satisfy', 'R', 'sysml']);
         expect(sysml.every(([, , language]) => language === 'kerml' || language === 'sysml')).toBe(true);

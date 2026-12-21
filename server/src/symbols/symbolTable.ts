@@ -8,7 +8,7 @@ import { RuleSet, TokenSet } from '../language/grammarBinding.js';
 import { type LanguageDefinition } from '../language/languages.js';
 import { ParseResult } from '../parser/parseDocument.js';
 import { contextToRange, tokenToRange } from '../parser/positionUtils.js';
-import { escapedName, joinQualifiedName, joinReference, scanQualifiedNames, splitFeatureChain, splitQualifiedName, unquoteName as decodeName } from '../utils/identUtils.js';
+import { conjugatePrefixKeywords, escapedName, joinQualifiedName, joinReference, scanQualifiedNames, splitFeatureChain, splitQualifiedName, unquoteName as decodeName } from '../utils/identUtils.js';
 import { ElementRegistry, type RegistryElement, type RegistryRelationship } from './elementRegistry.js';
 import { buildSymbolIndexes, NamespaceResolver, type SymbolIndexes } from './namespaceResolver.js';
 import { FilterExpr, ImportTarget, OwnedSpecialization, ReferenceChain, KerMLElementKind, SysMLSymbol, displayName, isAnonymous, isDefinition, isFlow, isPayloadFeature, isUsage as isUsageKind, memberNamesOf, SysMLElementKind, isKerMLClassifier, isKerMLFeature, isType, kindLanguage, referenceSubsettingOf, verifyingCaseOf } from './sysmlElements.js';
@@ -20,6 +20,23 @@ import { FilterExpr, ImportTarget, OwnedSpecialization, ReferenceChain, KerMLEle
 
 /** Rules that are an element's body (`...Body`), where its declaration ends */
 const BODY_RULES = RuleSet.matching(ruleName => ruleName.endsWith('Body'));
+
+/** The names of the rules between a body and its imports: its items, elements and parts (`calculationBodyPart`, `actionBodyItem`, `typeBodyElement`, ...). */
+export const BODY_ITEM_RULE_NAME = /Body(Item|Element|Part)$/;
+const BODY_ITEM_RULES = RuleSet.matching(ruleName => BODY_ITEM_RULE_NAME.test(ruleName));
+
+/**
+ * The bodies whose items may be imports: package, namespace and type bodies (KerML 8.2.3.4.1,
+ * 8.2.4.1.1), a function's body (KerML 8.2.5.7.1), and SysML's definition, interface, action,
+ * state, calculation, requirement, case and view bodies (SysML 8.2.2). Enumeration, metadata and
+ * relationship bodies allow none.
+ */
+export const IMPORT_OWNING_BODY_RULE_NAMES: readonly string[] = [
+    'packageBody', 'namespaceBody', 'typeBody', 'functionBody', 'definitionBody', 'interfaceBody',
+    'actionBody', 'stateDefBody', 'stateUsageBody', 'calculationBody', 'requirementBody', 'caseBody',
+    'viewDefinitionBody', 'viewBody',
+];
+const IMPORT_OWNING_BODY_RULES = RuleSet.matching(ruleName => IMPORT_OWNING_BODY_RULE_NAMES.includes(ruleName));
 
 /**
  * The items of a namespace's body that can be an import or a package's filter:
@@ -530,7 +547,7 @@ const RE_DEFINED_BY = /definedby\s*([A-Za-z_]\w*(?:::\w+)*(?:\s*,\s*[A-Za-z_]\w*
  * a safety net against an unexpectedly deep parse tree, consistent with the
  * same "don't go too deep" cap already used elsewhere in this file.
  */
-const MAX_RULE_SEARCH_DEPTH = 6;
+export const MAX_RULE_SEARCH_DEPTH = 6;
 
 const RE_TYPING = /:(?![:>])\s*('[^']+'|[A-Za-z_]\w*(?:::\w+)*)/;
 /**
@@ -669,7 +686,7 @@ export class SymbolTable {
             if (isView(symbol)) this.ownViewProperties.set(symbol, viewPropertiesOf(symbol));
         }
         // SysML 7.5.5: a document's body is its root namespace's, its imports among them.
-        this.registry.setDocument(uri, declarations, this.extractImportsFromBody(tree));
+        this.registry.setDocument(uri, declarations, this.extractRootImports(tree));
         // The symbols by element follow the registry, which only now has this document.
         this.allSymbolsCache = undefined;
     }
@@ -1308,6 +1325,7 @@ export class SymbolTable {
             }
             this.registerSymbol(symbol, uri);
         }
+        const firstChild = (this.symbolsByUri.get(uri) ?? []).length;
 
         // Walk children. A bare `then` item's succession is not the owner of the action it declares.
         const childOwner = ctx.ruleIndex === this.language.grammar.sysmlRule(SysMLv2Parser.RULE_actionBodyItem)
@@ -1319,6 +1337,90 @@ export class SymbolTable {
                 this.walkTree(child, uri, childOwner);
             }
         }
+
+        if (symbol?.kind === SysMLElementKind.PortDef) {
+            this.addConjugatedPortDefinition(symbol, (this.symbolsByUri.get(uri) ?? []).slice(firstChild), uri);
+        }
+    }
+
+    /**
+     * The implicit conjugated port definition of a port definition (SysML 7.12.3, 8.3.12.2): named
+     * `~` plus the original's name, owned by it, with the original's features and their directions
+     * conjugated (`in` and `out` reversed, `inout` unchanged). It has no text of its own, so its ranges
+     * are the original's. `descendants` are the symbols the original's body declared, in document order.
+     */
+    private addConjugatedPortDefinition(port: SysMLSymbol, descendants: SysMLSymbol[], uri: string): void {
+        if (!port.name) return;
+        const conjugate = this.conjugateSymbol(port, `~${port.name}`, SysMLElementKind.ConjugatedPortDef, port, undefined);
+        // The conjugate inherits all the features of the original, the inherited ones included (SysML 8.3.12.2): it
+        // specializes the conjugate of each general, through which those features reach it with their directions reversed.
+        const generals = (port.ownedSpecializations ?? []).filter((specialization): specialization is OwnedSpecialization & { chain: ReferenceChain } =>
+            specialization.kind === 'specializes' && specialization.chain !== undefined);
+        if (generals.length > 0) conjugate.ownedSpecializations = generals.map(general => this.conjugatedGeneral(general));
+        this.owners.set(conjugate, port);
+        this.registerSymbol(conjugate, uri);
+        const copies = new Map<SysMLSymbol, SysMLSymbol>([[port, conjugate]]);
+        for (const feature of descendants) {
+            const owner = this.owners.get(feature);
+            const copyOwner = owner && copies.get(owner);
+            if (!copyOwner || !(isUsageKind(feature.kind) || isKerMLFeature(feature.kind))) continue;
+            const copy = this.conjugateSymbol(feature, feature.name, feature.kind, copyOwner, conjugatePrefixKeywords(feature.prefixKeywords));
+            // A feature's declared short name is its own, so its conjugated copy keeps it (not the port's).
+            if (feature.shortName !== undefined) {
+                copy.shortName = feature.shortName;
+                copy.shortNameRange = feature.shortNameRange;
+            }
+            // The conjugated feature has the original's types and specializations (SysML 8.3.12.2, 7.12.3). Only the
+            // relationships are copied: the copy's name lists stay empty, so its text is not reported twice.
+            if (feature.ownedSpecializations) {
+                copy.ownedSpecializations = feature.ownedSpecializations.map(specialization => ({ ...specialization }));
+            }
+            // Conjugation reverses direction only (SysML 8.3.12.4): the copy keeps the feature's multiplicity bounds.
+            if (feature.multiplicity !== undefined) copy.multiplicity = feature.multiplicity;
+            if (feature.multiplicityRange !== undefined) copy.multiplicityRange = { ...feature.multiplicityRange };
+            copies.set(feature, copy);
+            this.owners.set(copy, copyOwner);
+            this.registerSymbol(copy, uri);
+        }
+    }
+
+    /**
+     * The specialization of a conjugated port definition to the conjugate of `general`: the general's written name,
+     * flagged conjugated, so it resolves to the conjugate of the port definition it names, however that name is
+     * written, short name included (SysML 8.2.2.12 Note 2, 8.3.12.2).
+     */
+    private conjugatedGeneral(general: OwnedSpecialization & { chain: ReferenceChain }): OwnedSpecialization {
+        return { ...general, conjugated: true };
+    }
+
+    /**
+     * A symbol the standard implies for `original` (`addConjugatedPortDefinition`): named `name`, of
+     * `kind`, owned by `owner`, with `original`'s ranges and no text of its own (`conjugated`).
+     */
+    private conjugateSymbol(
+        original: SysMLSymbol,
+        name: string,
+        kind: SysMLElementKind | KerMLElementKind,
+        owner: SysMLSymbol,
+        prefixKeywords: string[] | undefined,
+    ): SysMLSymbol {
+        const ownerName = owner.qualifiedName;
+        return {
+            name,
+            symbolId: '',
+            kind,
+            language: 'sysml',
+            qualifiedName: ownerName === undefined ? undefined : `${ownerName}::${joinQualifiedName([name])}`,
+            range: original.range,
+            selectionRange: original.selectionRange,
+            uri: original.uri,
+            typeNames: [],
+            specializationNames: [],
+            prefixKeywords: prefixKeywords && prefixKeywords.length > 0 ? prefixKeywords : undefined,
+            children: [],
+            visibility: 'public',
+            conjugated: true,
+        };
     }
 
     private registerSymbol(symbol: SysMLSymbol, uri: string): void {
@@ -1344,33 +1446,37 @@ export class SymbolTable {
             }
         }
         // Maintain position-sorted index (insertion sort — symbols arrive
-        // in document order so this is nearly always an append → O(1) amortized)
-        const posList = this.symbolsByPosition.get(uri) ?? [];
-        const startLine = symbol.selectionRange.start.line;
-        const startChar = symbol.selectionRange.start.character;
-        // Fast path: append if new symbol is after the last one
-        if (
-            posList.length === 0 ||
-            startLine > posList[posList.length - 1].selectionRange.start.line ||
-            (startLine === posList[posList.length - 1].selectionRange.start.line &&
-                startChar >= posList[posList.length - 1].selectionRange.start.character)
-        ) {
-            posList.push(symbol);
-        } else {
-            // Binary search for insertion point
-            let lo = 0, hi = posList.length;
-            while (lo < hi) {
-                const mid = (lo + hi) >>> 1;
-                const mr = posList[mid].selectionRange.start;
-                if (mr.line < startLine || (mr.line === startLine && mr.character < startChar)) {
-                    lo = mid + 1;
-                } else {
-                    hi = mid;
+        // in document order so this is nearly always an append → O(1) amortized).
+        // A conjugate has no text of its own and its ranges are its original's, so it is no symbol at a position:
+        // the declaration there is the original, with its type.
+        if (!symbol.conjugated) {
+            const posList = this.symbolsByPosition.get(uri) ?? [];
+            const startLine = symbol.selectionRange.start.line;
+            const startChar = symbol.selectionRange.start.character;
+            // Fast path: append if new symbol is after the last one
+            if (
+                posList.length === 0 ||
+                startLine > posList[posList.length - 1].selectionRange.start.line ||
+                (startLine === posList[posList.length - 1].selectionRange.start.line &&
+                    startChar >= posList[posList.length - 1].selectionRange.start.character)
+            ) {
+                posList.push(symbol);
+            } else {
+                // Binary search for insertion point
+                let lo = 0, hi = posList.length;
+                while (lo < hi) {
+                    const mid = (lo + hi) >>> 1;
+                    const mr = posList[mid].selectionRange.start;
+                    if (mr.line < startLine || (mr.line === startLine && mr.character < startChar)) {
+                        lo = mid + 1;
+                    } else {
+                        hi = mid;
+                    }
                 }
+                posList.splice(lo, 0, symbol);
             }
-            posList.splice(lo, 0, symbol);
+            this.symbolsByPosition.set(uri, posList);
         }
-        this.symbolsByPosition.set(uri, posList);
         // Maintain reverse type-name reference index
         for (const tn of symbol.typeNames) {
             const refList = this.typeNameRefs.get(tn) ?? [];
@@ -1531,7 +1637,7 @@ export class SymbolTable {
         // namespaces and types, so their own body can contain `import`
         // statements, not just a package's -- `filter` (§7.5.4), by contrast,
         // is grammar-restricted to package bodies only.
-        const importTargets = (isPackage || kind === KerMLElementKind.Namespace || isType(kind)) ? this.extractImportTargets(ctx, kind) : undefined;
+        const importTargets = (isPackage || kind === KerMLElementKind.Namespace || isType(kind)) ? this.extractImportTargets(ctx) : undefined;
         const filterConditions = isPackage ? this.extractPackageFilterConditions(ctx) : undefined;
         const connectorEnds = this.extractConnectorEnds(ctx, kind);
 
@@ -1561,6 +1667,7 @@ export class SymbolTable {
             redefinedFeatureTargetRanges: redefinitions.length > 0 ? redefinitions.map(contextToRange) : undefined,
             namingReference,
             namedByRedefinition: naming?.byRedefinition || undefined,
+            aliasTarget: kind === KerMLElementKind.Alias ? this.aliasTarget(ctx) : undefined,
             documentation,
             visibility,
             featureValue,
@@ -2178,6 +2285,18 @@ export class SymbolTable {
             ...(shortName && { shortName: this.extractTextFromSubtree(shortName) }),
             ...(name && { name: this.extractTextFromSubtree(name) }),
         };
+    }
+
+    /**
+     * An alias's target: the qualified name after `for` (SysML 8.2.2.5.1, KerML 8.2.3.4.1 `AliasMember`), with a
+     * global `$::` (KerML 7.2.5.1). Undefined for a name missing after a syntax error.
+     */
+    private aliasTarget(ctx: ParserRuleContext): SysMLSymbol['aliasTarget'] {
+        const g = this.language.grammar;
+        const qualifiedName = g.child(ctx, g.kermlRule(KerMLParser.RULE_qualifiedName));
+        const names = g.children(qualifiedName, g.kermlRule(KerMLParser.RULE_name)).map(name => name.getText());
+        if (!qualifiedName || names.length === 0 || names.some(name => !name)) return undefined;
+        return { global: g.token(qualifiedName, g.kermlToken(KerMLLexer.DOLLAR)) !== null, names: names.map(decodeName) };
     }
 
     /** The `name` nodes of an alias's own short name and name (SysML 8.2.2.5.1 `AliasMember`). */
@@ -2936,8 +3055,15 @@ export class SymbolTable {
         // A name missing after a syntax error has no text; an empty name is written `''`.
         if (written.length === 0 || written.some(({ names }) => names.length === 0 || names.some(name => !name))) return undefined;
         const chain = written.map(({ global, names }) => ({ global, names: names.map(decodeName) }));
+        // SysML 8.2.2.12 Note 2: `~A::B::C` is resolved as `A::B::C::'~C'`, and `P::'~P'` names the same
+        // conjugated port definition (7.12.3), so both are a conjugated port typing with that chain.
+        // Only the production decides it: a quoted name such as `'~P'` is a plain typing (SysML 7.2.2).
+        const last = chain[chain.length - 1];
         const conjugated = g.is(ctx, g.sysmlRule(SysMLv2Parser.RULE_conjugatedPortTyping));
-        return { target: joinReference(chain, conjugated, this.language.reservedKeywords), chain, conjugated };
+        if (conjugated) {
+            last.names = [...last.names, `~${last.names[last.names.length - 1]}`];
+        }
+        return { target: joinReference(chain, false, this.language.reservedKeywords), chain, conjugated };
     }
 
     /**
@@ -3028,7 +3154,6 @@ export class SymbolTable {
      */
     private extractTypeNames(ctx: ParserRuleContext): string[] {
         const names: string[] = [];
-
         // Try structured extraction from the parse tree first.
         // Walk children (recursing into declaration wrappers) looking for
         // specialization / typing rules whose names typically contain
@@ -3211,6 +3336,13 @@ export class SymbolTable {
     }
 
     private collectQualifiedTypeNames(ctx: ParserRuleContext, names: string[]): void {
+        // A conjugated port typing (`~P`, SysML 8.3.12.3) types its usage by the conjugated port definition,
+        // named as its chain resolves (`P::~P`, see `specializationTarget`), not by the original alone.
+        if (this.language.grammar.is(ctx, this.language.grammar.sysmlRule(SysMLv2Parser.RULE_conjugatedPortTyping))) {
+            const chain = this.specializationTarget(ctx)?.chain;
+            if (chain) names.push(joinQualifiedName(chain.flatMap(({ names: segments }) => segments)));
+            return;
+        }
         if (ctx.ruleIndex === this.language.grammar.kermlRule(KerMLParser.RULE_qualifiedName)) {
             const name = this.extractTextFromSubtree(ctx);
             if (name) names.push(name);
@@ -3431,34 +3563,43 @@ export class SymbolTable {
     }
 
     /**
-     * Extract `import` statements owned directly by a namespace's body --
-     * a package's `packageBody`, or a definition/usage's `definitionBody`
-     * (usages reuse the same rule via `usageBody: definitionBody;`). Per
-     * §7.5.1, "all kinds of SysML definitions and usages are also
-     * namespaces... all rules discussed generically for namespaces...
-     * apply generically to packages, definitions and usages" -- an
-     * `import` inside e.g. `part def Vehicle { import Lib::Engine; ... }`
-     * is a real import of that definition's own namespace, not a no-op.
-     *
-     * Only searches the ONE body rule that matches `ownKind` (never tries
-     * `packageBody` for a definition/usage or vice versa), and the search
-     * itself never crosses into a nested named declaration's own body
-     * (`findOwnBodyRule`, not the unbounded `findRule`) -- without both of
-     * those, a definition containing a nested `package Sub { import ...; }`
-     * would have that nested package's *own* `packageBody` found first by
-     * an unbounded search (reachable via `definitionBody` →
-     * `definitionBodyItem` → ... → `package` → `packageBody`), wrongly
-     * attributing `Sub`'s own imports to the outer definition in place of
-     * the definition's own (the search stops at the first match).
+     * Extract `import` statements owned by an element's own body. Per §7.5.1, all kinds of
+     * definitions and usages are namespaces, so an `import` in the body of any of them (§8.2.2:
+     * definition, interface, action, state, calculation, requirement, case and view bodies; KerML
+     * 8.2.5.7.1 function bodies) is a real import of that element, not a no-op. The search never
+     * crosses into a nested named declaration (`findOwnBodyRule`, not the unbounded `findRule`), so
+     * a nested package's imports are never attributed to the outer element.
      */
-    private extractImportTargets(ctx: ParserRuleContext, ownKind: SysMLElementKind | KerMLElementKind): ImportTarget[] {
+    private extractImportTargets(ctx: ParserRuleContext): ImportTarget[] {
+        const body = this.findOwnBodyRule(ctx, IMPORT_OWNING_BODY_RULES.in(this.language.grammar));
+        return body ? this.extractOwnImports(body) : [];
+    }
+
+    /**
+     * The imports owned by an element's body: those among its body items, however deep the body's
+     * own rules nest them (an action body's items reach `nonBehaviorBodyItem`, a calculation
+     * body's reach `actionBodyItem`). The walk descends only through those item rules, so it needs
+     * no depth limit and never enters an expression, a nested declaration or another body (a
+     * metadata body, a relationship body), whose imports belong to that element.
+     */
+    private extractOwnImports(body: ParserRuleContext): ImportTarget[] {
         const g = this.language.grammar;
-        const bodyRule = ownKind === KerMLElementKind.Package ? g.kermlRule(KerMLParser.RULE_packageBody)
-            : ownKind === KerMLElementKind.Namespace ? g.kermlRule(KerMLParser.RULE_namespaceBody)
-            : isDefinition(ownKind) || isUsageKind(ownKind) ? g.sysmlRule(SysMLv2Parser.RULE_definitionBody)
-            : g.kermlRule(KerMLParser.RULE_typeBody);
-        const body = this.findOwnBodyRule(ctx, bodyRule);
-        return body ? this.extractImportsFromBody(body) : [];
+        const importRule = g.kermlRule(KerMLParser.RULE_importRule);
+        const results: ImportTarget[] = [];
+        const visit = (node: ParserRuleContext): void => {
+            for (let i = 0; i < node.getChildCount(); i++) {
+                const child = node.getChild(i);
+                if (!(child instanceof ParserRuleContext)) continue;
+                if (child.ruleIndex === importRule) {
+                    const parsed = this.parseImportRule(child);
+                    if (parsed) results.push({ ...parsed, range: contextToRange(child) });
+                } else if (BODY_ITEM_RULES.has(g, child.ruleIndex)) {
+                    visit(child);
+                }
+            }
+        };
+        visit(body);
+        return results;
     }
 
     /**
@@ -3470,22 +3611,25 @@ export class SymbolTable {
      * ownership"). Used to find a body rule that belongs to `ctx` itself,
      * never one nested inside it.
      */
-    private findOwnBodyRule(ctx: ParserRuleContext, ruleIndex: number, depth = 0): ParserRuleContext | undefined {
-        if (ctx.ruleIndex === ruleIndex) return ctx;
+    private findOwnBodyRule(ctx: ParserRuleContext, ruleIndexes: ReadonlySet<number>, depth = 0): ParserRuleContext | undefined {
+        if (ruleIndexes.has(ctx.ruleIndex)) return ctx;
         if (depth > MAX_RULE_SEARCH_DEPTH) return undefined;
         for (let i = 0; i < ctx.getChildCount(); i++) {
             const child = ctx.getChild(i);
             if (!(child instanceof ParserRuleContext)) continue;
-            if (child.ruleIndex === ruleIndex) return child;
+            if (ruleIndexes.has(child.ruleIndex)) return child;
             if (this.language.declaresElement(child.ruleIndex)) continue;
-            const found = this.findOwnBodyRule(child, ruleIndex, depth + 1);
+            const found = this.findOwnBodyRule(child, ruleIndexes, depth + 1);
             if (found) return found;
         }
         return undefined;
     }
 
-    /** Scan a body rule's direct body items (`NAMESPACE_BODY_ITEM_RULES`) for an `importRule`, per `extractImportTargets`. */
-    private extractImportsFromBody(body: ParserRuleContext): ImportTarget[] {
+    /**
+     * Scan a document's root namespace for its own imports: the direct items of the document's body
+     * (SysML 7.5.5). An element's body is scanned by `extractOwnImports`.
+     */
+    private extractRootImports(body: ParserRuleContext): ImportTarget[] {
         const results: ImportTarget[] = [];
         for (let j = 0; j < body.getChildCount(); j++) {
             const bodyItem = body.getChild(j);

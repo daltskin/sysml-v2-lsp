@@ -995,6 +995,20 @@ package Test {
             ]);
         });
 
+        it('should name a conjugated port by its conjugated type in the compatibility warning (SysML 8.3.12.3)', async () => {
+            const text = `
+package CN4 {
+    port def P { in item a; out item b; }
+    port def U { in item zz; }
+    part def S { port a : ~P; port b : U; connect a to b; }
+}
+`;
+            const diags = await getSemanticDiagnostics(text);
+            expect(diags.filter(d => d.code === 'incompatible-port-types').map(d => d.message)).toEqual([
+                "Port compatibility issue: 'a' (P::~P) is connected to 'b' (U)",
+            ]);
+        });
+
         it.each([
             ['qualified', 'Correct::Device', false],
             ['local', 'Device', false],
@@ -4791,6 +4805,457 @@ package Demo {
         expect(unresolved.map(d => [d.range.start.line, d.message])).toEqual([
             [6, "Type 'Unknown' is not defined in the current document or standard library"],
         ]);
+    });
+});
+
+describe('conjugated port typings (SysML 7.12.3, 8.3.12.2)', () => {
+    it('does not report P::\'~P\' or ~P as unresolved, as the port definition declares its conjugate', async () => {
+        const diags = await getSemanticDiagnostics(`
+package Demo {
+    port def P;
+    part a { port p : ~P; }
+    part b { port p : P::'~P'; }
+}
+`);
+        expect(diags.filter(d => d.code === 'unresolved-type')).toEqual([]);
+    });
+
+    it('does not report a quoted port definition\'s conjugate by its name, as P-1 declares it', async () => {
+        const diags = await getSemanticDiagnostics(`
+package Demo {
+    port def 'P-1';
+    part c { port p1 : ~'P-1'; }
+    part d { port p1 : 'P-1'::'~P-1'; }
+}
+`);
+        expect(diags.filter(d => d.code === 'unresolved-type')).toEqual([]);
+    });
+
+    it('still reports a conjugate of a port definition that is not declared', async () => {
+        const diags = await getSemanticDiagnostics(`
+package Demo {
+    port def P;
+    part b { port p : Q::'~Q'; }
+}
+`);
+        expect(diags.filter(d => d.code === 'unresolved-type').map(d => d.message)).toEqual([
+            "Type 'Q::~Q' is not defined in the current document or standard library",
+        ]);
+    });
+
+    it('does not report a connection between a port and the conjugate of its type', async () => {
+        const diags = await getSemanticDiagnostics(`
+package Demo {
+    port def P { in x : ScalarValues::Real; }
+    part a { port p : P; }
+    part b { port q : ~P; }
+    part c {
+        port p1 : P;
+        port q1 : ~P;
+        connect p1 to q1;
+    }
+}
+`);
+        expect(diags.filter(d => d.code === 'incompatible-port-types')).toEqual([]);
+    });
+
+    it('does not report a connection between a port and the long-form conjugate of its type', async () => {
+        const diags = await getSemanticDiagnostics(`
+package Demo {
+    port def P { in x : ScalarValues::Real; }
+    part c {
+        port p1 : P;
+        port q1 : P::'~P';
+        connect p1 to q1;
+    }
+}
+`);
+        expect(diags.filter(d => d.code === 'incompatible-port-types')).toEqual([]);
+    });
+
+    it('still reports a connection between ports of two different port definitions, one conjugated', async () => {
+        const diags = await getSemanticDiagnostics(`
+package Demo {
+    port def P { in x : ScalarValues::Real; }
+    port def Q { in y : ScalarValues::Real; }
+    part c {
+        port p1 : P;
+        port q1 : ~Q;
+        connect p1 to q1;
+    }
+}
+`);
+        expect(diags.filter(d => d.code === 'incompatible-port-types')).toHaveLength(1);
+    });
+
+    it('does not report a connection with an end typed by a conjugate of a part definition, which is reported as unresolved', async () => {
+        const diags = await getSemanticDiagnostics(`
+package Demo {
+    port def P { in x : ScalarValues::Real; }
+    part def Pt;
+    part c {
+        port p1 : P;
+        port r1 : ~Pt;
+        connect p1 to r1;
+    }
+}
+`);
+        expect(diags.filter(d => d.code === 'incompatible-port-types')).toEqual([]);
+        expect(diags.filter(d => d.code === 'unresolved-type').map(d => d.message)).toEqual([
+            "Type 'Pt::~Pt' is not defined in the current document or standard library: 'Pt' is not a port definition",
+        ]);
+    });
+
+    it('checks each typing of a usage, whichever order a valid conjugated typing and a non-port definition are written in (SysML 8.3.12.3)', async () => {
+        for (const typings of [
+            "P::'~P', Bad::'~Bad'", "Bad::'~Bad', P::'~P'",
+            '~P, ~Bad', '~Bad, ~P',
+            "P::'~P', ~Bad", "~Bad, P::'~P'",
+            "~P, Bad::'~Bad'", "Bad::'~Bad', ~P",
+        ]) {
+            const diags = await getSemanticDiagnostics(`
+package Demo {
+    port def P;
+    part def Bad;
+    port p : ${typings};
+}
+`);
+            expect(diags.filter(d => d.code === 'unresolved-type').map(d => d.message), typings).toEqual([
+                "Type 'Bad::~Bad' is not defined in the current document or standard library: 'Bad' is not a port definition",
+            ]);
+        }
+    });
+
+    it('checks each typing of a usage by its own global qualifier, not by its normalised name (KerML 7.2.5.1, SysML 8.3.12.3)', async () => {
+        // `~$::P` is the conjugate of the global port definition, `~P` that of the part definition `Local::P`: both read `P::~P`.
+        for (const typings of [
+            '~$::P, ~P', '~P, ~$::P', "$::P::'~P', P::'~P'", "P::'~P', $::P::'~P'",
+            "~$::P, P::'~P'", "P::'~P', ~$::P",
+        ]) {
+            const diags = await getSemanticDiagnostics(`
+port def P;
+package Local {
+    part def P;
+    port p : ${typings};
+}
+`);
+            expect(diags.filter(d => d.code === 'unresolved-type').map(d => d.message), typings).toEqual([
+                "Type 'P::~P' is not defined in the current document or standard library: 'P' is not a port definition",
+            ]);
+        }
+    });
+
+    it('resolves a conjugated typing through qualified and global names of nested packages, for the port definition itself only (KerML 7.2.5.1, 8.2.3.5.1, SysML 8.3.12.3)', async () => {
+        // `Demo::P` is a port definition and `Demo::Local::P`, `Demo::Local::Inner::P` are part definitions, then the other way round.
+        const unresolved = (name: string) => `Type '${name}::~P' is not defined in the current document or standard library: '${name}' is not a port definition`;
+        const cases: Array<[string, string, string[]]> = [
+            ['port def P;', '~Demo::P', []],
+            ['port def P;', "$::Demo::P::'~P'", []],
+            ['port def P;', '~$::Demo::P', []],
+            ['port def P;', '~Local::P', [unresolved('Local::P')]],
+            ['port def P;', '~Inner::P', [unresolved('Inner::P')]],
+            ['port def P;', '~$::Demo::Local::P', [unresolved('Demo::Local::P')]],
+            ['port def P;', '~$::Demo::P, ~P', [unresolved('P')]],
+            ['port def P;', '~P, ~$::Demo::P', [unresolved('P')]],
+            ['part def P;', '~Local::P', []],
+            ['part def P;', '~$::Demo::Local::P', []],
+            ['part def P;', '~Demo::P', [unresolved('Demo::P')]],
+            ['part def P;', '~$::Demo::P', [unresolved('Demo::P')]],
+            ['part def P;', '~P', [unresolved('P')]],
+            ['part def P;', '~Local::P, ~Demo::P', [unresolved('Demo::P')]],
+            ['part def P;', '~Demo::P, ~Local::P', [unresolved('Demo::P')]],
+        ];
+        for (const [demoP, typings, expected] of cases) {
+            // The port definition is `Demo::P` in the first half of the cases, `Demo::Local::P` in the second.
+            const portInLocal = demoP === 'part def P;';
+            const text = `
+package Demo {
+    ${demoP}
+    package Local {
+        ${portInLocal ? 'port def P;' : 'part def P;'}
+        package Inner {
+            part def P;
+            port p : ${typings};
+        }
+    }
+}
+`;
+            const diags = await getSemanticDiagnostics(text);
+            expect(diags.filter(d => d.code === 'unresolved-type').map(d => d.message), `${demoP} ${typings}`).toEqual(expected);
+        }
+    });
+
+    it('reports an unresolved typing of a usage of every kind, written first or last, and for a typing written as a definition', async () => {
+        const kinds: Array<[string, string]> = [
+            ['part', 'part def'], ['item', 'item def'], ['attribute', 'attribute def'], ['port', 'port def'],
+            ['action', 'action def'], ['state', 'state def'], ['constraint', 'constraint def'],
+            ['requirement', 'requirement def'], ['calc', 'calc def'], ['connection', 'connection def'],
+            ['interface', 'interface def'], ['occurrence', 'occurrence def'], ['allocation', 'allocation def'],
+            ['view', 'view def'], ['case', 'case def'], ['analysis', 'analysis case def'], ['use case', 'use case def'],
+            ['ref part', 'part def'], ['abstract part', 'part def'],
+        ];
+        for (const [usage, definition] of kinds) {
+            for (const typings of ['Ok, Missing', 'Missing, Ok', 'Ok, Missing, Ok']) {
+                const diags = await getSemanticDiagnostics(`
+package Demo {
+    ${definition} Ok;
+    ${usage} a : ${typings};
+    ${usage} b defined by ${typings};
+}
+`);
+                expect(diags.filter(d => d.code === 'unresolved-type').map(d => d.message), `${usage} : ${typings}`).toEqual([
+                    "Type 'Missing' is not defined in the current document or standard library",
+                    "Type 'Missing' is not defined in the current document or standard library",
+                ]);
+            }
+        }
+    });
+
+    it('reports an unresolved typing of a KerML feature of every kind, written first or last, and an unresolved specialization of a classifier', () => {
+        const kinds: Array<[string, string]> = [
+            ['feature', 'class'], ['step', 'behavior'], ['expr', 'function'], ['connector', 'assoc'],
+            ['abstract feature', 'class'], ['readonly feature', 'class'], ['in feature', 'class'],
+        ];
+        for (const [feature, classifier] of kinds) {
+            for (const typings of ['Ok, Missing', 'Missing, Ok', 'Ok, Missing, Ok']) {
+                expect(semanticOf({ 'k.kerml': `package K { ${classifier} Ok; ${feature} a : ${typings}; ${feature} b typed by ${typings}; }` }, 'k.kerml', 'unresolved-type'), `${feature} : ${typings}`).toEqual([
+                    "Type 'Missing' is not defined in the current document or standard library",
+                    "Type 'Missing' is not defined in the current document or standard library",
+                ]);
+            }
+        }
+        for (const specializations of ['Ok, Missing', 'Missing, Ok']) {
+            expect(semanticOf({ 'k.kerml': `package K { class Ok; class C specializes ${specializations}; }` }, 'k.kerml', 'unresolved-type'), specializations).toEqual([
+                "Type 'Missing' is not defined in the current document or standard library",
+            ]);
+        }
+    });
+
+    it('reports every unresolved typing of a usage, a plain one next to a conjugated one included', async () => {
+        const diags = await getSemanticDiagnostics(`
+package Demo {
+    port def P;
+    part def Ok;
+    part a : Ok, Missing;
+    port b : Missing, ~P;
+    port c : ~P, Nope::Gone;
+    port d : ~P, ~Ok, Missing;
+}
+`);
+        expect(diags.filter(d => d.code === 'unresolved-type').map(d => d.message)).toEqual([
+            "Type 'Missing' is not defined in the current document or standard library",
+            "Type 'Missing' is not defined in the current document or standard library",
+            "Type 'Nope::Gone' is not defined in the current document or standard library",
+            "Type 'Ok::~Ok' is not defined in the current document or standard library: 'Ok' is not a port definition",
+            "Type 'Missing' is not defined in the current document or standard library",
+        ]);
+    });
+
+    it('does not name a package as not a port definition for a conjugate of a name it does not end with', async () => {
+        const diags = await getSemanticDiagnostics(`
+package Pkg {
+    part def Foo;
+}
+package Demo {
+    part c { port p : Pkg::'~Foo'; }
+}
+`);
+        expect(diags.filter(d => d.code === 'unresolved-type').map(d => d.message)).toEqual([
+            "Type 'Pkg::~Foo' is not defined in the current document or standard library",
+        ]);
+    });
+
+    it('reports no unresolved type for a conjugated typing through an alias for a port definition (SysML 8.2.2.12 Note 2)', async () => {
+        const diags = await getSemanticDiagnostics(`
+package T {
+    port def P;
+    alias A for P;
+    port direct : ~P;
+    port aliasPort : ~A;
+    port qualified : A::'~A';
+}
+`);
+        expect(diags.filter(d => d.code === 'unresolved-type')).toEqual([]);
+    });
+
+    it('still reports a conjugated typing through an alias for a part definition as not a port definition', async () => {
+        const diags = await getSemanticDiagnostics(`
+package T {
+    part def Pt;
+    alias AP for Pt;
+    part u : ~AP;
+}
+`);
+        expect(diags.filter(d => d.code === 'unresolved-type').map(d => d.message)).toEqual([
+            "Type 'AP::~AP' is not defined in the current document or standard library: 'AP' is not a port definition",
+        ]);
+    });
+
+    it('reports a conjugated typing of an ambiguous port definition, or of an alias for one, as ambiguous, in either import order (SysML 7.5.3)', async () => {
+        for (const [first, second] of [['A1', 'A2'], ['A2', 'A1']]) {
+            const diags = await getSemanticDiagnostics(`
+package A1 { port def P; }
+package A2 { port def P; }
+package Amb {
+    public import ${first}::*;
+    public import ${second}::*;
+    alias A for P;
+    port direct : ~P;
+    port aliasPort : ~A;
+}
+`);
+            expect(diags.filter(d => d.code === 'unresolved-type').map(d => d.message)).toEqual([
+                "Type 'P::~P' is ambiguous: 'P' names more than one element in scope",
+                "Type 'A::~A' is ambiguous: 'A' names more than one element in scope",
+            ]);
+        }
+    });
+
+    it('names the qualified port definition of a conjugate that is not one', async () => {
+        const diags = await getSemanticDiagnostics(`
+package Pkg {
+    part def Foo;
+}
+package Demo {
+    part c { port p : Pkg::Foo::'~Foo'; }
+}
+`);
+        expect(diags.filter(d => d.code === 'unresolved-type').map(d => d.message)).toEqual([
+            "Type 'Pkg::Foo::~Foo' is not defined in the current document or standard library: 'Pkg::Foo' is not a port definition",
+        ]);
+    });
+
+    it('reports no error for a typing named \'~P\' that is a port definition of that name: a plain typing (SysML 7.2.2)', async () => {
+        const diags = await getSemanticDiagnostics(`
+package Demo {
+    port def '~P' { in x : ScalarValues::Real; }
+    part c { port p : '~P'; }
+}
+`);
+        expect(diags.filter(d => d.code === 'unresolved-type')).toEqual([]);
+    });
+
+    it('reports a conjugate of an action or item definition in scope', async () => {
+        const diags = await getSemanticDiagnostics(`
+package Demo {
+    action def A { }
+    item def I { }
+    part a { port p : ~A; port q : ~I; }
+}
+`);
+        expect(diags.filter(d => d.code === 'unresolved-type').map(d => d.message)).toEqual([
+            "Type 'A::~A' is not defined in the current document or standard library: 'A' is not a port definition",
+            "Type 'I::~I' is not defined in the current document or standard library: 'I' is not a port definition",
+        ]);
+    });
+
+    it('still resolves the conjugate of a standard library port definition', async () => {
+        const diags = await getSemanticDiagnostics(`
+package Demo {
+    part a { port p : ~Port; }
+}
+`);
+        expect(diags.filter(d => d.code === 'unresolved-type')).toEqual([]);
+    });
+
+    it('does not report a connection between ports of two port definitions without features', async () => {
+        const diags = await getSemanticDiagnostics(`
+package Demo {
+    port def DiffPort;
+    port def AxlePort;
+    part c {
+        port p1 : DiffPort;
+        port q1 : AxlePort;
+        connect p1 to q1;
+    }
+}
+`);
+        expect(diags.filter(d => d.code === 'incompatible-port-types')).toEqual([]);
+    });
+
+    it('does not report a part typed by a name written with a tilde, as only a port usage\'s typing is a conjugate', async () => {
+        const diags = await getSemanticDiagnostics(`
+package Demo {
+    part def '~Q';
+    part a : '~Q';
+}
+`);
+        expect(diags.filter(d => d.code === 'unresolved-type')).toEqual([]);
+    });
+});
+
+describe('names imported inside an element body', () => {
+    const bodies = ['interface def', 'action def', 'state def', 'calc def', 'constraint def', 'requirement def', 'use case def', 'verification def', 'view def', 'concern def', 'viewpoint def', 'analysis def',
+        'interface', 'action', 'state', 'calc', 'constraint', 'requirement', 'concern', 'viewpoint', 'use case', 'analysis', 'verification', 'view'];
+
+    it.each(bodies)('resolves a member typed by an imported name in a %s', async keyword => {
+        const diags = await getSemanticDiagnostics(`package Lib { part def Engine; }\npackage U { ${keyword} T { private import Lib::Engine; attribute engine : Engine; } }`);
+        expect(diags.filter(d => d.code === 'unresolved-type')).toEqual([]);
+    });
+
+    it('resolves a name imported in a KerML function and predicate body', async () => {
+        for (const keyword of ['function', 'predicate']) {
+            const uri = 'file:///imports.kerml';
+            const diags = await getSemanticDiagnosticsForUri([{ uri, text: `package Lib { classifier Engine; }\npackage U { ${keyword} T { private import Lib::Engine; feature engine : Engine; } }` }], uri);
+            expect(diags.filter(d => d.code === 'unresolved-type')).toEqual([]);
+        }
+    });
+
+    it('resolves a name imported by an outer element inside its nested elements and packages', async () => {
+        const diags = await getSemanticDiagnostics(`package Lib { part def Engine; }
+package U {
+    action def A {
+        private import Lib::Engine;
+        action inner { attribute e1 : Engine; }
+        part p { attribute e2 : Engine; }
+        package Q { part def R { attribute e3 : Engine; } }
+    }
+}`);
+        expect(diags.filter(d => d.code === 'unresolved-type')).toEqual([]);
+    });
+
+    it.each(['action def', 'state def', 'calc def', 'requirement def', 'view def'])('makes a name publicly imported in a %s visible through that element, a private import not', async keyword => {
+        const run = async (visibility: string) => (await getSemanticDiagnostics(`package Lib { part def Engine; }
+package U {
+    ${keyword} A { ${visibility} import Lib::Engine; }
+    package Via { private import U::A::*; attribute viaWildcard : Engine; }
+    attribute viaPath : U::A::Engine;
+}`)).filter(d => d.code === 'unresolved-type').map(d => d.data?.typeName).sort();
+        expect(await run('public')).toEqual([]);
+        expect(await run('private')).toEqual(['Engine', 'U::A::Engine']);
+    });
+
+    it.each([
+        ['public', []],
+        ['protected', ['outside']],
+        ['private', ['inherited', 'outside']],
+    ])('makes a %s import of an action definition visible to its own members, its specialization and the outside as the visibility says', async (visibility, unresolved) => {
+        const diags = await getSemanticDiagnostics(`package Lib { part def Engine; }
+package U {
+    action def A { ${visibility} import Lib::Engine; attribute own : Engine; }
+    action def B :> A { attribute inherited : Engine; }
+    attribute outside : U::A::Engine;
+}`);
+        expect(diags.filter(d => d.code === 'unresolved-type').map(d => d.data?.elementName).sort()).toEqual(unresolved);
+    });
+
+    it('does not leak an import of a nested element or package up into the elements around it', async () => {
+        const diags = await getSemanticDiagnostics(`package Lib { part def Engine; }
+package U {
+    action def A {
+        action inner { private import Lib::Engine; attribute ok1 : Engine; }
+        package Q { private import Lib::Engine; part def R { attribute ok2 : Engine; } }
+        attribute outerA : Engine;
+        part outerP { attribute outerB : Engine; }
+    }
+    attribute outside : Engine;
+}`);
+        expect(diags.filter(d => d.code === 'unresolved-type').map(d => d.data?.elementName).sort()).toEqual(['outerA', 'outerB', 'outside']);
+    });
+
+    it('does not leak an import outside the element that owns it', async () => {
+        const diags = await getSemanticDiagnostics('package Lib { part def Engine; }\npackage U { action def A { private import Lib::Engine; }\n action def B { attribute engine : Engine; } }');
+        expect(diags.filter(d => d.code === 'unresolved-type').map(d => d.message)).toEqual([expect.stringContaining("'Engine'")]);
     });
 });
 

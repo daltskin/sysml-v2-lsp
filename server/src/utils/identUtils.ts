@@ -207,6 +207,27 @@ export function splitFeatureChain(text: string): string[] {
 }
 
 /**
+ * The port definition a conjugated port typing's name is the conjugate of (SysML 8.2.2.12 Note 2): `A::B::C::~C`
+ * (the typing `A::B::'~C'`) gives `A::B::C`. Undefined when the last name is not `~` followed by the name before
+ * it, as in `A::'~B'` where `B` is not `A`'s last name.
+ */
+export function conjugateBaseName(typeName: string): string | undefined {
+    const segments = splitQualifiedName(typeName);
+    if (segments.length < 2) return undefined;
+    const last = segments[segments.length - 1];
+    if (!last.startsWith('~') || last.slice(1) !== segments[segments.length - 2]) return undefined;
+    return joinQualifiedName(segments.slice(0, -1));
+}
+
+/**
+ * A feature's prefix keywords with its direction conjugated (SysML 8.3.12.4 `PortConjugation`,
+ * 7.12.3): `in` and `out` are reversed, `inout` and every other keyword is unchanged.
+ */
+export function conjugatePrefixKeywords(keywords: readonly string[] | undefined): string[] | undefined {
+    return keywords?.map(keyword => keyword === 'in' ? 'out' : keyword === 'out' ? 'in' : keyword);
+}
+
+/**
  * Keep internal names readable, quoting only segments that would be ambiguous when joined or split
  * again: one holding `::`, a quote, a backslash or a control character, starting or ending with
  * `:` or whitespace, spelled `$` (the global qualifier, KerML 7.2.5.1), or empty.
