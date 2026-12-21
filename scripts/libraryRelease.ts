@@ -5,15 +5,12 @@
  * `library.release` in `sysml.library/.element-ids.json` records which one. Only a monthly release or one of its updates is a
  * release tag: `YYYY-MM` or `YYYY-MM.N`. Used by `update-library.ts`.
  */
-import { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 
 export const LIBRARY_REPO = 'Systems-Modeling/SysML-v2-Release';
 /** The model files of the library. */
 const MODEL_FILE = /\.(sysml|kerml)$/;
-/** The subdirectories of the library directory a release replaces. */
-const RELEASE_DIRS = ['Domain Libraries', 'Kernel Libraries', 'Systems Library'];
 /** The file of the element IDs of the library, in the library directory; it records the release the copy comes from. */
 export const ELEMENT_IDS_FILE = '.element-ids.json';
 
@@ -63,26 +60,29 @@ function filesUnder(dir: string): string[] {
 }
 
 /**
- * Replace the release directories of `libraryDir` by those of `stagedDir` (a `sysml.library/` of a
- * release), then run `afterwards` on the new copy, which writes the element IDs, and with them records
- * `release`. If anything fails, the copy and its element IDs are what they were before.
+ * Install the release `release` in `libraryDir`: everything in `stagedDir` (a `sysml.library/` of the
+ * release) and the element ID list. Whatever else `libraryDir` holds is removed.
+ *
+ * Nothing is installed before the release is complete: a copy of `stagedDir` is made in a new
+ * directory in `workDir` (the cache, on the same file system as `libraryDir`), and `prepare` runs on
+ * it, writing the element ID list (which records `release`) and throwing when that cannot be done. If it
+ * throws, `libraryDir` has not been touched. Only then is `libraryDir` emptied and the copy moved into it.
  */
-export function replaceLibrary(libraryDir: string, stagedDir: string, release: string, afterwards: () => void = () => {}): void {
+export function replaceLibrary(libraryDir: string, stagedDir: string, release: string, workDir: string, prepare: (preparedDir: string) => void = () => {}): void {
     if (!isReleaseTag(release)) throw new Error(`'${release}' is not a release tag (YYYY-MM or YYYY-MM.N)`);
     if (!filesUnder(stagedDir).some(file => MODEL_FILE.test(file))) throw new Error(`release ${release} has no .sysml or .kerml library files`);
-    const backup = mkdtempSync(join(tmpdir(), 'sysml-library-backup-'));
-    const owned = [...RELEASE_DIRS, ELEMENT_IDS_FILE];
-    const kept = owned.filter(name => existsSync(join(libraryDir, name)));
-    for (const name of kept) cpSync(join(libraryDir, name), join(backup, name), { recursive: true });
+    mkdirSync(workDir, { recursive: true });
+    const prepared = mkdtempSync(join(workDir, 'prepared-'));
     try {
-        for (const name of RELEASE_DIRS) rmSync(join(libraryDir, name), { recursive: true, force: true });
-        for (const name of readdirSync(stagedDir)) cpSync(join(stagedDir, name), join(libraryDir, name), { recursive: true });
-        afterwards();
-    } catch (error) {
-        for (const name of owned) rmSync(join(libraryDir, name), { recursive: true, force: true });
-        for (const name of kept) renameSync(join(backup, name), join(libraryDir, name));
-        throw error;
+        for (const name of readdirSync(stagedDir)) {
+            cpSync(join(stagedDir, name), join(prepared, name), { recursive: true });
+        }
+        prepare(prepared);
+        for (const name of readdirSync(libraryDir)) {
+            rmSync(join(libraryDir, name), { recursive: true, force: true });
+        }
+        for (const name of readdirSync(prepared)) renameSync(join(prepared, name), join(libraryDir, name));
     } finally {
-        rmSync(backup, { recursive: true, force: true });
+        rmSync(prepared, { recursive: true, force: true });
     }
 }

@@ -78,7 +78,7 @@ test-package: package-server ## Test npm package in a simulated consumer project
 	"
 	@rm -rf /tmp/sysml-test-pkg
 
-clean: ## Clean build artifacts and the downloaded standard library releases
+clean: ## Clean build artifacts and the standard library work folder
 	npm run clean
 	rm -rf .sysml-library-cache
 
@@ -105,8 +105,8 @@ dfa: build ## Regenerate the DFA snapshot (run after any grammar change)
 	npm run compile
 	@echo "✅ DFA snapshot regenerated"
 
-update-library: ## Replace the standard library with a SysML v2 release (TAG=2026-10; default: the latest), extract its element IDs and regenerate the DFA snapshots
-	npx tsx scripts/update-library.ts $(TAG)
+update-library: ## Replace the standard library with a SysML v2 release (TAG=2026-10; default: the latest; KEEP_CACHE=1 keeps the download), extract its element IDs and regenerate the DFA snapshots
+	npx tsx scripts/update-library.ts $(TAG) $(if $(KEEP_CACHE),--keep-cache)
 	$(MAKE) dfa
 
 ci: lint build test ## Full CI pipeline

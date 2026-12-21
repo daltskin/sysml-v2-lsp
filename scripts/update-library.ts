@@ -6,17 +6,20 @@
  * records the tag, and extracts the element IDs of the new library (`.element-ids.json`) from the
  * release's XMI files. Called by
  * `make update-library`, which then regenerates the DFA snapshots. A failed download, a tag that is
- * not a release or a failed extraction leaves the copy as it was. Downloaded releases are kept in
- * `.sysml-library-cache/`.
+ * not a release or a failed extraction leaves the copy as it was. The release is downloaded and
+ * prepared in `.sysml-library-cache/`, which is emptied before the run and, unless `--keep-cache` is
+ * given, after it, whether it succeeded or not.
  *
  * Usage:
- *   npx tsx scripts/update-library.ts [<release>]     the release to take (default: the latest)
+ *   npx tsx scripts/update-library.ts [<release>] [--keep-cache]
+ *                                                     the release to take (default: the latest); with
+ *                                                     --keep-cache, the downloaded release stays in the cache
  *   npx tsx scripts/update-library.ts --latest        print the latest release tag
  *   npx tsx scripts/update-library.ts --recorded      print the release tag the copy comes from
  *   npx tsx scripts/update-library.ts --newer         print the latest release tag if it is newer than the recorded one
  */
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { writeLibraryElementIds } from './libraryElementIds.js';
@@ -24,9 +27,8 @@ import { LIBRARY_REPO, isReleaseTag, latestRelease, newerRelease, recordedReleas
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const libraryDir = join(root, 'sysml.library');
-/** Where the downloaded releases are kept (git-ignored). */
+/** Where the release is downloaded and prepared (git-ignored). */
 const cacheDir = join(root, '.sysml-library-cache');
-
 /** The names of all tags of the release repository. */
 async function fetchTags(): Promise<string[]> {
     const headers: Record<string, string> = { Accept: 'application/vnd.github+json' };
@@ -42,19 +44,15 @@ async function fetchTags(): Promise<string[]> {
 }
 
 /**
- * The downloaded release `release`: its `sysml.library/` is `library` and its `sysml.library.xmi/` `xmi`.
- * It is kept in the cache directory, a release being unchanged once tagged, and downloaded only when
- * it is not complete there.
+ * Download release `release` into the (empty) cache directory: its `sysml.library/` is `library` and its
+ * `sysml.library.xmi/` `xmi`.
  */
 async function downloadRelease(release: string): Promise<{ library: string; xmi: string }> {
     const dir = join(cacheDir, release);
     const files = join(dir, 'files');
-    const complete = join(dir, '.complete');
     const result = { library: join(files, 'sysml.library'), xmi: join(files, 'sysml.library.xmi') };
-    if (existsSync(complete)) return result;
     const response = await fetch(`https://github.com/${LIBRARY_REPO}/archive/refs/tags/${release}.tar.gz`);
     if (!response.ok) throw new Error(`could not download release ${release} of ${LIBRARY_REPO}: HTTP ${response.status}`);
-    rmSync(dir, { recursive: true, force: true });
     mkdirSync(files, { recursive: true });
     try {
         const archive = join(dir, 'release.tar.gz');
@@ -62,7 +60,6 @@ async function downloadRelease(release: string): Promise<{ library: string; xmi:
         const unpacked = spawnSync('tar', ['xzf', archive, '-C', files, '--strip-components=1', '--wildcards', '*/sysml.library/*', '*/sysml.library.xmi/*'], { encoding: 'utf8' });
         if (unpacked.status !== 0) throw new Error(`could not unpack release ${release}: ${unpacked.stderr}`);
         rmSync(archive);
-        writeFileSync(complete, '');
     } catch (error) {
         rmSync(dir, { recursive: true, force: true });
         throw error;
@@ -71,23 +68,30 @@ async function downloadRelease(release: string): Promise<{ library: string; xmi:
 }
 
 /** Replace the copy by release `release` (the latest when undefined) and extract its element IDs. */
-async function update(release: string | undefined): Promise<void> {
+async function update(release: string | undefined, keepCache: boolean): Promise<void> {
     const tag = release ?? latestRelease(await fetchTags());
     if (!isReleaseTag(tag)) throw new Error(`'${tag}' is not a release of ${LIBRARY_REPO} (YYYY-MM or YYYY-MM.N): a branch or another tag is not taken`);
     const before = recordedRelease(libraryDir);
-    const downloaded = await downloadRelease(tag);
-    replaceLibrary(libraryDir, downloaded.library, tag, () => {
-        console.log(`Extracted the IDs of ${writeLibraryElementIds(downloaded.xmi, libraryDir, tag)} library elements.`);
-    });
+    rmSync(cacheDir, { recursive: true, force: true });
+    try {
+        const downloaded = await downloadRelease(tag);
+        replaceLibrary(libraryDir, downloaded.library, tag, cacheDir, prepared => {
+            console.log(`Extracted the IDs of ${writeLibraryElementIds(downloaded.xmi, prepared, tag)} library elements.`);
+        });
+    } finally {
+        if (!keepCache) rmSync(cacheDir, { recursive: true, force: true });
+    }
     console.log(`The standard library is that of SysML v2 release ${tag}${before ? `; it was ${before}` : ''}.`);
 }
 
 async function main(): Promise<void> {
-    const [argument] = process.argv.slice(2);
+    const arguments_ = process.argv.slice(2);
+    const keepCache = arguments_.includes('--keep-cache');
+    const [argument] = arguments_.filter(argument => argument !== '--keep-cache');
     if (argument === '--latest') console.log(latestRelease(await fetchTags()));
     else if (argument === '--recorded') console.log(recordedRelease(libraryDir) ?? '');
     else if (argument === '--newer') console.log(newerRelease(latestRelease(await fetchTags()), recordedRelease(libraryDir)) ?? '');
-    else await update(argument || undefined);
+    else await update(argument || undefined, keepCache);
 }
 
 main().catch((error: Error) => {

@@ -98,6 +98,15 @@ describe('library element IDs', () => {
         expect(() => libraryElementIds([{ path: 'a.sysmlx', content: same }])).toThrow(/have the ID dup/);
     });
 
+    it('fails, naming the element, when a named element has no ID, and lists no incomplete result', () => {
+        const noId = member('PartDefinition', 'P', 'p').replace(' elementId="p"', '');
+        const content = xmi('A', noId + member('PartUsage', 'q', 'q'));
+        expect(xmiElements(content).unidentified).toEqual(['A::P']);
+        expect(() => libraryElementIds([{ path: 'a.sysmlx', content }])).toThrow(/A::P has no elementId/);
+        const bare = xmi('A', '<ownedRelationship xsi:type="sysml:OwningMembership"><ownedRelatedElement xsi:type="sysml:PartDefinition" declaredName="P"/></ownedRelationship>');
+        expect(() => libraryElementIds([{ path: 'a.sysmlx', content: bare }])).toThrow(/A::P has no elementId/);
+    });
+
     // The list is committed with the library by `make update-library`; until it has run, there is none to check.
     describe.skipIf(!existsSync(join(LIBRARY, '.element-ids.json')))('the committed list', () => {
         const list = existsSync(join(LIBRARY, '.element-ids.json')) ? readLibraryElementIds(LIBRARY) : undefined!;

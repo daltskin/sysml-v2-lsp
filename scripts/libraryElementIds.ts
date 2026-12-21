@@ -146,7 +146,7 @@ interface XmiAlias {
  * `memberShortName`), whose `memberElement` (an attribute when the element is in the same file, else a child with a
  * `href`) is the element it is for.
  */
-export function xmiElements(xmi: string): { elements: XmiElement[]; aliases: XmiAlias[] } {
+export function xmiElements(xmi: string): { elements: XmiElement[]; aliases: XmiAlias[]; unidentified: string[] } {
     interface Frame {
         isElement: boolean;
         elementId?: string;
@@ -157,6 +157,8 @@ export function xmiElements(xmi: string): { elements: XmiElement[]; aliases: Xmi
     const stack: Frame[] = [];
     const elements: XmiElement[] = [];
     const aliases: XmiAlias[] = [];
+    /** The qualified names of the elements that have a name but no `elementId`. */
+    const unidentified: string[] = [];
     /** Add `alias`, once its target is known, to the aliases. */
     const recordAlias = (alias: Frame['alias']): void => {
         if (alias?.targetId === undefined || alias.ownerId === undefined || alias.ownerQualifiedName === undefined) return;
@@ -178,11 +180,12 @@ export function xmiElements(xmi: string): { elements: XmiElement[]; aliases: Xmi
         const attribute = new Map([...attributes.matchAll(/([\w:.-]+)="([^"]*)"/g)].map(match => [match[1], unescapeXml(match[2])]));
         const elementId = attribute.get('elementId');
         const owner = [...stack].reverse().find(candidate => candidate.isElement);
-        const frame: Frame = { isElement: elementId !== undefined && name !== 'ownedRelationship', elementId };
+        const declaredName = attribute.get('declaredName');
+        const declaredShortName = attribute.get('declaredShortName');
+        const declared = declaredName || declaredShortName;
+        // An element is known by its name as well as by its ID, so that one without an ID is found, not skipped.
+        const frame: Frame = { isElement: (elementId !== undefined || declared !== undefined) && name !== 'ownedRelationship', elementId };
         if (frame.isElement) {
-            const declaredName = attribute.get('declaredName');
-            const declaredShortName = attribute.get('declaredShortName');
-            const declared = declaredName || declaredShortName;
             if (!owner) {
                 frame.qualifiedName = '';
             } else if (declared && owner.qualifiedName !== undefined) {
@@ -190,9 +193,11 @@ export function xmiElements(xmi: string): { elements: XmiElement[]; aliases: Xmi
                 const isTopLevel = owner.qualifiedName === '';
                 frame.qualifiedName = isTopLevel ? written : `${owner.qualifiedName}::${written}`;
                 frame.topId = isTopLevel ? elementId : owner.topId;
-                elements.push({
+                if (elementId === undefined) {
+                    unidentified.push(frame.qualifiedName);
+                } else elements.push({
                     qualifiedName: frame.qualifiedName,
-                    elementId: elementId!,
+                    elementId,
                     kind: (attribute.get('xsi:type') ?? '').replace(/^sysml:/, ''),
                     ...declaredName && declaredShortName ? { shortName: declaredShortName } : {},
                     ...isTopLevel ? {} : { ownerId: owner.elementId },
@@ -219,7 +224,7 @@ export function xmiElements(xmi: string): { elements: XmiElement[]; aliases: Xmi
         if (selfClosing) recordAlias(frame.alias);
         else stack.push(frame);
     }
-    return { elements, aliases };
+    return { elements, aliases, unidentified };
 }
 
 /** The `.kermlx` and `.sysmlx` files of `xmiDir`, as paths relative to it. */
@@ -237,8 +242,8 @@ function libraryFileOf(path: string): string {
 
 /**
  * The IDs of the elements with a qualified name, and of the aliases, of the XMI files `xmiFiles`, by
- * qualified name. Throws, naming the elements, when two elements or two aliases have one qualified name
- * or one ID.
+ * qualified name. Throws, naming the elements, when an element has a name but no ID, or when two
+ * elements or two aliases have one qualified name or one ID.
  */
 export function libraryElementIds(xmiFiles: readonly { path: string; content: string }[]): Pick<LibraryElementIds, 'elements' | 'aliases'> {
     const problems: string[] = [];
@@ -247,6 +252,7 @@ export function libraryElementIds(xmiFiles: readonly { path: string; content: st
     for (const { path, content } of xmiFiles) {
         const baseUrl = baseUrlOf(path);
         const read = xmiElements(content);
+        for (const qualifiedName of read.unidentified) problems.push(`${qualifiedName} has no elementId`);
         for (const element of read.elements) {
             if (found.has(element.qualifiedName)) problems.push(`${element.qualifiedName} is listed twice`);
             else found.set(element.qualifiedName, { ...element, baseUrl, file: libraryFileOf(path) });
@@ -269,7 +275,7 @@ export function libraryElementIds(xmiFiles: readonly { path: string; content: st
         if (byId.has(elementId)) problems.push(`${qualifiedName} and ${byId.get(elementId)} have the ID ${elementId}`);
         byId.set(elementId, qualifiedName);
     }
-    if (problems.length > 0) throw new Error(`the library element IDs are not unique:\n  ${problems.slice(0, 20).join('\n  ')}`);
+    if (problems.length > 0) throw new Error(`the library element IDs are not complete and unique:\n  ${problems.slice(0, 20).join('\n  ')}`);
     const sorted = <T>(map: Map<string, T>): Record<string, T> => Object.fromEntries([...map].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
     return { elements: sorted(elements), aliases: sorted(aliases) };
 }
