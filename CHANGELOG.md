@@ -17,6 +17,9 @@
 - A requirement verification usage (`verify requirement q : Q;`, `verify Q;`) is an element of its own kind, `verify requirement`, owned by its objective, with its requirement as typing or reference and its body members (SysML 7.24.2).
 - An action node in `activityDiagrams` has an optional `symbolId`, the ID of the element it is, when it is a declared element; the start and done nodes and the anonymous decision node have none. A flow has optional `fromId` and `toId`, the IDs of the elements its ends are (SysML 7.6.1). Both are additive: existing fields keep their names and types.
 - The payload of a flow, succession flow or message, declared by `of`, is an element of its own in `sysml/model` and the outline, of type `payload feature`, a child of its flow, in SysML and KerML. It has its own `name`, `shortName`, `multiplicity` and its relationships of each kind of specialization: `typing`, `subsetting`, `redefinition`, `referenceSubsetting`, `crossSubsetting` (SysML 8.2.2.16, KerML 8.2.5.9.2, 8.3.4.9.5). `itemType` on the flow is unchanged. Inside its flow, the payload's name hides an outer feature of that name; a body member of the same name keeps its ID and its name. A typing of that name still names the body member; the payload hides a member of that name the flow inherits (KerML 7.2.5.4), so a typing or a subsetting names the payload.
+- Each port definition has its conjugated port definition `~P`, named `~` plus its name, owned by it (SysML 7.12.3, 8.3.12.2). It is reported in `sysml/model` as an element of kind `conjugated`, at the original's source range, and is no outline entry.
+- The conjugated port definition has the original's features with directions conjugated (`in` and `out` reversed, `inout` unchanged), with their types and specializations, nested features included (SysML 8.3.12.2, 8.3.12.4). It inherits the features of the original's general port definitions, conjugated too, so a feature reference to such a feature resolves.
+- A conjugated port typing in `sysml/model` has `isConjugatedPort: true`, and `portDefinitionId`, the `symbolId` of the port definition it is conjugated from, when its target resolves (SysML 7.12.3, 8.3.12.3).
 
 ### Changed
 
@@ -46,6 +49,8 @@
 - Definition and hover resolve names inside the body of a shorthand succession that declares its target (`then action x { … }`), as they do in the body of any action. Before, the succession took the name lookup away from the action it declares.
 - A `perform action` that only names an action of the diagram (`perform action a;`) is one node of the owner's diagram, not two (SysML 7.17.2).
 - An unresolved type of a flow's payload (`message m of x : Missing from a.e to b.e;`) is reported as `unresolved-type`.
+- A conjugated typing `P::'~P'` no longer reports `unresolved-type`: it resolves to the conjugated port definition of `P` (SysML 7.12.3, 8.2.2.12 Note 2). `~P` and `P::'~P'` are the same typing.
+- A `~X` naming a part, action or item definition in scope is reported as `unresolved-type`, since only a port definition has a conjugate (SysML 7.12.3, 8.3.12.3). It was accepted silently before.
 - An analysis case usage and a verification case usage have their own metaclass, `AnalysisCaseUsage` and `VerificationCaseUsage` (SysML 8.3), not `Element`, in `sysml/model`, the outline and hovers.
 - A name resolving to indistinguishable members of conforming kinds (a part and an item of one name, for example) is unresolved, without a `targetId`, as it is for members of one kind.
 - A usage and a feature of one name in one namespace, in one document or in two, are indistinguishable and clash, as a usage is a feature (SysML 8.3.6.4). Usages, connector usages and control nodes conform to the kinds they specialize through the abstract general classes of usages, connector usages and control nodes, which were missing.
@@ -58,6 +63,7 @@
 - The unsatisfied-requirement check reads its satisfy usages from the parse tree on the MCP `validate` path, as it does in the workspace. A requirement satisfied in another document is therefore no longer reported by `validate`, and a satisfy block in another document no longer hides a requirement there (SysML 7.21.4).
 - The body members of an assert constraint, an assumed or required constraint and a satisfy requirement have that element as their `parentId` in `sysml/model`, not the element around it (SysML 7.20.3, 7.21.2, 7.21.4). Consumers that rebuilt the tree from `parentId` see them under the constraint or satisfy usage.
 - An anonymous succession, SysML or KerML, has no name in `sysml/model` (KerML 8.3.2.1.2): its `displayName` is its ends (`a→b`), or, for a KerML succession with a type, its type; a succession that does not name its ends is shown by its declaration without the body. Before, its name was its ends, and the display name could contain the body.
+- A typing `~P` in `sysml/model` targets the conjugated port definition `P::'~P'`, with its own `symbolId`. It targeted the port definition `P` before; a consumer reads the original from the typing's `portDefinitionId`.
 
 ## [0.51.0]
 

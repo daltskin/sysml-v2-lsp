@@ -15,7 +15,7 @@ import type { Declaration } from '../symbols/elementRegistry.js';
 import { clashNamesOf, describeConflictingDeclarations, findConflicts, otherDeclarations } from '../symbols/namespaceResolver.js';
 import { describeNamingIssue, SymbolTable } from '../symbols/symbolTable.js';
 import { OwnedSpecialization, KerMLElementKind, SysMLSymbol, ambiguityLabel, clashRange, declaredNamesOf, isDefinition, displayName, ReferenceChain, isAnonymous, isFlow, isUsage, nameText, toMetaclassName, SysMLElementKind, getKind, specializationLanguage, referenceSubsettingOf, verifyingCaseOf } from '../symbols/sysmlElements.js';
-import { resolveTypeName } from '../symbols/typeResolution.js';
+import { occurrenceOf, resolveTypeName } from '../symbols/typeResolution.js';
 
 import type {
     ActivityActionDTO,
@@ -173,6 +173,8 @@ function nameFields(symbol: SysMLSymbol): { name: string; shortName?: string } {
 interface ModelContext {
     /** The `symbolId` of the element a parsed specialization's target resolves to, if any. */
     targetIdOf(specialization: OwnedSpecialization): string | undefined;
+    /** For a conjugated port typing whose target resolves to a conjugate: the `symbolId` of its port definition (its owner). */
+    portDefinitionIdOf(specialization: OwnedSpecialization): string | undefined;
     /** For a relationship declared on its own, the `symbolId` of the element its specific resolves to, if any. */
     specificIdOf(specialization: OwnedSpecialization): string | undefined;
     /** The `symbolId` of the element a satisfy usage's `by` subject names (`SymbolTable.satisfyingFeatureIdOf`), if any. */
@@ -487,6 +489,8 @@ export class SysMLModelProvider {
             const targetId = context.targetIdOf(specialization);
             // A relationship declared on its own relates its specific, not itself (KerML 8.3.3.1.8).
             const sourceId = specific ? context.specificIdOf(specialization) : symbol.symbolId;
+            // Decided by the resolved target alone: `~P` and `P::'~P'` both type by the conjugate (SysML 8.3.12.3).
+            const portDefinitionId = kind === 'typing' ? context.portDefinitionIdOf(specialization) : undefined;
             return {
                 type: kind,
                 language: specializationLanguage(specialization),
@@ -496,6 +500,9 @@ export class SysMLModelProvider {
                 ...(sourceId !== undefined ? { sourceId } : {}),
                 target,
                 ...(targetId !== undefined ? { targetId } : {}),
+                // Only a `~P` that resolves to the conjugate of a port definition (SysML 8.3.12.3); `~X` on any other element is not one.
+                ...(portDefinitionId !== undefined ? { isConjugatedPort: true } : {}),
+                ...(portDefinitionId !== undefined ? { portDefinitionId } : {}),
                 ...(notation ? { notation } : {}),
             };
         });
@@ -514,6 +521,12 @@ export class SysMLModelProvider {
             targetIdOf: specialization => {
                 const relationship = registry.relationshipOf(specialization);
                 return relationship && resolver.resolveTarget(relationship, indexes).targetId;
+            },
+            portDefinitionIdOf: specialization => {
+                const relationship = registry.relationshipOf(specialization);
+                const targetId = relationship && resolver.resolveTarget(relationship, indexes).targetId;
+                const conjugate = targetId === undefined ? undefined : registry.getElement(targetId);
+                return conjugate?.kind === SysMLElementKind.ConjugatedPortDef ? conjugate.ownerId : undefined;
             },
             specificIdOf: specialization => {
                 const relationship = registry.relationshipOf(specialization);
@@ -1424,13 +1437,16 @@ export class SysMLModelProvider {
             }
 
             // Check for unresolved type references (check all typeNames)
-            for (const tn of symbol.typeNames) {
-                const { resolved, strippedTypeName } =
-                    resolveTypeName(tn, symbol, resolver, workspaceIndexes, libraryNames);
+            for (const [index, tn] of symbol.typeNames.entries()) {
+                const { resolved, strippedTypeName, conjugatedBase, ambiguousBase } =
+                    resolveTypeName(tn, symbol, resolver, workspaceIndexes, libraryNames, occurrenceOf(symbol.typeNames, index));
                 if (!resolved) {
                     diagnostics.push({
                         code: 'unresolved-type',
-                        message: `Type '${strippedTypeName}' could not be resolved in the current scope`,
+                        message: ambiguousBase !== undefined
+                            ? `Type '${strippedTypeName}' is ambiguous: '${ambiguousBase}' names more than one element in scope`
+                            : `Type '${strippedTypeName}' could not be resolved in the current scope` +
+                                (conjugatedBase !== undefined ? `: '${conjugatedBase}' is not a port definition` : ''),
                         severity: 'warning',
                         range: this.rangeToDTO(symbol.selectionRange),
                         elementName: nameText(symbol),
