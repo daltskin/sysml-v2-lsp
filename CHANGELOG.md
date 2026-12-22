@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.53.0]
+
 ### Fixed
 
 - Ship the SysML 2.0 and KerML 1.0 libraries from the SysML v2 2026-04 release, with the XMI-derived element ID list missing from the 0.52.0 package. Run `make update-library TAG=2026-04` to reproduce this copy; without `TAG`, the update selects the latest release, which may contain development libraries.
