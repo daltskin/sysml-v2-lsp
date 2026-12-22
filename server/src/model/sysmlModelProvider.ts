@@ -14,7 +14,7 @@ import { getLibraryPackageNames } from '../library/libraryIndex.js';
 import type { Declaration, RegistryElement } from '../symbols/elementRegistry.js';
 import { clashNamesOf, describeConflictingDeclarations, findConflicts, otherDeclarations } from '../symbols/namespaceResolver.js';
 import { describeNamingIssue, SymbolTable } from '../symbols/symbolTable.js';
-import { OwnedSpecialization, KerMLElementKind, SysMLSymbol, ambiguityLabel, clashRange, declaredNamesOf, isDefinition, displayName, ReferenceChain, isAnonymous, isFlow, isUsage, nameText, toMetaclassName, SysMLElementKind, getKind, specializationLanguage, referenceSubsettingOf, verifyingCaseOf } from '../symbols/sysmlElements.js';
+import { OwnedSpecialization, KerMLElementKind, SysMLSymbol, ambiguityLabel, clashRange, declaredNamesOf, isDefinition, displayName, ReferenceChain, WrittenReferenceChain, isAnonymous, isFlow, isUsage, nameText, toMetaclassName, SysMLElementKind, getKind, specializationLanguage, referenceSubsettingOf, verifyingCaseOf } from '../symbols/sysmlElements.js';
 import { occurrenceOf, resolveTypeName } from '../symbols/typeResolution.js';
 
 import type {
@@ -26,6 +26,7 @@ import type {
     MessageDTO,
     ParticipantDTO,
     RangeDTO,
+    ReferencePathHopDTO,
     RelationshipDTO,
     ResolvedFeatureDTO,
     ResolvedTypeDTO,
@@ -193,6 +194,8 @@ interface ModelContext {
      * it has a qualified name if its owners do (KerML 8.3.2.1.2 `deriveElementQualifiedName`).
      */
     isFirstOfItsNameInEveryOwner(symbol: SysMLSymbol): boolean;
+    /** Each hop of a feature chain written in `symbol`'s declaration, as written and as resolved (`NamespaceResolver.resolveChainPath`). */
+    pathOf(symbol: SysMLSymbol, path: WrittenReferenceChain | undefined): ReferencePathHopDTO[] | undefined;
 }
 
 /**
@@ -465,9 +468,9 @@ export class SysMLModelProvider {
         const relationships: RelationshipDTO[] = [];
 
         relationships.push(...this.specializationRelationships(symbol, context));
-        const connectorRelationship = this.connectorRelationship(symbol);
+        const connectorRelationship = this.connectorRelationship(symbol, context);
         if (connectorRelationship) relationships.push(connectorRelationship);
-        const flowRelationship = this.flowRelationship(symbol);
+        const flowRelationship = this.flowRelationship(symbol, context);
         if (flowRelationship) relationships.push(flowRelationship);
 
         return {
@@ -576,6 +579,19 @@ export class SysMLModelProvider {
                 const element = registry.elementOf(symbol);
                 return element === undefined || isFirstOfItsName(element);
             },
+            pathOf: (symbol, path) => {
+                if (!path || path.length === 0) return undefined;
+                const hops = resolver.resolveChainPath(symbol, path, indexes);
+                return path.map(({ text, range }, index): ReferencePathHopDTO => {
+                    const { resolved, targetId, ambiguous } = hops[index] ?? { resolved: false, ambiguous: false };
+                    return {
+                        text,
+                        range: this.rangeToDTO(range),
+                        status: resolved ? 'resolved' : ambiguous ? 'ambiguous' : 'unresolved',
+                        ...(resolved && targetId !== undefined ? { targetId } : {}),
+                    };
+                });
+            },
         };
     }
 
@@ -585,7 +601,7 @@ export class SysMLModelProvider {
      * (KerML 8.2.5.5, SysML 8.2.2.13.2, 8.3.13.6).
      * None for one with another number of ends: a relationship has one source and one target.
      */
-    private connectorRelationship(symbol: SysMLSymbol): RelationshipDTO | undefined {
+    private connectorRelationship(symbol: SysMLSymbol, context: ModelContext): RelationshipDTO | undefined {
         const type = symbol.kind === KerMLElementKind.Connector ? 'connection'
             : symbol.kind === KerMLElementKind.BindingConnector || symbol.kind === SysMLElementKind.BindingConnectorAsUsage ? 'binding'
                 : symbol.kind === KerMLElementKind.Succession || symbol.kind === SysMLElementKind.SuccessionAsUsage ? 'succession'
@@ -598,7 +614,33 @@ export class SysMLModelProvider {
             target: symbol.ends[1],
             ...(type === 'connection' ? { name: symbol.name } : {}),
             symbolId: symbol.symbolId,
+            ...this.endPathsOf(symbol, context),
         };
+    }
+
+    /**
+     * The feature chains of the two ends of a connector or connector usage, hop by hop
+     * (`RelationshipDTO.sourcePath`, `targetPath`), where both are written as end members.
+     */
+    private endPathsOf(symbol: SysMLSymbol, context: ModelContext): Pick<RelationshipDTO, 'sourcePath' | 'targetPath'> {
+        if (symbol.endPaths?.length !== 2) return {};
+        return this.pathFields(symbol, symbol.endPaths[0], symbol.endPaths[1], context);
+    }
+
+    /**
+     * The end paths of a connection usage (`endPathsOf`) for the ends its text gives
+     * (`extractConnectionEndpoints`), only where those are the ends parsed: a path never stands for another end.
+     */
+    private scannedEndPathsOf(symbol: SysMLSymbol, scanned: string[], context: ModelContext): Pick<RelationshipDTO, 'sourcePath' | 'targetPath'> {
+        return symbol.ends?.length === 2 && scanned[0] === symbol.ends[0] && scanned[1] === symbol.ends[1]
+            ? this.endPathsOf(symbol, context) : {};
+    }
+
+    /** `sourcePath` and `targetPath` for the chains `source` and `target` written in `symbol`'s declaration, each where written. */
+    private pathFields(symbol: SysMLSymbol, source: WrittenReferenceChain | undefined, target: WrittenReferenceChain | undefined, context: ModelContext): Pick<RelationshipDTO, 'sourcePath' | 'targetPath'> {
+        const sourcePath = context.pathOf(symbol, source);
+        const targetPath = context.pathOf(symbol, target);
+        return { ...(sourcePath ? { sourcePath } : {}), ...(targetPath ? { targetPath } : {}) };
     }
 
     /**
@@ -660,7 +702,7 @@ export class SysMLModelProvider {
         return flows;
     }
 
-    private flowRelationship(symbol: SysMLSymbol): RelationshipDTO | undefined {
+    private flowRelationship(symbol: SysMLSymbol, context: ModelContext): RelationshipDTO | undefined {
         const details = symbol.flowDetails;
         if (!isFlow(symbol.kind) || !details?.source || !details.target) return undefined;
         if (symbol.kind === SysMLElementKind.SuccessionFlowUsage || symbol.kind === KerMLElementKind.SuccessionFlow) {
@@ -670,6 +712,7 @@ export class SysMLModelProvider {
                 source: details.source,
                 target: details.target,
                 symbolId: symbol.symbolId,
+                ...this.pathFields(symbol, symbol.flowEndPaths?.source, symbol.flowEndPaths?.target, context),
             };
         }
         return {
@@ -679,6 +722,7 @@ export class SysMLModelProvider {
             target: details.target,
             name: details.itemType ?? symbol.name,
             symbolId: symbol.symbolId,
+            ...this.pathFields(symbol, symbol.flowEndPaths?.source, symbol.flowEndPaths?.target, context),
         };
     }
 
@@ -728,16 +772,17 @@ export class SysMLModelProvider {
                         target: connectionTargets[1],
                         name: symbol.name,
                         symbolId: symbol.symbolId,
+                        ...this.scannedEndPathsOf(symbol, connectionTargets, context),
                     });
                 }
             }
 
-            const connectorRelationship = this.connectorRelationship(symbol);
+            const connectorRelationship = this.connectorRelationship(symbol, context);
             if (connectorRelationship) relationships.push(connectorRelationship);
 
             // Flows retain their parsed endpoints and payload type even when
             // the payload type has no declaration in the workspace.
-            const flowRelationship = this.flowRelationship(symbol);
+            const flowRelationship = this.flowRelationship(symbol, context);
             if (flowRelationship) relationships.push(flowRelationship);
 
             // Transition endpoints come directly from the grammar's `first`
