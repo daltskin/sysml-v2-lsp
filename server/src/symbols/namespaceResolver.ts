@@ -515,7 +515,9 @@ export class NamespaceResolver {
             const owner = indexes.registry.getElement(relationship.ownerId);
             const declaring = owner && indexes.registry.symbolsOf(owner)
                 .find(s => relationship.declarations.some(d => isSameDocumentUri(d.uri, s.uri)));
-            const target = declaring && owner ? this.targetOf(relationship, owner, declaring, indexes) : { ambiguous: false };
+            const named = declaring && owner ? this.targetOf(relationship, owner, declaring, indexes) : { ambiguous: false };
+            // A name that resolves to an alias is the alias's member element, not the alias (KerML 7.2.5.2, 8.2.3.5.1).
+            const target = named.symbol && relationship.kind !== 'import' ? this.aliasedElementOf(named.symbol, indexes) : named;
             const resolution = { targetId: target.symbol && this.scopeOf(target.symbol, indexes)?.symbolId, ambiguous: target.ambiguous };
             cache.targets.set(key, resolution);
             return resolution;
@@ -552,7 +554,9 @@ export class NamespaceResolver {
             const [first] = relationship.specific.chain;
             const start = first.global ? GLOBAL_NAMESPACE : declaring && this.owningScope(declaring, indexes);
             const segments = declaring ? this.resolveSegments(start, first.names, indexes, this.namedAfter(declaring), 'general') : [];
-            const specific = segments[segments.length - 1] ?? { ambiguous: false };
+            const named = segments[segments.length - 1] ?? { ambiguous: false };
+            // The element an alias is for, as `resolveTarget`.
+            const specific = named.symbol ? this.aliasedElementOf(named.symbol, indexes) : named;
             const resolution = { targetId: specific.symbol && this.scopeOf(specific.symbol, indexes)?.symbolId, ambiguous: specific.ambiguous };
             cache.targets.set(key, resolution);
             return resolution;
@@ -590,11 +594,8 @@ export class NamespaceResolver {
                 if (conjugate.symbol || conjugate.ambiguous) return conjugate;
                 return { ambiguous: general?.ambiguous ?? false };
             }
-            // A name that resolves to an alias is the alias's member element, not the alias (KerML 7.2.5.2, 8.2.3.5.1).
             const keep = relationship.kind === 'typing' ? this.partTypeFilter(declaring) : undefined;
-            const general = this.resolveSegments(start, first.names, indexes, this.namedAfter(declaring), 'general', keep).at(-1);
-            if (general?.symbol?.kind !== KerMLElementKind.Alias) return general ?? { ambiguous: false };
-            return this.aliasedElementOf(general.symbol, indexes);
+            return this.resolveSegments(start, first.names, indexes, this.namedAfter(declaring), 'general', keep).at(-1) ?? { ambiguous: false };
         }
         // A redefinition declared on its own names its redefined feature from its namespace, as its specific.
         if (relationship.kind === 'redefinition' && single && !first.global && !relationship.specific) {
