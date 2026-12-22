@@ -11,10 +11,10 @@ import { Range } from 'vscode-languageserver/node';
 import { analyseComplexity, type ComplexityReport } from '../analysis/complexityAnalyzer.js';
 import { DocumentManager } from '../documentManager.js';
 import { getLibraryPackageNames } from '../library/libraryIndex.js';
-import type { Declaration } from '../symbols/elementRegistry.js';
+import type { Declaration, RegistryElement } from '../symbols/elementRegistry.js';
 import { clashNamesOf, describeConflictingDeclarations, findConflicts, otherDeclarations } from '../symbols/namespaceResolver.js';
 import { describeNamingIssue, describeUnresolvedNamingRedefinition, SymbolTable } from '../symbols/symbolTable.js';
-import { OwnedSpecialization, KerMLElementKind, SysMLSymbol, ambiguityLabel, clashRange, declaredNamesOf, isDefinition, displayName, ReferenceChain, isAnonymous, isFlow, isUsage, nameText, toMetaclassName, SysMLElementKind, getKind, specializationLanguage, referenceSubsettingOf, verifyingCaseOf } from '../symbols/sysmlElements.js';
+import { OwnedSpecialization, KerMLElementKind, SysMLSymbol, ambiguityLabel, clashRange, declaredNamesOf, isDefinition, displayName, ReferenceChain, WrittenReferenceChain, isAnonymous, isFlow, isUsage, nameText, toMetaclassName, SysMLElementKind, getKind, specializationLanguage, referenceSubsettingOf, verifyingCaseOf } from '../symbols/sysmlElements.js';
 import { occurrenceOf, resolveTypeName } from '../symbols/typeResolution.js';
 
 import type {
@@ -26,6 +26,7 @@ import type {
     MessageDTO,
     ParticipantDTO,
     RangeDTO,
+    ReferencePathHopDTO,
     RelationshipDTO,
     ResolvedFeatureDTO,
     ResolvedTypeDTO,
@@ -187,6 +188,14 @@ interface ModelContext {
     inheritedSubjectOf(symbol: SysMLSymbol): SysMLSymbol | undefined;
     /** The declarations of the element `symbol` is a declaration of, when it has more than one. */
     declarationsOf(symbol: SysMLSymbol): readonly Declaration[] | undefined;
+    /**
+     * Whether no member declared before the element `symbol` is a declaration of, or before any of its
+     * owners, has its name in its namespace (`ElementRegistry.hasEarlierSameNamedMember`): without one,
+     * it has a qualified name if its owners do (KerML 8.3.2.1.2 `deriveElementQualifiedName`).
+     */
+    isFirstOfItsNameInEveryOwner(symbol: SysMLSymbol): boolean;
+    /** Each hop of a feature chain written in `symbol`'s declaration, as written and as resolved (`NamespaceResolver.resolveChainPath`). */
+    pathOf(symbol: SysMLSymbol, path: WrittenReferenceChain | undefined): ReferencePathHopDTO[] | undefined;
 }
 
 /**
@@ -331,7 +340,9 @@ export class SysMLModelProvider {
             childrenOf.set(owner, list);
         }
 
-        return roots.map(s => this.symbolToElementDTO(s, childrenOf, lines, context));
+        // Every element of a document is in its language, so its names escape alike.
+        const { reservedKeywords } = this.documentManager.getLanguage(uri);
+        return roots.map(s => this.symbolToElementDTO(s, childrenOf, lines, context, reservedKeywords));
     }
 
     /**
@@ -343,13 +354,14 @@ export class SysMLModelProvider {
         childrenOf: Map<SysMLSymbol, SysMLSymbol[]>,
         lines: string[],
         context: ModelContext,
+        reservedKeywords: ReadonlySet<string>,
     ): SysMLElementDTO {
         // Build children recursively from the parent→children index
         const childSymbols = (childrenOf.get(symbol) ?? [])
             // B1: Filter phantom self-referencing package children
             .filter(c => c.symbolId !== symbol.symbolId);
         const children: SysMLElementDTO[] = childSymbols.map(c =>
-            this.symbolToElementDTO(c, childrenOf, lines, context),
+            this.symbolToElementDTO(c, childrenOf, lines, context, reservedKeywords),
         );
 
         // Build attributes
@@ -456,9 +468,9 @@ export class SysMLModelProvider {
         const relationships: RelationshipDTO[] = [];
 
         relationships.push(...this.specializationRelationships(symbol, context));
-        const connectorRelationship = this.connectorRelationship(symbol);
+        const connectorRelationship = this.connectorRelationship(symbol, context);
         if (connectorRelationship) relationships.push(connectorRelationship);
-        const flowRelationship = this.flowRelationship(symbol);
+        const flowRelationship = this.flowRelationship(symbol, context);
         if (flowRelationship) relationships.push(flowRelationship);
 
         return {
@@ -467,6 +479,9 @@ export class SysMLModelProvider {
             name: nameFields(symbol).name,
             ...(symbol.shortName !== undefined && { shortName: symbol.shortName }),
             ...declaredNamesOf(symbol),
+            // Null for a later same-named member of its namespace, and every member of one (KerML 8.3.2.1.2).
+            qualifiedName: symbol.qualifiedName === undefined || !context.isFirstOfItsNameInEveryOwner(symbol)
+                ? null : escapedQualifiedName(symbol.qualifiedName, reservedKeywords),
             displayName: displayName(symbol),
             symbolId: symbol.symbolId,
             range: this.rangeToDTO(symbol.range),
@@ -517,6 +532,26 @@ export class SysMLModelProvider {
         const registry = symbolTable.getElementRegistry();
         const indexes = symbolTable.getIndexes();
         const resolver = symbolTable.getResolver();
+        // By element ID, for this model only: each owner is looked at once, however many members it has.
+        const firstOfItsName = new Map<string, boolean>();
+        // Walks up the owners without recursion, and stops at an owner seen before.
+        const isFirstOfItsName = (element: RegistryElement): boolean => {
+            const chain: RegistryElement[] = [];
+            const seen = new Set<string>();
+            let known: boolean | undefined;
+            for (let e: RegistryElement | undefined = element; e && !seen.has(e.symbolId); e = e.ownerId === undefined ? undefined : registry.getElement(e.ownerId)) {
+                known = firstOfItsName.get(e.symbolId);
+                if (known !== undefined) break;
+                seen.add(e.symbolId);
+                chain.push(e);
+            }
+            let first = known ?? true;
+            for (const e of chain.reverse()) {
+                first = first && !registry.hasEarlierSameNamedMember(e);
+                firstOfItsName.set(e.symbolId, first);
+            }
+            return first;
+        };
         return {
             targetIdOf: specialization => {
                 const relationship = registry.relationshipOf(specialization);
@@ -540,6 +575,23 @@ export class SysMLModelProvider {
                 const declarations = registry.elementOf(symbol)?.declarations;
                 return declarations && declarations.length > 1 ? declarations : undefined;
             },
+            isFirstOfItsNameInEveryOwner: symbol => {
+                const element = registry.elementOf(symbol);
+                return element === undefined || isFirstOfItsName(element);
+            },
+            pathOf: (symbol, path) => {
+                if (!path || path.length === 0) return undefined;
+                const hops = resolver.resolveChainPath(symbol, path, indexes);
+                return path.map(({ text, range }, index): ReferencePathHopDTO => {
+                    const { resolved, targetId, ambiguous } = hops[index] ?? { resolved: false, ambiguous: false };
+                    return {
+                        text,
+                        range: this.rangeToDTO(range),
+                        status: resolved ? 'resolved' : ambiguous ? 'ambiguous' : 'unresolved',
+                        ...(resolved && targetId !== undefined ? { targetId } : {}),
+                    };
+                });
+            },
         };
     }
 
@@ -549,7 +601,7 @@ export class SysMLModelProvider {
      * (KerML 8.2.5.5, SysML 8.2.2.13.2, 8.3.13.6).
      * None for one with another number of ends: a relationship has one source and one target.
      */
-    private connectorRelationship(symbol: SysMLSymbol): RelationshipDTO | undefined {
+    private connectorRelationship(symbol: SysMLSymbol, context: ModelContext): RelationshipDTO | undefined {
         const type = symbol.kind === KerMLElementKind.Connector ? 'connection'
             : symbol.kind === KerMLElementKind.BindingConnector || symbol.kind === SysMLElementKind.BindingConnectorAsUsage ? 'binding'
                 : symbol.kind === KerMLElementKind.Succession || symbol.kind === SysMLElementKind.SuccessionAsUsage ? 'succession'
@@ -562,7 +614,33 @@ export class SysMLModelProvider {
             target: symbol.ends[1],
             ...(type === 'connection' ? { name: symbol.name } : {}),
             symbolId: symbol.symbolId,
+            ...this.endPathsOf(symbol, context),
         };
+    }
+
+    /**
+     * The feature chains of the two ends of a connector or connector usage, hop by hop
+     * (`RelationshipDTO.sourcePath`, `targetPath`), where both are written as end members.
+     */
+    private endPathsOf(symbol: SysMLSymbol, context: ModelContext): Pick<RelationshipDTO, 'sourcePath' | 'targetPath'> {
+        if (symbol.endPaths?.length !== 2) return {};
+        return this.pathFields(symbol, symbol.endPaths[0], symbol.endPaths[1], context);
+    }
+
+    /**
+     * The end paths of a connection usage (`endPathsOf`) for the ends its text gives
+     * (`extractConnectionEndpoints`), only where those are the ends parsed: a path never stands for another end.
+     */
+    private scannedEndPathsOf(symbol: SysMLSymbol, scanned: string[], context: ModelContext): Pick<RelationshipDTO, 'sourcePath' | 'targetPath'> {
+        return symbol.ends?.length === 2 && scanned[0] === symbol.ends[0] && scanned[1] === symbol.ends[1]
+            ? this.endPathsOf(symbol, context) : {};
+    }
+
+    /** `sourcePath` and `targetPath` for the chains `source` and `target` written in `symbol`'s declaration, each where written. */
+    private pathFields(symbol: SysMLSymbol, source: WrittenReferenceChain | undefined, target: WrittenReferenceChain | undefined, context: ModelContext): Pick<RelationshipDTO, 'sourcePath' | 'targetPath'> {
+        const sourcePath = context.pathOf(symbol, source);
+        const targetPath = context.pathOf(symbol, target);
+        return { ...(sourcePath ? { sourcePath } : {}), ...(targetPath ? { targetPath } : {}) };
     }
 
     /**
@@ -624,7 +702,7 @@ export class SysMLModelProvider {
         return flows;
     }
 
-    private flowRelationship(symbol: SysMLSymbol): RelationshipDTO | undefined {
+    private flowRelationship(symbol: SysMLSymbol, context: ModelContext): RelationshipDTO | undefined {
         const details = symbol.flowDetails;
         if (!isFlow(symbol.kind) || !details?.source || !details.target) return undefined;
         if (symbol.kind === SysMLElementKind.SuccessionFlowUsage || symbol.kind === KerMLElementKind.SuccessionFlow) {
@@ -634,6 +712,7 @@ export class SysMLModelProvider {
                 source: details.source,
                 target: details.target,
                 symbolId: symbol.symbolId,
+                ...this.pathFields(symbol, symbol.flowEndPaths?.source, symbol.flowEndPaths?.target, context),
             };
         }
         return {
@@ -643,6 +722,7 @@ export class SysMLModelProvider {
             target: details.target,
             name: details.itemType ?? symbol.name,
             symbolId: symbol.symbolId,
+            ...this.pathFields(symbol, symbol.flowEndPaths?.source, symbol.flowEndPaths?.target, context),
         };
     }
 
@@ -692,16 +772,17 @@ export class SysMLModelProvider {
                         target: connectionTargets[1],
                         name: symbol.name,
                         symbolId: symbol.symbolId,
+                        ...this.scannedEndPathsOf(symbol, connectionTargets, context),
                     });
                 }
             }
 
-            const connectorRelationship = this.connectorRelationship(symbol);
+            const connectorRelationship = this.connectorRelationship(symbol, context);
             if (connectorRelationship) relationships.push(connectorRelationship);
 
             // Flows retain their parsed endpoints and payload type even when
             // the payload type has no declaration in the workspace.
-            const flowRelationship = this.flowRelationship(symbol);
+            const flowRelationship = this.flowRelationship(symbol, context);
             if (flowRelationship) relationships.push(flowRelationship);
 
             // Transition endpoints come directly from the grammar's `first`
@@ -1542,26 +1623,15 @@ export class SysMLModelProvider {
         return lines.slice(startLine, endLine + 1).join('\n');
     }
 
-    /** Extract connection endpoints from `connect` syntax. */
+    /**
+     * The two ends of a connection or allocation usage: those of its connector part (SysML 8.2.2.13.1
+     * `ConnectorPart`, 8.2.2.15 `AllocationUsageDeclaration`), as parsed, else the end features its body
+     * declares. None for one with another number of ends: a relationship has one source and one target.
+     */
     private extractConnectionEndpoints(symbol: SysMLSymbol, lines: string[]): string[] {
+        if (symbol.ends) return symbol.ends.length === 2 ? symbol.ends : [];
         const elementText = this.getElementText(symbol, lines);
         const endpoints: string[] = [];
-
-        // Pattern: connect X to Y
-        const connectPositions = findWordPositions(elementText, 'connect');
-        for (const { afterPos } of connectPositions) {
-            const [name1, end1] = readWordAfterKeyword(elementText, afterPos, true);
-            if (!name1) continue;
-            const toPos = skipWS(elementText, end1);
-            if (elementText.substring(toPos, toPos + 2) === 'to') {
-                const afterTo = toPos + 2;
-                const [name2] = readWordAfterKeyword(elementText, afterTo, true);
-                if (name2) {
-                    endpoints.push(name1, name2);
-                    return endpoints;
-                }
-            }
-        }
 
         // Pattern: end X; end Y (connection end features)
         const endPositions = findWordPositions(elementText, 'end');

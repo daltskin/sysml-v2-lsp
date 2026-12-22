@@ -1,0 +1,34 @@
+name: Tag Release
+
+# A push to main whose package.json version has no tag yet is released: the tag starts the Release
+# workflow. A version that is tagged already releases nothing. The manual Prepare Release workflow
+# stays for every other release.
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  tag:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.RELEASE_TOKEN }}
+
+      - name: Tag an untagged version
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          if git rev-parse "v${VERSION}" >/dev/null 2>&1; then
+            echo "v${VERSION} is tagged already."
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            git tag "v${VERSION}"
+            git push origin "v${VERSION}"
+            echo "Tagged v${VERSION}; the Release workflow follows."
+          fi

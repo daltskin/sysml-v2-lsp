@@ -8,6 +8,12 @@ import { describe, expect, it } from 'vitest';
  * These tests exercise the SysMLModelProvider directly (without a running
  * LSP connection) by feeding it parse results through the DocumentManager.
  */
+
+/** A relationship without its end paths (`sourcePath`, `targetPath`), which tests of their own check. */
+function withoutEndPaths({ sourcePath: _sourcePath, targetPath: _targetPath, ...rest }: any): any {
+    return rest;
+}
+
 describe('SysML Model Provider', () => {
     const fixturesDir = join(__dirname, '..', 'fixtures');
 
@@ -4864,7 +4870,7 @@ package Test {
                 flow.attributes.itemType,
                 flow.attributes.flowSource,
                 flow.attributes.flowTarget,
-                flow.relationships.find((rel: any) => rel.type === 'flow'),
+                withoutEndPaths(flow.relationships.find((rel: any) => rel.type === 'flow')),
             ])).toEqual([
                 [
                     '',
@@ -4895,7 +4901,7 @@ package Test {
                     },
                 ],
             ]);
-            expect(model.relationships!.filter(rel => rel.type === 'flow')).toEqual([
+            expect(model.relationships!.filter(rel => rel.type === 'flow').map(withoutEndPaths)).toEqual([
                 {
                     type: 'flow',
                     language: 'sysml',
@@ -5004,7 +5010,7 @@ package Test {
                 sourceId: flow!.symbolId,
                 target: 'F',
             });
-            expect(flow!.relationships).toContainEqual({
+            expect(flow!.relationships.map(withoutEndPaths)).toContainEqual({
                 type: 'flow',
                 language: 'sysml',
                 source: 'source.output',
@@ -5015,14 +5021,14 @@ package Test {
 
             const succession = elements.find(element => element.type === 'succession flow');
             expect(succession).toBeDefined();
-            expect(succession!.relationships).toContainEqual({
+            expect(succession!.relationships.map(withoutEndPaths)).toContainEqual({
                 type: 'succession',
                 language: 'sysml',
                 source: 'producer.output',
                 target: 'consumer.input',
                 symbolId: succession!.symbolId,
             });
-            expect(model.relationships).toContainEqual({
+            expect(model.relationships!.map(withoutEndPaths)).toContainEqual({
                 type: 'succession',
                 language: 'sysml',
                 source: 'producer.output',

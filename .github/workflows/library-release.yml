@@ -1,0 +1,80 @@
+name: Library Release
+
+# Watches the release tags of the SysML v2 release repository. On a newer release than the one
+# sysml.library/ comes from, it opens a pull request with the new library, its element IDs and the
+# next minor version. It never merges, approves or auto-merges that pull request.
+on:
+  schedule:
+    # Run daily at 03:17 UTC, away from top-of-hour scheduling load
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.RELEASE_TOKEN }}
+
+      - name: Setup
+        uses: ./.github/actions/setup
+
+      - name: Find a newer release
+        id: release
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          NEWER=$(npx tsx scripts/update-library.ts --newer)
+          echo "release=${NEWER}" >> "$GITHUB_OUTPUT"
+          echo "previous=$(npx tsx scripts/update-library.ts --recorded)" >> "$GITHUB_OUTPUT"
+          if [ -z "$NEWER" ]; then echo "The library is the latest release."; fi
+
+      - name: Update the library
+        if: steps.release.outputs.release != ''
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: make update-library TAG="${{ steps.release.outputs.release }}"
+
+      - name: Build & test
+        if: steps.release.outputs.release != ''
+        run: |
+          npm run build
+          npm run test
+
+      - name: Prepare the version
+        if: steps.release.outputs.release != ''
+        run: |
+          VERSION=$(npx tsx scripts/changelog-release.ts "${{ steps.release.outputs.release }}" "${{ steps.release.outputs.previous }}")
+          npm version "$VERSION" --no-git-tag-version
+          echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
+
+      - name: Push the branch
+        if: steps.release.outputs.release != ''
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git checkout -B "upstream/${{ steps.release.outputs.release }}"
+          git add sysml.library server/src/parser package.json package-lock.json CHANGELOG.md
+          git commit -m "chore: standard library of SysML v2 release ${{ steps.release.outputs.release }}"
+          git push --force origin "upstream/${{ steps.release.outputs.release }}"
+
+      - name: Open the pull request
+        if: steps.release.outputs.release != ''
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+        run: |
+          BRANCH="upstream/${{ steps.release.outputs.release }}"
+          if [ -n "$(gh pr list --head "$BRANCH" --state open --json number --jq '.[].number')" ]; then
+            echo "A pull request for $BRANCH is open already."
+          else
+            gh pr create --base main --head "$BRANCH" \
+              --title "chore: standard library of SysML v2 release ${{ steps.release.outputs.release }}" \
+              --body "The standard library is that of SysML v2 release ${{ steps.release.outputs.release }}; it was ${{ steps.release.outputs.previous }}. The diff of \`sysml.library/\` shows the library's changes, \`.element-ids.json\` the element IDs that changed. Merging releases version ${VERSION}."
+          fi

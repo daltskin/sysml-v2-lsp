@@ -182,9 +182,10 @@ make package          # Build .vsix
 make package-server   # Build server tarball for npm
 make web              # Launch web client (http://localhost:3000)
 make update-grammar   # Pull latest grammar, rebuild parsers + DFA snapshots
-make update-library   # Pull latest SysML v2 standard library
+make update-library   # Replace the standard library with a SysML v2 release
 make dfa              # Regenerate the SysML and KerML DFA snapshots (after any grammar change)
 make ci               # Full CI pipeline (lint + build + test)
+make clean            # Remove build artifacts and the standard library work folder
 make bench            # Run all benchmark suites (SUITE="parse" to select)
 make bench-baseline   # Save a baseline from the stable suites
 make bench-compare    # Compare two runs (BASE=<file|dir> HEAD=<file|dir>)
@@ -268,6 +269,21 @@ make update-grammar
 This fetches the pinned `.g4` files, runs `npm run build`, regenerates the DFA snapshots that eliminate the ANTLR4 cold-start penalty, one per parser (SysML and KerML), and recompiles them. `npm run update-grammar` delegates to this same workflow and also requires Make. Run `npm run build` afterwards to include the new snapshot in the server bundles.
 
 To adopt a newer release, update `GRAMMAR_BRANCH` first. Do not edit downloaded grammar files, generated parser outputs or the DFA snapshots by hand: grammar corrections belong in the upstream generator. `make dfa` rebuilds the parser and regenerates just the snapshots from the current grammars; `npx tsx scripts/generate-dfa-snapshot.ts kerml` regenerates one language's.
+
+## Standard Library Updates
+
+The standard library in `sysml.library/` is a committed copy of a release tag (`YYYY-MM` or `YYYY-MM.N`) of [Systems-Modeling/SysML-v2-Release](https://github.com/Systems-Modeling/SysML-v2-Release); the release it comes from is recorded in `sysml.library/.element-ids.json`, next to the element IDs of the library. To move it to a release, and regenerate the DFA snapshots:
+
+```bash
+make update-library                       # the latest release
+make update-library TAG=2026-10           # a given release
+```
+
+The release is downloaded into the git-ignored `.sysml-library-cache/` and its element IDs are extracted in a prepared copy there. If either step fails, `sysml.library/` is left as it was. Before replacing the library completely, the update backs up the old library in a `previous-*` directory in the cache and verifies the backup. If installation fails, it attempts to restore the old library and reports any restoration failure, including the backup's location.
+
+After a failure, the cache and any prepared copy and backup are retained for inspection and recovery. The next update refuses to start while a `previous-*` backup remains. Inspect the retained files and restore the old library from its backup if needed before deleting the cache and retrying. **`make clean` also deletes this recovery data**, so do not run it before completing recovery. If no backup exists, the next update empties the cache before starting.
+
+After a successful update, the prepared copy and backup are removed, and the cache is removed unless `make update-library KEEP_CACHE=1` (script option `--keep-cache`) keeps the downloaded release.
 
 ## Technology Stack
 
