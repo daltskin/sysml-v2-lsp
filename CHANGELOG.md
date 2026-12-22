@@ -33,6 +33,7 @@
 
 ### Fixed
 
+- `sysml/model` reads the ends of a `connection` relationship from the parse tree, not from the text (SysML 8.2.2.13.1). `connect a.p to b . p` gave the target `b`, and a connection with a quoted name (`'CSC-05'.p`), a global name, a named end or an end multiplicity gave no relationship. `allocate a to b` now gives its `allocation` relationship (SysML 8.2.2.15), and a `connect` in a body's documentation gives none.
 - A metadata-prefixed usage's declared name, such as `end #cause cause1 : A;`, is no longer mistaken for a misspelled keyword in worker or main-thread diagnostics (SysML 8.2.2.27).
 - An `import` in the body of an interface, action, state, calculation, constraint, requirement, concern, viewpoint, use case, analysis, verification or view (definition or usage), or of a KerML function, predicate, expression, boolean expression or invariant, makes the imported names visible to that element's members: they are no longer reported as `unresolved-type` (SysML 7.5.1, 8.2.2; KerML 8.2.5.7.1).
 - The body members of an assert constraint, an assumed or required constraint and a satisfy requirement are members of that element, not of the element around it: a redefinition there no longer makes its owner ambiguous (SysML 7.20.3, 7.21.2).
