@@ -37,6 +37,8 @@ it('preserves syntax errors and keyword messages in worker and main-thread diagn
         expectedKeyword?: string;
         expectNoErrors?: boolean;
     }> = {
+// Every document is open at once in one workspace, so each `package` has its own name: elements of one
+        // name in packages of one name are ambiguous, which is an error where `expectNoErrors` allows none.
         keywordName: { text: 'part def part;', asName: true },
         missingSemicolon: { text: 'part def A {\n  attribute x : Real\n  attribute y : Real;\n}', asName: false },
         successionFlowDef: { text: 'succession flow def SF;', asName: false },
@@ -44,41 +46,41 @@ it('preserves syntax errors and keyword messages in worker and main-thread diagn
         repeatedDirectionUnrestrictedName: { text: "part def B { in attribute in 'y'; }", asName: false, parserMessage: "extraneous input 'in'" },
         repeatedDirectionUnreservedKeywordName: { text: 'part def B { in attribute in type; }', asName: false, parserMessage: "extraneous input 'in'" },
         metadataEndName: {
-            text: 'package P {\n private import CauseAndEffect::*;\n part def A;\n #multicausation connection def Link {\n end #cause cause1 : A;\n end #effect effect1 : A;\n }\n}',
+            text: 'package MetadataEndName {\n private import CauseAndEffect::*;\n part def A;\n #multicausation connection def Link {\n end #cause cause1 : A;\n end #effect effect1 : A;\n }\n}',
             asName: false,
             unexpectedKeyword: 'cause1',
             expectNoErrors: true,
         },
         metadataEndControl: {
-            text: 'package P {\n private import CauseAndEffect::*;\n part def A;\n #multicausation connection def Link {\n end #cause origin1 : A;\n end #effect effect1 : A;\n }\n}',
+            text: 'package MetadataEndControl {\n private import CauseAndEffect::*;\n part def A;\n #multicausation connection def Link {\n end #cause origin1 : A;\n end #effect effect1 : A;\n }\n}',
             asName: false,
             expectNoErrors: true,
         },
         metadataEndWithErrors: {
-            text: 'package P { part def A; connection def Link { end #cause cause1 : A; #cause atribute b : A; part def C { in attribute in y; } } }',
+            text: 'package MetadataEndWithErrors { part def A; connection def Link { end #cause cause1 : A; #cause atribute b : A; part def C { in attribute in y; } } }',
             asName: false,
             unexpectedKeyword: 'cause1',
             expectedKeyword: 'atribute',
             parserMessage: "extraneous input 'in'",
         },
         sysmlCallResult: {
-            text: 'package P {\n private import NumericalFunctions::*;\n constraint def C {\n in x : ScalarValues::Integer[1..*];\n sum(x) <= 42\n }\n}',
+            text: 'package SysmlCallResult {\n private import NumericalFunctions::*;\n constraint def C {\n in x : ScalarValues::Integer[1..*];\n sum(x) <= 42\n }\n}',
             asName: false,
             unexpectedIdentifier: 'sum',
         },
         sysmlCallControl: {
-            text: 'package P {\n private import NumericalFunctions::*;\n constraint def C {\n in x : ScalarValues::Integer[1..*];\n 42 <= 42\n }\n}',
+            text: 'package SysmlCallControl {\n private import NumericalFunctions::*;\n constraint def C {\n in x : ScalarValues::Integer[1..*];\n 42 <= 42\n }\n}',
             asName: false,
             expectNoErrors: true,
         },
         kermlCallResult: {
-            text: 'package P {\n private import NumericalFunctions::*;\n inv { isZero(0) }\n}',
+            text: 'package KermlCallResult {\n private import NumericalFunctions::*;\n inv { isZero(0) }\n}',
             asName: false,
             languageId: 'kerml',
             unexpectedIdentifier: 'isZero',
         },
         kermlCallControl: {
-            text: 'package P {\n private import NumericalFunctions::*;\n inv { 0 == 0 }\n}',
+            text: 'package KermlCallControl {\n private import NumericalFunctions::*;\n inv { 0 == 0 }\n}',
             asName: false,
             languageId: 'kerml',
             expectNoErrors: true,

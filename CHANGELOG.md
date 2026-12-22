@@ -29,7 +29,6 @@
 
 ### Fixed
 
-- A `satisfy`, `verify`, subsetting, redefinition or reference subsetting that names an alias targets the element the alias is for, as a typing does (KerML 7.2.5.2, 8.2.3.5.1). `sysml/model` gave the alias's own `symbolId`, the requirement did not count as satisfied or verified, and nothing was inherited through the alias. An alias that leads to no element gives no target.
 - A metadata-prefixed usage's declared name, such as `end #cause cause1 : A;`, is no longer mistaken for a misspelled keyword in worker or main-thread diagnostics (SysML 8.2.2.27).
 - An `import` in the body of an interface, action, state, calculation, constraint, requirement, concern, viewpoint, use case, analysis, verification or view (definition or usage), or of a KerML function, predicate, expression, boolean expression or invariant, makes the imported names visible to that element's members: they are no longer reported as `unresolved-type` (SysML 7.5.1, 8.2.2; KerML 8.2.5.7.1).
 - The body members of an assert constraint, an assumed or required constraint and a satisfy requirement are members of that element, not of the element around it: a redefinition there no longer makes its owner ambiguous (SysML 7.20.3, 7.21.2).
@@ -57,6 +56,7 @@
 - A name resolving to indistinguishable members of conforming kinds (a part and an item of one name, for example) is unresolved, without a `targetId`, as it is for members of one kind.
 - A usage and a feature of one name in one namespace, in one document or in two, are indistinguishable and clash, as a usage is a feature (SysML 8.3.6.4). Usages, connector usages and control nodes conform to the kinds they specialize through the abstract general classes of usages, connector usages and control nodes, which were missing.
 - A part usage's type is narrowed to the part definitions among the types of its name (SysML 8.3.11.3), so `part y : E` with a part definition and an attribute definition `E` is typed by the part definition.
+- A `satisfy`, `verify`, subsetting, redefinition or reference subsetting that names an alias targets the element the alias is for, as a typing does (KerML 7.2.5.2, 8.2.3.5.1). `sysml/model` gave the alias's own `symbolId`, the requirement did not count as satisfied or verified, and nothing was inherited through the alias. An alias that leads to no element gives no target.
 
 ### Changed
 
