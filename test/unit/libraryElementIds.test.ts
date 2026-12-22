@@ -1,5 +1,4 @@
-import { existsSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { libraryElementIds, readLibraryElementIds, xmiElements } from '../../scripts/libraryElementIds.js';
 import { isReleaseTag, recordedRelease } from '../../scripts/libraryRelease.js';
@@ -107,9 +106,8 @@ describe('library element IDs', () => {
         expect(() => libraryElementIds([{ path: 'a.sysmlx', content: bare }])).toThrow(/A::P has no elementId/);
     });
 
-    // The list is committed with the library by `make update-library`; until it has run, there is none to check.
-    describe.skipIf(!existsSync(join(LIBRARY, '.element-ids.json')))('the committed list', () => {
-        const list = existsSync(join(LIBRARY, '.element-ids.json')) ? readLibraryElementIds(LIBRARY) : undefined!;
+    describe('the committed list', () => {
+        const list = readLibraryElementIds(LIBRARY);
 
         it('records the release and the library it comes from', () => {
             expect(isReleaseTag(list.library.release)).toBe(true);
