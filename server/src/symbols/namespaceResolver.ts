@@ -1300,6 +1300,15 @@ export class NamespaceResolver {
     }
 
     /**
+     * Whether a specialization `type` declares resolves to no element or to more than one (`resolveTarget`):
+     * then what `type` inherits through it is unknown. A standard library general has no target element,
+     * so it counts as one that doesn't resolve.
+     */
+    hasUnresolvedSpecialization(type: SysMLSymbol, indexes: SymbolIndexes): boolean {
+        return this.specializationsOf(type, indexes, false).some(relationship => this.resolveTarget(relationship, indexes).targetId === undefined);
+    }
+
+    /**
      * Whether a specialization `type` declares names more than one element (`resolveTarget`). `generalsOf` leaves
      * such a general out, so a consumer that must not guess among them asks this first.
      */
@@ -1310,7 +1319,8 @@ export class NamespaceResolver {
     /**
      * The feature `symbol`'s `namingReference` refers to: resolved from the
      * namespace owning `symbol` (KerML 8.2.3.5.2), never to `symbol` itself, or
-     * for a redefinition from the types its owner specializes (8.2.3.5.1);
+     * for a redefinition from the types its owner specializes (8.2.3.5.1),
+     * which reach `symbol` itself when its owner specializes itself;
      * through a feature chain, each feature after the first is one of the one
      * before it.
      */
@@ -1348,12 +1358,21 @@ export class NamespaceResolver {
             const resolution = this.resolveFrom(this.scopeOf(general, indexes), name, indexes);
             if (resolution.symbol || resolution.ambiguous) return resolution;
         }
-        const featuring = isPortion(owningType) ? ownerOf(owningType, indexes) : undefined;
+        const featuring = this.portionFeaturingOf(owningType, indexes);
         if (!featuring) return { ambiguous: false };
         // Through the featuring instance's generals first (as its own redefinitions do), then its own members.
         const inherited = this.resolveRedefinedFeature(featuring, name, indexes);
         if (inherited.symbol || inherited.ambiguous) return inherited;
         return this.resolveReferenceIn(featuring, name, indexes, owningType);
+    }
+
+    /**
+     * For a portion (SysML 8.3.9.4), the type owning it, whose featuring instance it is a portion of:
+     * `resolveRedefinedFeature` resolves through it what the portion's own generals don't. Undefined
+     * for any other type.
+     */
+    portionFeaturingOf(type: SysMLSymbol, indexes: SymbolIndexes): SysMLSymbol | undefined {
+        return isPortion(type) ? ownerOf(type, indexes) : undefined;
     }
 
     /**

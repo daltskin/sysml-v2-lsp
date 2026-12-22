@@ -10,7 +10,7 @@ import { ParseResult } from '../parser/parseDocument.js';
 import { contextToRange, tokenToRange } from '../parser/positionUtils.js';
 import { conjugatePrefixKeywords, escapedName, joinQualifiedName, joinReference, scanQualifiedNames, splitFeatureChain, splitQualifiedName, unquoteName as decodeName } from '../utils/identUtils.js';
 import { ElementRegistry, type RegistryElement, type RegistryRelationship } from './elementRegistry.js';
-import { buildSymbolIndexes, NamespaceResolver, type SymbolIndexes } from './namespaceResolver.js';
+import { buildSymbolIndexes, NamespaceResolver, ownerOf, type SymbolIndexes } from './namespaceResolver.js';
 import { FilterExpr, ImportTarget, OwnedSpecialization, ReferenceChain, KerMLElementKind, SysMLSymbol, displayName, isAnonymous, isDefinition, isFlow, isPayloadFeature, isUsage as isUsageKind, memberNamesOf, SysMLElementKind, isKerMLClassifier, isKerMLFeature, isType, kindLanguage, referenceSubsettingOf, verifyingCaseOf } from './sysmlElements.js';
 
 // ── ruleIndex-based lookup tables ───────────────────────────────────
@@ -177,8 +177,9 @@ const FLOW_DECLARATION_RULES = new RuleSet({
 });
 
 /**
- * Usages named after the element they refer to when they declare no name of
- * their own (`perform a;`, `exhibit s;`, `include uc;`, 8.3.17.14).
+ * Usages that perform, exhibit or include an element: named after the element
+ * they refer to when they declare no name of their own, and after the feature
+ * they redefine when they refer to none (8.3.17.14).
  */
 const PERFORMING_USAGE_KINDS: ReadonlySet<SysMLElementKind | KerMLElementKind> = new Set([
     SysMLElementKind.PerformActionUsage,
@@ -221,6 +222,30 @@ export function describeNamingIssue(issue: NamingIssue): { code: string; message
                 message: `The names of ${name} did not settle within ${issue.rounds} rounds of name resolution; it is named '${displayName(issue.symbol)}' for now.`,
             };
     }
+}
+
+/**
+ * A perform action, exhibit state or include use case usage named after the feature its first owned
+ * redefinition redefines, when that redefinition resolves to no feature or to more than one: the usage
+ * has no naming feature (8.3.17.14, KerML 8.3.3.3.4), and the name has no resolution (KerML 8.2.3.5.1).
+ */
+export interface UnresolvedNamingRedefinition {
+    /** The redefined feature's name as written. */
+    readonly name: string;
+    /** Where it is written. */
+    readonly range: Range;
+    /** Whether it resolves to more than one feature (KerML 8.2.3.5.3), not to none. */
+    readonly ambiguous: boolean;
+}
+
+/** The diagnostic code and message reporting `redefinition`. */
+export function describeUnresolvedNamingRedefinition(redefinition: UnresolvedNamingRedefinition): { code: string; message: string } {
+    return {
+        code: 'unresolved-redefinition',
+        message: redefinition.ambiguous
+            ? `Redefined feature '${redefinition.name}' is ambiguous: it names more than one feature (KerML 8.2.3.5.1, 8.2.3.5.3)`
+            : `Redefined feature '${redefinition.name}' is not defined (KerML 8.2.3.5.1)`,
+    };
 }
 
 /** By document, its effective names keyed by `rangeKey`. */
@@ -750,9 +775,11 @@ export class SymbolTable {
      * a feature it references (`namingReference`) whose names differ from the
      * reference as written: those of that feature (7.6.5, 8.3.6.4, 8.3.17.14),
      * whichever of its names the reference uses. Keyed by `rangeKey`. A
-     * reference to no feature in this table keeps its names as written; a
-     * usage on a cycle of usages named after one another keeps the names it
-     * was built with, and is reported in `cycles`.
+     * reference to no feature in this table keeps its names as written, except
+     * that of a usage that performs, exhibits or includes no other element and
+     * whose redefinition resolves to no feature: it has no naming feature, so it is anonymous
+     * (8.3.17.14, KerML 8.3.3.3.4). A usage on a cycle of usages named after
+     * one another keeps the names it was built with, and is reported in `cycles`.
      */
     private resolveNamingFeatures(): { effectiveNames: EffectiveNamesByUri; cycles: NamingIssue[] } {
         const effectiveNames: EffectiveNamesByUri = new Map();
@@ -761,21 +788,25 @@ export class SymbolTable {
         const indexes = this.getIndexes();
         const resolver = this.resolver;
         const features = new Map<SysMLSymbol, SysMLSymbol>();
+        const unnamed: SysMLSymbol[] = [];
         for (const symbol of named) {
             const feature = resolver.resolveNamingFeature(symbol, indexes);
             if (feature) features.set(symbol, feature);
+            else if (symbol.namedByRedefinition && PERFORMING_USAGE_KINDS.has(symbol.kind)) unnamed.push(symbol);
         }
         const cycles = namingCycles(features);
-        for (const [symbol, feature] of features) {
-            const key = rangeKey(symbol.range);
-            const effectiveName = cycles.has(symbol)
-                ? this.effectiveNamesByUri.get(symbol.uri)?.get(key)
-                : namedAfter(symbol, feature);
-            if (!effectiveName) continue;
+        const setName = (symbol: SysMLSymbol, effectiveName: EffectiveName) => {
             const names = effectiveNames.get(symbol.uri) ?? new Map<string, EffectiveName>();
-            names.set(key, effectiveName);
+            names.set(rangeKey(symbol.range), effectiveName);
             effectiveNames.set(symbol.uri, names);
+        };
+        for (const [symbol, feature] of features) {
+            const effectiveName = cycles.has(symbol)
+                ? this.effectiveNamesByUri.get(symbol.uri)?.get(rangeKey(symbol.range))
+                : namedAfter(symbol, feature);
+            if (effectiveName) setName(symbol, effectiveName);
         }
+        for (const symbol of unnamed) setName(symbol, { name: '' });
         return {
             effectiveNames,
             cycles: [...cycles].map(([symbol, cycle]): NamingIssue => ({ reason: 'cycle', symbol, cycle })),
@@ -925,6 +956,48 @@ export class SymbolTable {
     }
 
     /**
+     * The first owned redefinition of a perform action, exhibit state or include use case usage that is
+     * named by it, when it resolves to no feature or to more than one (`UnresolvedNamingRedefinition`).
+     * Undefined for any other usage, for one whose naming feature resolves, and for one whose owner, or a
+     * type its owner inherits from in this table's documents (for a portion, also through the type owning
+     * it), has a general or, as a feature, a redefined feature that has no target element, a standard
+     * library type included (`hasUnresolvedSpecialization`): the redefined feature may be one it would
+     * inherit through it, and that specialization is the cause.
+     */
+    unresolvedNamingRedefinitionOf(symbol: SysMLSymbol): UnresolvedNamingRedefinition | undefined {
+        if (!symbol.namedByRedefinition || !PERFORMING_USAGE_KINDS.has(symbol.kind) || !isAnonymous(symbol)) return undefined;
+        const range = symbol.redefinedFeatureTargetRanges?.[0];
+        if (symbol.namingReference === undefined || range === undefined) return undefined;
+        const indexes = this.getIndexes();
+        const owner = ownerOf(symbol, indexes);
+        if (owner && this.inheritsThroughUnresolved(owner, indexes)) return undefined;
+        const specialization = symbol.ownedSpecializations?.find(s => s.kind === 'redefinition');
+        const relationship = specialization ? this.registry.relationshipOf(specialization) : undefined;
+        const ambiguous = relationship ? this.resolver.resolveTarget(relationship, indexes).ambiguous : false;
+        return { name: symbol.namingReference, range, ambiguous };
+    }
+
+    /**
+     * Whether `type`, or a type it inherits from directly or indirectly (`generalsOf`, and for a portion
+     * the type owning it, as `resolveRedefinedFeature` resolves through it), declared in this table's
+     * documents, has a specialization with no target element (`hasUnresolvedSpecialization`). Each type
+     * is visited once, so a specialization cycle ends.
+     */
+    private inheritsThroughUnresolved(type: SysMLSymbol, indexes: SymbolIndexes): boolean {
+        const visited = new Set<SysMLSymbol>();
+        for (const pending = [type]; pending.length > 0;) {
+            const next = pending.pop()!;
+            if (visited.has(next) || !this.trees.has(next.uri)) continue;
+            visited.add(next);
+            if (this.resolver.hasUnresolvedSpecialization(next, indexes)) return true;
+            pending.push(...this.resolver.generalsOf(next, indexes));
+            const featuring = this.resolver.portionFeaturingOf(next, indexes);
+            if (featuring) pending.push(featuring);
+        }
+        return false;
+    }
+
+    /**
      * The name of the requirement a satisfy or verify usage refers to by a shorthand reference (`satisfy r by p;`,
      * `verify r;`), when that reference resolves to no element (SysML 7.21.4, 7.24.2). Undefined for a typed usage,
      * whose typing is checked as any typing is, for a usage with no requirement, and for one whose requirement resolves.
@@ -951,10 +1024,11 @@ export class SymbolTable {
 
     /**
      * The ID of the action a perform action usage performs (SysML 7.17.2): the element its reference subsetting
-     * (`perform a;`) resolves to. Undefined for one that declares its own name, and for one that names no element.
+     * resolves to. Undefined for one that declares its own name, for one named after the feature it redefines,
+     * which is its own performed action (8.3.17.14), and for one that names no element.
      */
     performedActionIdOf(symbol: SysMLSymbol): string | undefined {
-        if (symbol.kind !== SysMLElementKind.PerformActionUsage || symbol.namingReference === undefined) return undefined;
+        if (symbol.kind !== SysMLElementKind.PerformActionUsage || symbol.namingReference === undefined || symbol.namedByRedefinition) return undefined;
         const specialization = symbol.ownedSpecializations?.find(s => s.kind === 'referenceSubsetting');
         const relationship = specialization ? this.registry.relationshipOf(specialization) : undefined;
         return relationship ? this.resolver.resolveTarget(relationship, this.getIndexes()).targetId : undefined;
@@ -1611,7 +1685,8 @@ export class SymbolTable {
                         : this.extractTypeNames(ctx);
         const specializationNames = declaresFeatures ? this.extractSpecializationNames(ctx) : [];
         const redefinitions = declaresFeatures ? this.findRedefinitions(ctx) : [];
-        const naming = anonymous || !declaresFeatures ? undefined : this.namingReference(ctx, kind);
+        // A usage left anonymous by its effective name keeps the reference it would be named after.
+        const naming = (anonymous && !effectiveName) || !declaresFeatures ? undefined : this.namingReference(ctx, kind);
         const namingReference = naming?.reference.getText();
         const typeName = typeNames[0];
         const documentation = declaresFeatures ? this.extractDocumentation(ctx) : undefined;
@@ -1667,6 +1742,8 @@ export class SymbolTable {
             redefinedFeatureTargetRanges: redefinitions.length > 0 ? redefinitions.map(contextToRange) : undefined,
             namingReference,
             namedByRedefinition: naming?.byRedefinition || undefined,
+            idDeclaration: naming?.byRedefinition && PERFORMING_USAGE_KINDS.has(kind)
+                ? declaration ?? this.anonymousDeclaration(ctx, kind, transition) : undefined,
             aliasTarget: kind === KerMLElementKind.Alias ? this.aliasTarget(ctx) : undefined,
             documentation,
             visibility,
@@ -2262,13 +2339,15 @@ export class SymbolTable {
      * name is named after (KerML 8.3.3.3.4 `namingFeature()`): for a usage, the
      * element it performs, exhibits or includes (8.3.17.14), or the usage a variant
      * reference names (8.3.6.4); else the feature its first owned redefinition
-     * redefines (`byRedefinition`).
+     * redefines (`byRedefinition`). A usage that performs, exhibits or includes
+     * no other element is its own performed action, so it takes that default
+     * too (8.3.17.14).
      */
     private namingReference(ctx: ParserRuleContext, kind: SysMLElementKind | KerMLElementKind): { reference: ParserRuleContext; byRedefinition: boolean } | undefined {
         if (!(isUsageKind(kind) || isKerMLFeature(kind)) || this.ownIdentification(ctx)) return undefined;
-        if (isUsageKind(kind) && (PERFORMING_USAGE_KINDS.has(kind) || ctx.ruleIndex === this.language.grammar.sysmlRule(SysMLv2Parser.RULE_variantReference))) {
+        if (PERFORMING_USAGE_KINDS.has(kind) || (isUsageKind(kind) && ctx.ruleIndex === this.language.grammar.sysmlRule(SysMLv2Parser.RULE_variantReference))) {
             const reference = this.findOwnHeaderRule(ctx, this.language.grammar.kermlRule(KerMLParser.RULE_ownedReferenceSubsetting));
-            return reference && { reference, byRedefinition: false };
+            if (reference) return { reference, byRedefinition: false };
         }
         const redefinition = this.findOwnHeaderRule(ctx, this.language.grammar.kermlRule(KerMLParser.RULE_ownedRedefinition));
         return redefinition && { reference: redefinition, byRedefinition: true };

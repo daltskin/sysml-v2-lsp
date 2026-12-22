@@ -327,7 +327,7 @@ export class ElementRegistry {
                     const suffix = index === 0 ? '' : `#${index + 1}`;
                     const symbol = root.symbols[0];
                     const id = RegistryIds.topLevel(symbol.uri, segment, suffix);
-                    const qualifiedPath = writtenName(symbol) !== undefined ? segment : undefined;
+                    const qualifiedPath = namedPath(symbol) ? segment : undefined;
                     if (this.place(root, id, segment + suffix, qualifiedPath, id)) changed.push(root);
                 });
             }
@@ -352,7 +352,7 @@ export class ElementRegistry {
                 owner.members.sort(byFirstDeclaration);
                 for (const member of owner.members) {
                     const segment = segmentOf(member.symbols[0]);
-                    const qualifiedPath = writtenName(member.symbols[0]) !== undefined && owner.qualifiedPath !== undefined
+                    const qualifiedPath = namedPath(member.symbols[0]) && owner.qualifiedPath !== undefined
                         ? `${owner.qualifiedPath}::${segment}` : undefined;
                     entries.push({ node: member, path: qualifiedPath ?? `${owner.path}/${segment}`, qualifiedPath });
                 }
@@ -482,9 +482,20 @@ function writtenName(symbol: SysMLSymbol): string | undefined {
     return isAnonymous(symbol) ? undefined : escapedName(nameText(symbol), SYSML_RESERVED_KEYWORDS);
 }
 
-/** An element's own path segment: its name as written, or, anonymous, its declaration as written. */
+/**
+ * Whether `symbol`'s path is its qualified name as written: it is named, and
+ * its name doesn't depend on name resolution (`SysMLSymbol.idDeclaration`).
+ */
+function namedPath(symbol: SysMLSymbol): boolean {
+    return symbol.idDeclaration === undefined && writtenName(symbol) !== undefined;
+}
+
+/**
+ * An element's own path segment: its name as written, or, anonymous or named
+ * only by name resolution, its declaration as written.
+ */
 function segmentOf(symbol: SysMLSymbol): string {
-    return writtenName(symbol) ?? symbol.declaration ?? symbol.kind.keyword;
+    return symbol.idDeclaration ?? writtenName(symbol) ?? symbol.declaration ?? symbol.kind.keyword;
 }
 
 function compare(a: string, b: string): number {

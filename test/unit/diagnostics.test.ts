@@ -437,6 +437,84 @@ package Demo {
             ]);
         });
 
+        it('should warn about perform usages named after one another through their redefinitions (SysML 8.3.17.14)', async () => {
+            const text = `
+package Cy {
+    part def K12 :> L12 { perform action :>> j12; }
+    part def L12 :> K12 { perform action :>> j12; }
+}
+`;
+            const diags = (await getSemanticDiagnostics(text)).filter(d => d.code === 'circular-naming');
+            expect(diags.map(d => [d.severity, d.range.start.line, d.message])).toEqual([
+                [2, 2, "Circular naming: 'j12' is named after itself through 'Cy::K12::j12' -> 'Cy::L12::j12'."],
+                [2, 3, "Circular naming: 'j12' is named after itself through 'Cy::L12::j12' -> 'Cy::K12::j12'."],
+            ]);
+        });
+
+        it('should report an unresolved or ambiguous redefinition naming a perform, exhibit or include usage as an error (KerML 8.2.3.5.1)', async () => {
+            const text = `
+package U {
+    part def Dia14 { perform action :>> a14; exhibit state :>> s14; include use case :>> u14; }
+    part def X { action a; action a; action b; }
+    part def Z :> X { perform action :>> a; perform action redefines nope; perform action :>> b; }
+    part def W :> X { action :>> nope2; perform X::b :>> gone; }
+}
+`;
+            const diags = (await getSemanticDiagnostics(text)).filter(d => d.code === 'unresolved-redefinition');
+            expect(diags.map(d => [d.severity, d.range.start.line, text.split('\n')[d.range.start.line].slice(d.range.start.character, d.range.end.character), d.message])).toEqual([
+                [1, 2, 'a14', "Redefined feature 'a14' is not defined (KerML 8.2.3.5.1)"],
+                [1, 2, 's14', "Redefined feature 's14' is not defined (KerML 8.2.3.5.1)"],
+                [1, 2, 'u14', "Redefined feature 'u14' is not defined (KerML 8.2.3.5.1)"],
+                [1, 4, 'a', "Redefined feature 'a' is ambiguous: it names more than one feature (KerML 8.2.3.5.1, 8.2.3.5.3)"],
+                [1, 4, 'nope', "Redefined feature 'nope' is not defined (KerML 8.2.3.5.1)"],
+            ]);
+        });
+
+        it('should report only the first redefinition of a perform usage named by it, as written, whatever its form (KerML 8.2.3.5.1)', async () => {
+            const text = `
+package N {
+    part def X { action a5; action b5; }
+    part def V :> X { part w : X; perform action :>> w.nope; perform action :>> N::X::nope; perform action :>> N::X::b5; }
+    part def T1 :> X { perform action :>> nope, a5; }
+    part def T2 :> X { perform action :>> a5, nope; }
+}
+`;
+            const diags = (await getSemanticDiagnostics(text)).filter(d => d.code === 'unresolved-redefinition');
+            expect(diags.map(d => [d.range.start.line, text.split('\n')[d.range.start.line].slice(d.range.start.character, d.range.end.character)])).toEqual([
+                [3, 'w.nope'],
+                [3, 'N::X::nope'],
+                [4, 'nope'],
+            ]);
+        });
+
+        it('should not report an unresolved redefinition naming a perform usage when a type its owner inherits from has an unresolved specialization (KerML 8.2.3.5.1)', async () => {
+            // `B::p5` redefines the package's `p5`, which `B` doesn't inherit; `x1::p5` redefines `B::p5`, so it inherits
+            // nothing through it, and `d` and `nod` are not reported: the cause is `B::p5`'s redefinition. Neither are `f`,
+            // whose owner's own redefinition doesn't resolve, `m1`, whose owner's general is reported as an unresolved type,
+            // and `k5`, in a timeslice of such an owner. `nod3` is reported: `B` resolves, and its unresolved member
+            // `p5` names nothing `X3` inherits; so are `noe` and `k6`, in a timeslice of an owner that resolves.
+            const text = `
+package C {
+    part p5 { action d; }
+    part def B { part :>> p5; }
+    part x1 : B { part :>> p5 { perform action :>> d; perform action :>> nod; } }
+    part def M :> Missing { perform action :>> m1; }
+    part def Ok { action e; }
+    part def Ok2 :> Ok { perform action :>> e; perform action :>> noe; }
+    part x2 { part :>> p6 { perform action :>> f; } }
+    part def X3 :> B { perform action :>> nod3; }
+    part def P5 :> Missing5 { timeslice t5 { perform action :>> k5; } }
+    part def P6 :> Ok { timeslice t6 { perform action :>> e; perform action :>> k6; } }
+}
+`;
+            const diags = (await getSemanticDiagnostics(text)).filter(d => d.code === 'unresolved-redefinition');
+            expect(diags.map(d => [d.range.start.line, d.message])).toEqual([
+                [7, "Redefined feature 'noe' is not defined (KerML 8.2.3.5.1)"],
+                [9, "Redefined feature 'nod3' is not defined (KerML 8.2.3.5.1)"],
+                [11, "Redefined feature 'k6' is not defined (KerML 8.2.3.5.1)"],
+            ]);
+        });
+
         it('should warn about variants whose names keep changing', async () => {
             const text = `
 package Demo {

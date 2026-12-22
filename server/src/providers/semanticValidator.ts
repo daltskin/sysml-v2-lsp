@@ -4,7 +4,7 @@ import { languageOf } from '../language/languages.js';
 import { getLibraryPackageNames, resolveLibraryType } from '../library/libraryIndex.js';
 import { NamespaceResolver, SymbolIndexes, buildSymbolIndexes, clashNamesOf, describeConflictingDeclarations, findConflicts, otherDeclarations, ownerOf } from '../symbols/namespaceResolver.js';
 import { KerMLElementKind, SysMLSymbol, ambiguityLabel, clashRange, displayName, isAnonymous, isDefinition, isKerMLClassifier, isKerMLFeature, isUsage, memberNamesOf, nameText, SysMLElementKind, verifyingCaseOf } from '../symbols/sysmlElements.js';
-import { describeNamingIssue, NamingIssue, SymbolTable } from '../symbols/symbolTable.js';
+import { describeNamingIssue, describeUnresolvedNamingRedefinition, NamingIssue, SymbolTable } from '../symbols/symbolTable.js';
 import { occurrenceOf, resolveTypeName } from '../symbols/typeResolution.js';
 import { escapedName, scanFeaturePaths, splitQualifiedName } from '../utils/identUtils.js';
 import { SYSML_RESERVED_KEYWORDS } from '../utils/sysmlKeywords.js';
@@ -141,6 +141,7 @@ export class SemanticValidator {
         diagnostics.push(...this.checkConstraintBodyReferences(text, uri, symbols, indexes));
         diagnostics.push(...this.checkCircularSpecialization(symbols, indexes));
         diagnostics.push(...this.checkNamingIssues(symbolTable.getNamingIssues(uri)));
+        diagnostics.push(...this.checkUnresolvedNamingRedefinitions(symbols, symbolTable));
         diagnostics.push(...this.checkUnsatisfiedRequirements(symbols, indexes));
         diagnostics.push(...this.checkUnverifiedRequirements(symbols, indexes));
         diagnostics.push(...this.checkSatisfyWithoutAssert(symbols));
@@ -566,6 +567,25 @@ export class SemanticValidator {
             ...describeNamingIssue(issue),
             data: { symbolId: issue.symbol.symbolId },
         }));
+    }
+
+    /**
+     * A perform action, exhibit state or include use case usage named after the feature it redefines, whose
+     * redefined feature resolves to no feature or to more than one, is reported as an error: the name has no
+     * resolution (KerML 8.2.3.5.1), and the usage stays anonymous (8.3.17.14, KerML 8.3.3.3.4).
+     */
+    private checkUnresolvedNamingRedefinitions(symbolsInUri: SysMLSymbol[], symbolTable: SymbolTable): Diagnostic[] {
+        return symbolsInUri.flatMap(symbol => {
+            const redefinition = symbolTable.unresolvedNamingRedefinitionOf(symbol);
+            if (!redefinition) return [];
+            return [{
+                severity: DiagnosticSeverity.Error,
+                range: redefinition.range,
+                source: 'sysml',
+                ...describeUnresolvedNamingRedefinition(redefinition),
+                data: { name: redefinition.name, symbolId: symbol.symbolId },
+            }];
+        });
     }
 
     /**

@@ -174,6 +174,16 @@ export interface SysMLSymbol {
      * `symbolId`; never looked up or shown as a name (see `displayName`).
      */
     declaration?: string;
+
+    /**
+     * For a usage whose name depends on name resolution, a perform action,
+     * exhibit state or include use case usage named after the feature it
+     * redefines (SysML 8.3.17.14): its declaration as written, as `declaration`
+     * gives it when it is anonymous. Its `symbolId` is derived from this, not
+     * from its name, so the ID stays the same whether or not the redefined
+     * feature resolves. Never shown.
+     */
+    idDeclaration?: string;
     /**
      * For an anonymous element only: its specialization part as written
      * (`: Engine`, `:> p0`, `: Wheel[4]`) -- what the standard's graphical

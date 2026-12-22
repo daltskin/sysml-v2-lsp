@@ -4,6 +4,7 @@
 
 ### Added
 
+- A perform action, exhibit state or include use case usage named after the feature it redefines, whose redefined feature is not defined or is ambiguous (`perform action :>> a14;` where no general has `a14`), is reported as an error, `unresolved-redefinition`, at the redefined feature's name, in the editor and in `sysml/model` (KerML 8.2.3.5.1). It is not reported when the owner, or a type it inherits from (for a timeslice or snapshot, also the type owning it), has a general, or as a feature a redefined feature, that doesn't resolve to an element of the workspace, a standard library type included, which may be the cause.
 - The `ambiguous-namespace-name` diagnostic, and its `sysml/model` counterpart, carry `clashNames` in their data: the names the element clashes on, its name, its short name or both (KerML 8.3.2.4.5).
 - An assert constraint usage, a requirement's assumed or required constraint, and a satisfy requirement usage are elements of their own kinds in `sysml/model` (`assert constraint`, `constraint`, `satisfy requirement`), with their names, typings and body members (SysML 7.20.3, 7.21.2, 7.21.4).
 - An assumed or required constraint of a requirement has a `requirementKind` attribute in `sysml/model`: `assumption` (`assume`) or `requirement` (`require`) (SysML 8.3.21.6, 8.3.21.7).
@@ -29,6 +30,7 @@
 
 ### Fixed
 
+- A usage without a name of its own is named after the feature its first redefinition redefines (KerML 8.3.3.3.4); this now also holds for a perform action, exhibit state or include use case usage that performs, exhibits or includes no other element (SysML 8.3.17.14), such as `perform action :>> a5;`, including an entry, do or exit action written as a perform action usage (`entry action :>> en;`). It was anonymous, so a reference to that name in its namespace resolved to nothing. It is still its own performed action: no perform relationship to the redefined feature. When its redefined feature doesn't resolve, it has no naming feature and stays anonymous (KerML 8.3.3.3.4). Its `symbolId` stays the one it had as an anonymous usage, whether or not its redefined feature resolves.
 - A metadata-prefixed usage's declared name, such as `end #cause cause1 : A;`, is no longer mistaken for a misspelled keyword in worker or main-thread diagnostics (SysML 8.2.2.27).
 - An `import` in the body of an interface, action, state, calculation, constraint, requirement, concern, viewpoint, use case, analysis, verification or view (definition or usage), or of a KerML function, predicate, expression, boolean expression or invariant, makes the imported names visible to that element's members: they are no longer reported as `unresolved-type` (SysML 7.5.1, 8.2.2; KerML 8.2.5.7.1).
 - The body members of an assert constraint, an assumed or required constraint and a satisfy requirement are members of that element, not of the element around it: a redefinition there no longer makes its owner ambiguous (SysML 7.20.3, 7.21.2).

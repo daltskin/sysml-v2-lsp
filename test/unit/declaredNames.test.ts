@@ -128,6 +128,136 @@ describe('sysml/model declared names', () => {
         ]);
     });
 
+    it('names a perform, exhibit or include usage that refers to no element after the feature it redefines (SysML 8.3.17.14)', () => {
+        const all = elements(`package N {
+    action a5;
+    action a6;
+    action p;
+    state s5;
+    use case u5;
+    part def Base {
+        perform action a5;
+        perform action a6;
+        exhibit state s5;
+        include use case u5;
+    }
+    part def Owner :> Base {
+        perform action :>> a5;
+        perform action redefines a6;
+        exhibit state :>> s5;
+        include use case :>> u5;
+        perform action;
+    }
+    part def Owner2 :> Base {
+        perform action :>> a6, a5;
+        perform N::p :>> a5;
+    }
+}
+`);
+        const effective = (name: string) => ({ name, shortName: undefined, declaredName: null, declaredShortName: null });
+        expect(names(membersOf(all, 'Owner'))).toEqual([
+            effective('a5'), effective('a6'), effective('s5'), effective('u5'),
+            { name: '', shortName: undefined, declaredName: null, declaredShortName: null },
+        ]);
+        expect(membersOf(all, 'Owner').map(e => e.attributes.isAnonymous ?? false)).toEqual([false, false, false, false, true]);
+        expect(names(membersOf(all, 'Owner2'))).toEqual([effective('a6'), effective('p')]);
+    });
+
+    it('leaves a perform, exhibit or include usage anonymous when the feature it redefines does not resolve (SysML 8.3.17.14, KerML 8.3.3.3.4)', () => {
+        const all = elements(`package N {
+    part def Dia14 { perform action :>> a14; exhibit state :>> s14; include use case :>> u14; }
+    part def Base { perform action a5; }
+    part def Owner :> Base { perform action redefines c5; perform action :>> a5; }
+}
+`);
+        const none = { name: '', shortName: undefined, declaredName: null, declaredShortName: null };
+        expect(names(membersOf(all, 'Dia14'))).toEqual([none, none, none]);
+        expect(membersOf(all, 'Dia14').map(e => e.attributes.isAnonymous)).toEqual([true, true, true]);
+        expect(names(membersOf(all, 'Owner'))).toEqual([none, { name: 'a5', shortName: undefined, declaredName: null, declaredShortName: null }]);
+    });
+
+    it('names a perform, exhibit or include usage after its first redefinition only, whatever the form of the redefinition (SysML 8.3.17.14, KerML 8.3.3.3.4)', () => {
+        const all = elements(`package N {
+    part def X { action a5; action b5; }
+    part def Base { exhibit state s5; include use case u5; }
+    part def Own :> Base { exhibit state redefines s5; include use case redefines u5; }
+    part def V :> X { part w : X; perform action :>> w.nope; perform action :>> N::X::nope; perform action :>> N::X::b5; }
+    part def T1 :> X { perform action :>> nope, a5; }
+    part def T2 :> X { perform action :>> a5, nope; }
+}
+`);
+        const none = { name: '', declaredName: null };
+        expect(longNames(membersOf(all, 'Own'))).toEqual([{ name: 's5', declaredName: null }, { name: 'u5', declaredName: null }]);
+        expect(longNames(membersOf(all, 'V').slice(1))).toEqual([none, none, { name: 'b5', declaredName: null }]);
+        expect(longNames(membersOf(all, 'T1'))).toEqual([none]);
+        expect(longNames(membersOf(all, 'T2'))).toEqual([{ name: 'a5', declaredName: null }]);
+    });
+
+    it('names a perform usage that refers to an element and redefines a feature after the element it refers to (SysML 8.3.17.14)', () => {
+        const all = elements(`package N {
+    action p;
+    part def Base { perform action a5; }
+    part def Owner :> Base { perform N::p :>> a5; }
+}
+`);
+        const [performing] = membersOf(all, 'Owner');
+        const [redefined] = membersOf(all, 'Base');
+        const p = all.find(e => e.declaredName === 'p')!;
+        expect(names([performing])).toEqual([{ name: 'p', shortName: undefined, declaredName: null, declaredShortName: null }]);
+        expect(performing.relationships.filter(r => r.sourceId === performing.symbolId).map(r => [r.type, r.targetId]))
+            .toEqual([['referenceSubsetting', p.symbolId], ['redefinition', redefined.symbolId]]);
+    });
+
+    it('names a perform or exhibit usage only after a redefinition in its own declaration, not one in its body (SysML 8.3.17.14)', () => {
+        const all = elements(`package N {
+    part def Base { perform action a5; exhibit state s5; }
+    part def Owner :> Base {
+        perform action { action :>> a5; }
+        perform action :>> a5 { action :>> b5; }
+        exhibit state :>> s5 { state :>> t; }
+    }
+}
+`);
+        const owned = membersOf(all, 'Owner');
+        expect(longNames(owned)).toEqual([
+            { name: '', declaredName: null },
+            { name: 'a5', declaredName: null },
+            { name: 's5', declaredName: null },
+        ]);
+        expect(owned.map(e => e.attributes.isAnonymous ?? false)).toEqual([true, false, false]);
+        expect(owned.map(e => e.children.length)).toEqual([1, 1, 1]);
+    });
+
+    it('names an entry, do or exit action that only redefines after the feature it redefines, as a perform action usage (SysML 8.3.17.14)', () => {
+        const all = elements(`package N {
+    state def SB { entry action en; do action dn; exit action ex; }
+    state def S :> SB { entry action :>> en; do action :>> dn; exit action :>> ex; }
+}
+`);
+        const owned = membersOf(all, 'S');
+        expect(owned.map(e => e.type)).toEqual(['perform action', 'perform action', 'perform action']);
+        expect(longNames(owned)).toEqual([
+            { name: 'en', declaredName: null },
+            { name: 'dn', declaredName: null },
+            { name: 'ex', declaredName: null },
+        ]);
+    });
+
+    it('keeps a perform usage named after the feature it redefines its own performed action (SysML 8.3.17.14)', () => {
+        const dm = new DocumentManager();
+        dm.parse(TextDocument.create(uri, 'sysml', 1, `package N {
+    part def Base { perform action a5; }
+    part def Owner :> Base { perform action :>> a5; }
+}
+`));
+        const [redefining] = membersOf(elementsOf(dm), 'Owner');
+        expect(redefining.relationships.filter(r => r.sourceId === redefining.symbolId).map(r => r.type)).toEqual(['redefinition']);
+        const symbolTable = dm.getWorkspaceSymbolTable();
+        const symbol = symbolTable.getSymbolsForUri(uri).find(s => s.symbolId === redefining.symbolId)!;
+        expect(symbol.name).toBe('a5');
+        expect(symbolTable.performedActionIdOf(symbol)).toBeUndefined();
+    });
+
     it('reports no declared name whatever the form of the redefinition', () => {
         const all = elements(`package N {
     part def T;
@@ -282,5 +412,23 @@ describe('sysml/model declared names', () => {
         dm.parse(TextDocument.create(uri, 'sysml', 2, named));
         expect(redefined()).toEqual([{ name: 'wheels', declaredName: 'wheels' }]);
         expect(redefined()).toEqual(longNames(membersOf(elements(named), 'v')));
+    });
+
+    it('follows the redefined feature of a perform usage as the document changes, is closed and reopened (SysML 8.3.17.14)', () => {
+        const dm = new DocumentManager();
+        const text = (name: string) => `package N {\n    part def Base { perform action ${name}; }\n    part def Owner :> Base { perform action :>> ${name}; }\n}\n`;
+        const performing = () => longNames(membersOf(elementsOf(dm, 1), 'Owner'));
+
+        dm.parse(TextDocument.create(uri, 'sysml', 1, text('a5')));
+        expect(performing()).toEqual([{ name: 'a5', declaredName: null }]);
+        dm.parse(TextDocument.create(uri, 'sysml', 2, text('a7')));
+        expect(performing()).toEqual([{ name: 'a7', declaredName: null }]);
+        // The redefined feature renamed alone: the redefinition no longer resolves, so the usage is anonymous.
+        dm.parse(TextDocument.create(uri, 'sysml', 3, text('a7').replace('perform action a7;', 'perform action a8;')));
+        expect(performing()).toEqual([{ name: '', declaredName: null }]);
+        dm.remove(uri);
+        dm.parse(TextDocument.create(uri, 'sysml', 3, text('a5')));
+        expect(performing()).toEqual([{ name: 'a5', declaredName: null }]);
+        expect(performing()).toEqual(longNames(membersOf(elements(text('a5')), 'Owner')));
     });
 });
