@@ -279,7 +279,11 @@ make update-library                       # the latest release
 make update-library TAG=2026-10           # a given release
 ```
 
-The release is downloaded into `.sysml-library-cache/` and its element IDs are extracted there. Only when both have worked is `sysml.library/` replaced, completely; if either fails, it is left as it was. `.sysml-library-cache/` is git-ignored and emptied before and after each run; `make update-library KEEP_CACHE=1` (script option `--keep-cache`) keeps the downloaded release after it. `make clean` removes it as well. The replaced library is not kept: previous libraries are in the older releases of this server.
+The release is downloaded into the git-ignored `.sysml-library-cache/` and its element IDs are extracted in a prepared copy there. If either step fails, `sysml.library/` is left as it was. Before replacing the library completely, the update backs up the old library in a `previous-*` directory in the cache and verifies the backup. If installation fails, it attempts to restore the old library and reports any restoration failure, including the backup's location.
+
+After a failure, the cache and any prepared copy and backup are retained for inspection and recovery. The next update refuses to start while a `previous-*` backup remains. Inspect the retained files and restore the old library from its backup if needed before deleting the cache and retrying. **`make clean` also deletes this recovery data**, so do not run it before completing recovery. If no backup exists, the next update empties the cache before starting.
+
+After a successful update, the prepared copy and backup are removed, and the cache is removed unless `make update-library KEEP_CACHE=1` (script option `--keep-cache`) keeps the downloaded release.
 
 ## Technology Stack
 
