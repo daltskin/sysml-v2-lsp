@@ -1529,26 +1529,15 @@ export class SysMLModelProvider {
         return lines.slice(startLine, endLine + 1).join('\n');
     }
 
-    /** Extract connection endpoints from `connect` syntax. */
+    /**
+     * The two ends of a connection or allocation usage: those of its connector part (SysML 8.2.2.13.1
+     * `ConnectorPart`, 8.2.2.15 `AllocationUsageDeclaration`), as parsed, else the end features its body
+     * declares. None for one with another number of ends: a relationship has one source and one target.
+     */
     private extractConnectionEndpoints(symbol: SysMLSymbol, lines: string[]): string[] {
+        if (symbol.ends) return symbol.ends.length === 2 ? symbol.ends : [];
         const elementText = this.getElementText(symbol, lines);
         const endpoints: string[] = [];
-
-        // Pattern: connect X to Y
-        const connectPositions = findWordPositions(elementText, 'connect');
-        for (const { afterPos } of connectPositions) {
-            const [name1, end1] = readWordAfterKeyword(elementText, afterPos, true);
-            if (!name1) continue;
-            const toPos = skipWS(elementText, end1);
-            if (elementText.substring(toPos, toPos + 2) === 'to') {
-                const afterTo = toPos + 2;
-                const [name2] = readWordAfterKeyword(elementText, afterTo, true);
-                if (name2) {
-                    endpoints.push(name1, name2);
-                    return endpoints;
-                }
-            }
-        }
 
         // Pattern: end X; end Y (connection end features)
         const endPositions = findWordPositions(elementText, 'end');
