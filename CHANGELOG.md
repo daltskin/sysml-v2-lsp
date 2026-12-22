@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.52.0]
+
 ### Added
 
 - `sysml/model` relationships of connections, bindings, successions and flows give each end's feature chain, hop by hop, as `sourcePath` and `targetPath` (SysML 7.6.6): one hop per feature, with its text and range as written, its `status` (`resolved`, `unresolved` or `ambiguous`) and, resolved, the `targetId` of the declaration it resolves to. A hop that is unresolved or ambiguous never has a `targetId`, and every hop after it is unresolved; a hop resolving to a standard library element has none, as it has no `symbolId`. A flow end's flow feature is its last hop (`a.b.out`), resolved to the feature it redefines (KerML 8.2.5.9.2); a message end's is the event it references (SysML 8.2.2.16). A hop naming an alias resolves to the element the alias is for (KerML 7.2.5.2), and one naming an element that is not a feature, such as a definition, is unresolved (KerML 7.3.4.6). The paths are absent where an end is not written as a reference (a succession shorthand), and where the ends a connection's text gives are not those parsed. The fields are additive: `source`, `target` and every other field are unchanged.
