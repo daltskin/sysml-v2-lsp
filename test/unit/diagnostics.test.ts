@@ -487,12 +487,10 @@ package N {
             ]);
         });
 
-        it('should not report an unresolved redefinition naming a perform usage when a type its owner inherits from has an unresolved specialization (KerML 8.2.3.5.1)', async () => {
-            // `B::p5` redefines the package's `p5`, which `B` doesn't inherit; `x1::p5` redefines `B::p5`, so it inherits
-            // nothing through it, and `d` and `nod` are not reported: the cause is `B::p5`'s redefinition. Neither are `f`,
-            // whose owner's own redefinition doesn't resolve, `m1`, whose owner's general is reported as an unresolved type,
-            // and `k5`, in a timeslice of such an owner. `nod3` is reported: `B` resolves, and its unresolved member
-            // `p5` names nothing `X3` inherits; so are `noe` and `k6`, in a timeslice of an owner that resolves.
+        it('should report an unresolved redefinition naming a perform usage also when what its owner inherits from doesn\'t resolve (KerML 8.2.3.5.1)', async () => {
+            // A redefined feature is resolved from the owner's generals only, so it doesn't resolve when no general has it,
+            // also when a general (`m1`, `k5`), a general's own redefinition (`d`, `nod`, `nod3`), the owner's own
+            // redefinition (`f`) or a general's name (`k7`, `k8`, `k9`: two `Dup`) doesn't resolve. `e` resolves, also in a timeslice.
             const text = `
 package C {
     part p5 { action d; }
@@ -505,13 +503,39 @@ package C {
     part def X3 :> B { perform action :>> nod3; }
     part def P5 :> Missing5 { timeslice t5 { perform action :>> k5; } }
     part def P6 :> Ok { timeslice t6 { perform action :>> e; perform action :>> k6; } }
+    part def Dup { action k7; }
+    part def Dup;
+    part def A7 :> Dup { perform action :>> k7; perform action :>> k8; }
+    part def A8 :> A7 { perform action :>> k9; }
 }
 `;
             const diags = (await getSemanticDiagnostics(text)).filter(d => d.code === 'unresolved-redefinition');
-            expect(diags.map(d => [d.range.start.line, d.message])).toEqual([
-                [7, "Redefined feature 'noe' is not defined (KerML 8.2.3.5.1)"],
-                [9, "Redefined feature 'nod3' is not defined (KerML 8.2.3.5.1)"],
-                [11, "Redefined feature 'k6' is not defined (KerML 8.2.3.5.1)"],
+            expect(diags.map(d => [d.range.start.line, text.split('\n')[d.range.start.line].slice(d.range.start.character, d.range.end.character)])).toEqual([
+                [4, 'd'], [4, 'nod'], [5, 'm1'], [7, 'noe'], [8, 'f'], [9, 'nod3'], [10, 'k5'], [11, 'k6'], [14, 'k7'], [14, 'k8'], [15, 'k9'],
+            ]);
+        });
+
+        it('should report no error and no circular naming for a perform usage named through an import, an alias, a global name, a member of its own package or a top-level feature (KerML 8.2.3.5.1)', async () => {
+            // `z2` is declared in a package, not at the top level, so a type without a general doesn't reach it.
+            const text = `
+action g1;
+package Lib { action k1; action k2; }
+package Use {
+    private import Lib::*;
+    alias Al for Lib::k2;
+    action k4;
+    package In { action k4; perform action :>> $::Use::k4; }
+    perform action :>> k1;
+    perform action :>> Al;
+    perform action :>> k4;
+}
+package Q { action z1; action z2; action z3; }
+action def D { perform action :>> g1; perform action :>> Q::z1; perform action :>> $::Q::z3; perform action :>> z2; }
+`;
+            const diags = (await getSemanticDiagnostics(text))
+                .filter(d => d.code === 'unresolved-redefinition' || d.code === 'circular-naming' || d.code === 'ambiguous-namespace-name');
+            expect(diags.map(d => [d.code, d.range.start.line, text.split('\n')[d.range.start.line].slice(d.range.start.character, d.range.end.character)])).toEqual([
+                ['unresolved-redefinition', 13, 'z2'],
             ]);
         });
 

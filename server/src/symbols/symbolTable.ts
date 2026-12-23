@@ -10,8 +10,8 @@ import { ParseResult } from '../parser/parseDocument.js';
 import { contextToRange, tokenToRange } from '../parser/positionUtils.js';
 import { conjugatePrefixKeywords, escapedName, joinQualifiedName, joinReference, scanQualifiedNames, splitFeatureChain, splitQualifiedName, unquoteName as decodeName } from '../utils/identUtils.js';
 import { ElementRegistry, type RegistryElement, type RegistryRelationship } from './elementRegistry.js';
-import { buildSymbolIndexes, NamespaceResolver, ownerOf, type SymbolIndexes } from './namespaceResolver.js';
-import { FilterExpr, ImportTarget, OwnedSpecialization, ReferenceChain, WrittenReferenceChain, KerMLElementKind, SysMLSymbol, displayName, isAnonymous, isDefinition, isFlow, isPayloadFeature, isUsage as isUsageKind, memberNamesOf, SysMLElementKind, isKerMLClassifier, isKerMLFeature, isType, kindLanguage, referenceSubsettingOf, verifyingCaseOf } from './sysmlElements.js';
+import { buildSymbolIndexes, NamespaceResolver, type SymbolIndexes } from './namespaceResolver.js';
+import { FilterExpr, ImportTarget, OwnedSpecialization, PERFORMING_USAGE_KINDS, ReferenceChain, WrittenReferenceChain, KerMLElementKind, SysMLSymbol, displayName, isAnonymous, isDefinition, isFlow, isPayloadFeature, isUsage as isUsageKind, memberNamesOf, SysMLElementKind, isKerMLClassifier, isKerMLFeature, isType, kindLanguage, referenceSubsettingOf, verifyingCaseOf } from './sysmlElements.js';
 
 // ── ruleIndex-based lookup tables ───────────────────────────────────
 // These replace the toLowerCase() + string-comparison chains with O(1)
@@ -175,17 +175,6 @@ const FLOW_DECLARATION_RULES = new RuleSet({
     kerml: [KerMLParser.RULE_flowDeclaration],
     sysml: [SysMLv2Parser.RULE_messageDeclaration],
 });
-
-/**
- * Usages that perform, exhibit or include an element: named after the element
- * they refer to when they declare no name of their own, and after the feature
- * they redefine when they refer to none (8.3.17.14).
- */
-const PERFORMING_USAGE_KINDS: ReadonlySet<SysMLElementKind | KerMLElementKind> = new Set([
-    SysMLElementKind.PerformActionUsage,
-    SysMLElementKind.ExhibitStateUsage,
-    SysMLElementKind.IncludeUseCaseUsage,
-]);
 
 /** A usage's effective name and short name, those of the feature it is named after. */
 interface EffectiveName {
@@ -958,43 +947,17 @@ export class SymbolTable {
     /**
      * The first owned redefinition of a perform action, exhibit state or include use case usage that is
      * named by it, when it resolves to no feature or to more than one (`UnresolvedNamingRedefinition`).
-     * Undefined for any other usage, for one whose naming feature resolves, and for one whose owner, or a
-     * type its owner inherits from in this table's documents (for a portion, also through the type owning
-     * it), has a general or, as a feature, a redefined feature that has no target element, a standard
-     * library type included (`hasUnresolvedSpecialization`): the redefined feature may be one it would
-     * inherit through it, and that specialization is the cause.
+     * Undefined for any other usage and for one whose naming feature resolves.
      */
     unresolvedNamingRedefinitionOf(symbol: SysMLSymbol): UnresolvedNamingRedefinition | undefined {
         if (!symbol.namedByRedefinition || !PERFORMING_USAGE_KINDS.has(symbol.kind) || !isAnonymous(symbol)) return undefined;
         const range = symbol.redefinedFeatureTargetRanges?.[0];
         if (symbol.namingReference === undefined || range === undefined) return undefined;
         const indexes = this.getIndexes();
-        const owner = ownerOf(symbol, indexes);
-        if (owner && this.inheritsThroughUnresolved(owner, indexes)) return undefined;
         const specialization = symbol.ownedSpecializations?.find(s => s.kind === 'redefinition');
         const relationship = specialization ? this.registry.relationshipOf(specialization) : undefined;
         const ambiguous = relationship ? this.resolver.resolveTarget(relationship, indexes).ambiguous : false;
         return { name: symbol.namingReference, range, ambiguous };
-    }
-
-    /**
-     * Whether `type`, or a type it inherits from directly or indirectly (`generalsOf`, and for a portion
-     * the type owning it, as `resolveRedefinedFeature` resolves through it), declared in this table's
-     * documents, has a specialization with no target element (`hasUnresolvedSpecialization`). Each type
-     * is visited once, so a specialization cycle ends.
-     */
-    private inheritsThroughUnresolved(type: SysMLSymbol, indexes: SymbolIndexes): boolean {
-        const visited = new Set<SysMLSymbol>();
-        for (const pending = [type]; pending.length > 0;) {
-            const next = pending.pop()!;
-            if (visited.has(next) || !this.trees.has(next.uri)) continue;
-            visited.add(next);
-            if (this.resolver.hasUnresolvedSpecialization(next, indexes)) return true;
-            pending.push(...this.resolver.generalsOf(next, indexes));
-            const featuring = this.resolver.portionFeaturingOf(next, indexes);
-            if (featuring) pending.push(featuring);
-        }
-        return false;
     }
 
     /**

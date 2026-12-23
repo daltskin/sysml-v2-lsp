@@ -547,6 +547,17 @@ export function displayName(symbol: SysMLSymbol): string {
     return symbol.declaration || symbol.kind.keyword;
 }
 
+/**
+ * Usages that perform, exhibit or include an element: named after the element
+ * they refer to when they declare no name of their own, and after the feature
+ * they redefine when they refer to none (8.3.17.14).
+ */
+export const PERFORMING_USAGE_KINDS: ReadonlySet<SysMLElementKind | KerMLElementKind> = new Set([
+    SysMLElementKind.PerformActionUsage,
+    SysMLElementKind.ExhibitStateUsage,
+    SysMLElementKind.IncludeUseCaseUsage,
+]);
+
 /** A SysML definition (SysML 8.3.6). */
 export function isDefinition(kind: SysMLElementKind | KerMLElementKind): boolean {
     return kind.role === 'definition';
