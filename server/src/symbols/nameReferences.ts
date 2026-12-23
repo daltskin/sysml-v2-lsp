@@ -121,7 +121,7 @@ export class NameReferences {
                         resolved = result.symbol;
                         ambiguous = result.ambiguous;
                     } else if (redefiningOwner) {
-                        const result = this.resolver.resolveRedefinedFeature(redefiningOwner, joinQualifiedName([segment.name]), this.indexes);
+                        const result = this.resolver.resolveRedefinedFeature(redefiningOwner, joinQualifiedName([segment.name]), this.indexes, namedAfter);
                         resolved = result.symbol;
                         ambiguous = result.ambiguous;
                     } else {

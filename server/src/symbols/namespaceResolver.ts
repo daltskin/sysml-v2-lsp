@@ -16,7 +16,7 @@
 import { canonicalUri, isSameDocumentUri } from '../utils/documentUri.js';
 import { conjugateBaseName, joinQualifiedName, scanFeaturePaths, splitQualifiedName } from '../utils/identUtils.js';
 import { ElementRegistry, RegistryElement, RegistryRelationship } from './elementRegistry.js';
-import { FilterExpr, ImportTarget, ReferenceChain, KerMLElementKind, SysMLSymbol, isAnonymous, isDefinition, isKerMLFeature, isType, isUsage, memberNamesOf, SysMLElementKind, getKind, isPayloadFeature, areIndistinguishable, conformsTo } from './sysmlElements.js';
+import { FilterExpr, ImportTarget, PERFORMING_USAGE_KINDS, ReferenceChain, KerMLElementKind, SysMLSymbol, isAnonymous, isDefinition, isKerMLFeature, isType, isUsage, memberNamesOf, SysMLElementKind, getKind, isPayloadFeature, areIndistinguishable, conformsTo } from './sysmlElements.js';
 
 /**
  * The symbols of the workspace, indexed for the requests that search them by
@@ -151,9 +151,12 @@ export function findConflicts(indexes: SymbolIndexes): Map<SysMLSymbol, Conflict
     return conflicting;
 }
 
-/** Whether a usage is named after the feature it references, and has no name of its own yet (KerML 8.2.3.5.1). */
+/**
+ * Whether a usage is named after the feature it references, or is a perform, exhibit or include usage named after
+ * the feature it redefines (SysML 8.3.17.14), and has no name of its own yet (KerML 8.2.3.5.1).
+ */
 function isPendingName(symbol: SysMLSymbol): boolean {
-    return symbol.namingReference !== undefined && !symbol.namedByRedefinition;
+    return symbol.namingReference !== undefined && (!symbol.namedByRedefinition || PERFORMING_USAGE_KINDS.has(symbol.kind));
 }
 
 /**
@@ -307,6 +310,15 @@ export function ownerOf(symbol: SysMLSymbol, indexes: SymbolIndexes): SysMLSymbo
 function withoutShadowedPayload(members: ResolvedMember[]): ResolvedMember[] {
     return members.filter(member => !isPayloadFeature(member.symbol.kind)
         || !members.some(other => !isPayloadFeature(other.symbol.kind) && other.symbol.parentId === member.symbol.parentId));
+}
+
+/**
+ * Whether a feature of `owner` redefines from `owner`'s generals (KerML 8.2.3.5.1): `owner` is a type. A conjugate's
+ * own features are copies of its original's, so the conjugate is such a type too (SysML 8.3.12.2). A feature of
+ * any other namespace redefines a feature resolved as any name.
+ */
+function redefinesFromGenerals(owner: SysMLSymbol): boolean {
+    return isType(owner.kind) || owner.kind === SysMLElementKind.ConjugatedPortDef;
 }
 
 /** Whether `symbol` is a portion usage: its own prefix has a portion kind (SysML 8.2.2.9.2, 8.3.9.4). */
@@ -599,12 +611,11 @@ export class NamespaceResolver {
         }
         // A redefinition declared on its own names its redefined feature from its namespace, as its specific.
         if (relationship.kind === 'redefinition' && single && !first.global && !relationship.specific) {
-            // KerML 8.2.3.5.1: a feature of a type redefines one of its owner's generals' features. A conjugate's own
-            // features are copies of its original's, so the conjugate is such a type too (SysML 8.3.12.2).
+            // KerML 8.2.3.5.1: a feature of a type redefines one of its owner's generals' features.
             const owningType = owner.ownerId === undefined ? undefined : indexes.registry.getElement(owner.ownerId);
             const owningSymbol = owningType && this.symbolOf(owningType, indexes);
-            if (owningSymbol && (isType(owningSymbol.kind) || owningSymbol.kind === SysMLElementKind.ConjugatedPortDef)) {
-                return this.resolveRedefinedFeature(owningSymbol, joinQualifiedName(first.names), indexes);
+            if (owningSymbol && redefinesFromGenerals(owningSymbol)) {
+                return this.resolveRedefinedFeature(owningSymbol, joinQualifiedName(first.names), indexes, declaring);
             }
         }
         return this.resolveChain(declaring, chain, indexes);
@@ -1283,7 +1294,7 @@ export class NamespaceResolver {
             .filter((owned): owned is SysMLSymbol => owned !== undefined);
         const redefinedByOwned = new Set(ownedSymbols
             .flatMap(owned => [
-                ...(owned.redefinedFeatureTargets ?? []).map(target => this.resolveRedefinedFeature(type, target, indexes).symbol),
+                ...(owned.redefinedFeatureTargets ?? []).map(target => this.resolveRedefinedFeature(type, target, indexes, owned).symbol),
                 ...this.standaloneOf(owned, indexes).filter(relationship => relationship.kind === 'redefinition')
                     .map(relationship => this.targetSymbolOf(relationship, indexes)),
             ])
@@ -1353,19 +1364,26 @@ export class NamespaceResolver {
 
     /**
      * The feature `symbol`'s `namingReference` refers to: resolved from the
-     * namespace owning `symbol` (KerML 8.2.3.5.2), never to `symbol` itself, or
-     * for a redefinition from the types its owner specializes (8.2.3.5.1);
-     * through a feature chain, each feature after the first is one of the one
-     * before it.
+     * namespace owning `symbol` (KerML 8.2.3.5.2), never to `symbol` itself; or,
+     * for a redefinition, the target of that redefinition (`resolveTarget`,
+     * 8.2.3.5.1), an alias's member element for an alias (7.2.5.2). Only there
+     * can it be `symbol` itself: when its owner specializes itself, `symbol` is
+     * one of that general's features. Through a feature chain, each feature
+     * after the first is one of the one before it.
      */
     resolveNamingFeature(symbol: SysMLSymbol, indexes: SymbolIndexes): SysMLSymbol | undefined {
         const owner = ownerOf(symbol, indexes);
         const [path] = scanFeaturePaths(symbol.namingReference ?? '');
         if (!path) return undefined;
         const [first, ...chain] = path.qualifiedNames;
-        // The features of a redefined chain (`:>> x2.p`) are resolved as any reference, from the owner.
+        // A redefined feature is the target of the redefinition itself (KerML 8.2.3.5.1); the features of a
+        // redefined chain are resolved as any reference, from the owner.
+        const redefinition = symbol.namedByRedefinition && chain.length === 0
+            ? symbol.ownedSpecializations?.find(s => s.kind === 'redefinition')
+            : undefined;
+        const relationship = redefinition && indexes.registry.relationshipOf(redefinition);
         let feature = symbol.namedByRedefinition && chain.length === 0
-            ? owner && this.resolveRedefinedFeature(owner, first.name, indexes).symbol
+            ? relationship && this.targetSymbolOf(relationship, indexes)
             : this.resolveReferenceIn(owner, first.name, indexes, symbol).symbol;
         for (const qualified of chain) {
             const [member, ...rest] = qualified.segments;
@@ -1385,17 +1403,28 @@ export class NamespaceResolver {
      * resolves nothing through its generals resolves through those of that
      * featuring instance, then from its members, as a nested portion's
      * redefinitions do in the release examples (`snapshot :>> start { :>> elapseTime = 0 [s]; }`
-     * in a timeslice of a part def that declares `elapseTime`).
+     * in a timeslice of a part def that declares `elapseTime`). Last, the
+     * global namespace, where the search outward from every general ends
+     * (8.2.3.5.4): also from a general given only implicitly, as every type
+     * specializes `Base::Anything` (8.3.3.1.10 `checkTypeSpecialization`).
+     * Never `redefining`, the redefining feature: a type that specializes
+     * itself has it among its generals' features.
      */
-    resolveRedefinedFeature(owningType: SysMLSymbol, name: string, indexes: SymbolIndexes): NameResolution {
+    resolveRedefinedFeature(owningType: SysMLSymbol, name: string, indexes: SymbolIndexes, redefining?: SysMLSymbol): NameResolution {
+        const resolution = this.resolveFromGenerals(owningType, name, indexes, redefining);
+        return resolution.symbol || resolution.ambiguous ? resolution : this.resolveFrom(GLOBAL_NAMESPACE, name, indexes, redefining);
+    }
+
+    /** `resolveRedefinedFeature` through the workspace generals of `owningType` and, for a portion, its featuring instance. */
+    private resolveFromGenerals(owningType: SysMLSymbol, name: string, indexes: SymbolIndexes, redefining: SysMLSymbol | undefined): NameResolution {
         for (const general of this.generalsOf(owningType, indexes)) {
-            const resolution = this.resolveFrom(this.scopeOf(general, indexes), name, indexes);
+            const resolution = this.resolveFrom(this.scopeOf(general, indexes), name, indexes, redefining);
             if (resolution.symbol || resolution.ambiguous) return resolution;
         }
         const featuring = isPortion(owningType) ? ownerOf(owningType, indexes) : undefined;
         if (!featuring) return { ambiguous: false };
         // Through the featuring instance's generals first (as its own redefinitions do), then its own members.
-        const inherited = this.resolveRedefinedFeature(featuring, name, indexes);
+        const inherited = this.resolveFromGenerals(featuring, name, indexes, redefining);
         if (inherited.symbol || inherited.ambiguous) return inherited;
         return this.resolveReferenceIn(featuring, name, indexes, owningType);
     }
@@ -1411,7 +1440,7 @@ export class NamespaceResolver {
             const owner = ownerOf(current, indexes);
             if (!owner) continue;
             for (const target of current.redefinedFeatureTargets ?? []) {
-                const redefined = this.resolveRedefinedFeature(owner, target, indexes).symbol;
+                const redefined = this.resolveRedefinedFeature(owner, target, indexes, current).symbol;
                 if (redefined) all.add(redefined);
             }
         }
@@ -1485,13 +1514,13 @@ function filtered(addMember: (name: string, entry: ResolvedMember) => void, filt
  * `addMember` for the imports of a namespace whose owned and inherited members
  * are in `members`: an imported member is left out when one of its names is
  * the name of such a member other than itself (KerML 7.2.5.4, 7.3.2.1), by
- * name, whatever the kinds. A usage named after the feature it references
- * (`perform a;`) hides nothing: its name is pending resolution (KerML 8.2.3.5.1).
+ * name, whatever the kinds. A usage whose name is pending resolution
+ * (`isPendingName`) hides nothing.
  */
 function unlessHidden(members: MemberTable, addMember: (name: string, entry: ResolvedMember) => void): (name: string, entry: ResolvedMember) => void {
     const hiding = new Map<string, Set<SysMLSymbol>>();
     for (const [name, entries] of members) {
-        if (entries.some(entry => entry.symbol.namingReference === undefined || entry.symbol.namedByRedefinition)) {
+        if (entries.some(entry => !isPendingName(entry.symbol))) {
             hiding.set(name, new Set(entries.map(entry => entry.symbol)));
         }
     }

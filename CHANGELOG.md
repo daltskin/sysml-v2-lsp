@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Added
+
+- `unresolved-redefinition` error, in the editor and in `sysml/model`, when the feature a perform, exhibit or include usage is named after is not defined or is ambiguous (`perform action :>> a14;` where no general has `a14`); the usage stays anonymous (KerML 8.2.3.5.1, 8.3.3.3.4).
+
+### Fixed
+
+- A perform action, exhibit state or include use case usage without a name or reference (`perform action :>> a5;`) is named after the feature it redefines, resolved from the owner's generals, the global namespace or, in a package, as any name (SysML 8.3.17.14, KerML 8.2.3.5.1, 8.3.3.3.4). It was anonymous; its `symbolId` is unchanged.
+- A redefinition of any usage or feature whose owner has no explicit general resolves to a top-level feature, through the global namespace where the search from every general ends (KerML 8.2.3.5.4, 8.3.3.1.10); it was unresolved. A usage without a name of its own that redefines an alias is named after the alias's member element (KerML 7.2.5.2), so its `symbolId` changes. A feature never redefines itself, also in a type that specializes itself; it was its own redefined feature, with `circular-naming`.
+
 ## [0.53.0]
 
 ### Fixed

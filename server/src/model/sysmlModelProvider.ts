@@ -13,7 +13,7 @@ import { DocumentManager } from '../documentManager.js';
 import { getLibraryPackageNames } from '../library/libraryIndex.js';
 import type { Declaration, RegistryElement } from '../symbols/elementRegistry.js';
 import { clashNamesOf, describeConflictingDeclarations, findConflicts, otherDeclarations } from '../symbols/namespaceResolver.js';
-import { describeNamingIssue, SymbolTable } from '../symbols/symbolTable.js';
+import { describeNamingIssue, describeUnresolvedNamingRedefinition, SymbolTable } from '../symbols/symbolTable.js';
 import { OwnedSpecialization, KerMLElementKind, SysMLSymbol, ambiguityLabel, clashRange, declaredNamesOf, isDefinition, displayName, ReferenceChain, WrittenReferenceChain, isAnonymous, isFlow, isUsage, nameText, toMetaclassName, SysMLElementKind, getKind, specializationLanguage, referenceSubsettingOf, verifyingCaseOf } from '../symbols/sysmlElements.js';
 import { occurrenceOf, resolveTypeName } from '../symbols/typeResolution.js';
 
@@ -1554,6 +1554,19 @@ export class SysMLModelProvider {
                     });
                 }
             }
+        }
+
+        // Unresolved redefinitions naming a usage, as `SemanticValidator.checkUnresolvedNamingRedefinitions` reports them.
+        for (const symbol of symbols) {
+            const redefinition = symbolTable.unresolvedNamingRedefinitionOf(symbol);
+            if (!redefinition) continue;
+            diagnostics.push({
+                ...describeUnresolvedNamingRedefinition(redefinition),
+                severity: 'error',
+                range: this.rangeToDTO(redefinition.range),
+                elementName: nameText(symbol),
+                id: symbol.symbolId,
+            });
         }
 
         // Usages whose effective names did not settle, as `SemanticValidator.checkNamingIssues` reports them.

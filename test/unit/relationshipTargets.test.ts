@@ -183,6 +183,48 @@ package P {
         }
     });
 
+    it('resolves the name of a redefined feature to a perform, exhibit or include usage that only redefines it (SysML 8.3.17.14)', () => {
+        const { at } = targets([doc(`package P {
+    part def Base {
+        perform action a5;
+        exhibit state s5;
+        include use case u5;
+    }
+    part def Owner :> Base {
+        perform action :>> a5;
+        exhibit state :>> s5;
+        include use case :>> u5;
+        action z :> a5;
+        state y :> s5;
+        use case x :> u5;
+    }
+}
+`)]);
+        expect(at(A, 7, 'redefinition')).toBe(`${A}:2`);
+        expect(at(A, 10, 'subsetting')).toBe(`${A}:7`);
+        expect(at(A, 11, 'subsetting')).toBe(`${A}:8`);
+        expect(at(A, 12, 'subsetting')).toBe(`${A}:9`);
+    });
+
+    it('resolves the name of an unresolved redefined feature to nothing, not to the perform, exhibit or include usage that redefines it (SysML 8.3.17.14, KerML 8.3.3.3.4)', () => {
+        const { at } = targets([doc(`package P {
+    part def Base { perform action a5; }
+    part def Owner :> Base {
+        perform action :>> c5;
+        exhibit state :>> s5;
+        include use case :>> u5;
+        action z :> c5;
+        state y :> s5;
+        use case x :> u5;
+    }
+}
+`)]);
+        expect(at(A, 3, 'redefinition')).toBeUndefined();
+        expect(at(A, 6, 'subsetting')).toBeUndefined();
+        expect(at(A, 7, 'subsetting')).toBeUndefined();
+        expect(at(A, 8, 'subsetting')).toBeUndefined();
+    });
+
     it('never resolves a feature to itself', () => {
         const { at } = targets([doc('package P {\n    part def W { part w; }\n    part def V :> W { part w :>> w; }\n}\n')]);
         expect(at(A, 2, 'redefinition')).toBe(`${A}:1`);

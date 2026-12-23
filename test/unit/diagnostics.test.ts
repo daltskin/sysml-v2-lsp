@@ -437,6 +437,108 @@ package Demo {
             ]);
         });
 
+        it('should warn about perform usages named after one another through their redefinitions (SysML 8.3.17.14)', async () => {
+            const text = `
+package Cy {
+    part def K12 :> L12 { perform action :>> j12; }
+    part def L12 :> K12 { perform action :>> j12; }
+}
+`;
+            const diags = (await getSemanticDiagnostics(text)).filter(d => d.code === 'circular-naming');
+            expect(diags.map(d => [d.severity, d.range.start.line, d.message])).toEqual([
+                [2, 2, "Circular naming: 'j12' is named after itself through 'Cy::K12::j12' -> 'Cy::L12::j12'."],
+                [2, 3, "Circular naming: 'j12' is named after itself through 'Cy::L12::j12' -> 'Cy::K12::j12'."],
+            ]);
+        });
+
+        it('should report an unresolved or ambiguous redefinition naming a perform, exhibit or include usage as an error (KerML 8.2.3.5.1)', async () => {
+            const text = `
+package U {
+    part def Dia14 { perform action :>> a14; exhibit state :>> s14; include use case :>> u14; }
+    part def X { action a; action a; action b; }
+    part def Z :> X { perform action :>> a; perform action redefines nope; perform action :>> b; }
+    part def W :> X { action :>> nope2; perform X::b :>> gone; }
+}
+`;
+            const diags = (await getSemanticDiagnostics(text)).filter(d => d.code === 'unresolved-redefinition');
+            expect(diags.map(d => [d.severity, d.range.start.line, text.split('\n')[d.range.start.line].slice(d.range.start.character, d.range.end.character), d.message])).toEqual([
+                [1, 2, 'a14', "Redefined feature 'a14' is not defined (KerML 8.2.3.5.1)"],
+                [1, 2, 's14', "Redefined feature 's14' is not defined (KerML 8.2.3.5.1)"],
+                [1, 2, 'u14', "Redefined feature 'u14' is not defined (KerML 8.2.3.5.1)"],
+                [1, 4, 'a', "Redefined feature 'a' is ambiguous: it names more than one feature (KerML 8.2.3.5.1, 8.2.3.5.3)"],
+                [1, 4, 'nope', "Redefined feature 'nope' is not defined (KerML 8.2.3.5.1)"],
+            ]);
+        });
+
+        it('should report only the first redefinition of a perform usage named by it, as written, whatever its form (KerML 8.2.3.5.1)', async () => {
+            const text = `
+package N {
+    part def X { action a5; action b5; }
+    part def V :> X { part w : X; perform action :>> w.nope; perform action :>> N::X::nope; perform action :>> N::X::b5; }
+    part def T1 :> X { perform action :>> nope, a5; }
+    part def T2 :> X { perform action :>> a5, nope; }
+}
+`;
+            const diags = (await getSemanticDiagnostics(text)).filter(d => d.code === 'unresolved-redefinition');
+            expect(diags.map(d => [d.range.start.line, text.split('\n')[d.range.start.line].slice(d.range.start.character, d.range.end.character)])).toEqual([
+                [3, 'w.nope'],
+                [3, 'N::X::nope'],
+                [4, 'nope'],
+            ]);
+        });
+
+        it('should report an unresolved redefinition naming a perform usage also when what its owner inherits from doesn\'t resolve (KerML 8.2.3.5.1)', async () => {
+            // A redefined feature is resolved from the owner's generals only, so it doesn't resolve when no general has it,
+            // also when a general (`m1`, `k5`), a general's own redefinition (`d`, `nod`, `nod3`), the owner's own
+            // redefinition (`f`) or a general's name (`k7`, `k8`, `k9`: two `Dup`) doesn't resolve. `e` resolves, also in a timeslice.
+            const text = `
+package C {
+    part p5 { action d; }
+    part def B { part :>> p5; }
+    part x1 : B { part :>> p5 { perform action :>> d; perform action :>> nod; } }
+    part def M :> Missing { perform action :>> m1; }
+    part def Ok { action e; }
+    part def Ok2 :> Ok { perform action :>> e; perform action :>> noe; }
+    part x2 { part :>> p6 { perform action :>> f; } }
+    part def X3 :> B { perform action :>> nod3; }
+    part def P5 :> Missing5 { timeslice t5 { perform action :>> k5; } }
+    part def P6 :> Ok { timeslice t6 { perform action :>> e; perform action :>> k6; } }
+    part def Dup { action k7; }
+    part def Dup;
+    part def A7 :> Dup { perform action :>> k7; perform action :>> k8; }
+    part def A8 :> A7 { perform action :>> k9; }
+}
+`;
+            const diags = (await getSemanticDiagnostics(text)).filter(d => d.code === 'unresolved-redefinition');
+            expect(diags.map(d => [d.range.start.line, text.split('\n')[d.range.start.line].slice(d.range.start.character, d.range.end.character)])).toEqual([
+                [4, 'd'], [4, 'nod'], [5, 'm1'], [7, 'noe'], [8, 'f'], [9, 'nod3'], [10, 'k5'], [11, 'k6'], [14, 'k7'], [14, 'k8'], [15, 'k9'],
+            ]);
+        });
+
+        it('should report no error and no circular naming for a perform usage named through an import, an alias, a global name, a member of its own package or a top-level feature (KerML 8.2.3.5.1)', async () => {
+            // `z2` is declared in a package, not at the top level, so a type without a general doesn't reach it.
+            const text = `
+action g1;
+package Lib { action k1; action k2; }
+package Use {
+    private import Lib::*;
+    alias Al for Lib::k2;
+    action k4;
+    package In { action k4; perform action :>> $::Use::k4; }
+    perform action :>> k1;
+    perform action :>> Al;
+    perform action :>> k4;
+}
+package Q { action z1; action z2; action z3; }
+action def D { perform action :>> g1; perform action :>> Q::z1; perform action :>> $::Q::z3; perform action :>> z2; }
+`;
+            const diags = (await getSemanticDiagnostics(text))
+                .filter(d => d.code === 'unresolved-redefinition' || d.code === 'circular-naming' || d.code === 'ambiguous-namespace-name');
+            expect(diags.map(d => [d.code, d.range.start.line, text.split('\n')[d.range.start.line].slice(d.range.start.character, d.range.end.character)])).toEqual([
+                ['unresolved-redefinition', 13, 'z2'],
+            ]);
+        });
+
         it('should warn about variants whose names keep changing', async () => {
             const text = `
 package Demo {

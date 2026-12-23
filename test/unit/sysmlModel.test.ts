@@ -899,6 +899,21 @@ package Demo {
     // -------------------------------------------------------------------
 
     describe('activityDiagrams', () => {
+        it('draws a perform usage named after the feature it redefines as a node with that name (SysML 8.3.17.14)', async () => {
+            const model = await getModelForText(`
+package Test {
+    action def Base4 { action x4; action y4; }
+    action def Flow4 :> Base4 { perform action :>> x4; action :>> y4; first x4 then y4; }
+}
+`, ['elements', 'activityDiagrams']);
+            const flow4 = model.elements!.find(e => e.name === 'Test')!.children.find(e => e.name === 'Flow4')!;
+            const performing = flow4.children.find(e => e.type === 'perform action')!;
+            const diagram = model.activityDiagrams?.find(d => d.name === 'Flow4');
+            expect(diagram?.actions.map(a => a.name)).toEqual(['start', 'x4', 'y4', 'done']);
+            expect(diagram?.actions.find(a => a.name === 'x4')?.symbolId).toBe(performing.symbolId);
+            expect(diagram?.flows.map(f => [f.from, f.to])).toEqual(expect.arrayContaining([['start', 'x4'], ['x4', 'y4'], ['y4', 'done']]));
+        });
+
         it('gives a flow for a succession chain written on one line, as for the same chain over several lines (SysML 7.17.4)', async () => {
             const model = await getModelForText(`
 package Test {
@@ -1730,6 +1745,18 @@ package Test {
     // -------------------------------------------------------------------
 
     describe('diagnostics', () => {
+        it('reports an unresolved redefinition naming a perform usage as an error, by the usage ID (KerML 8.2.3.5.1)', async () => {
+            const model = await getModelForText(`
+package U {
+    part def Dia14 { perform action :>> a14; action :>> a15; }
+}
+`, ['elements', 'diagnostics']);
+            const performing = model.elements![0].children[0].children[0];
+            expect(model.diagnostics!.filter(d => d.code === 'unresolved-redefinition').map(d => [d.severity, d.range.start, d.message, d.id])).toEqual([
+                ['error', { line: 2, character: 40 }, "Redefined feature 'a14' is not defined (KerML 8.2.3.5.1)", performing.symbolId],
+            ]);
+        });
+
         it('should model nested anonymous interfaces under their ends\' paths, without reporting them as ambiguous', async () => {
             // Each `interface source.pN to target.pN;` is anonymous (spec 7.14): `source` is an
             // endpoint reference, not the interface's name.
