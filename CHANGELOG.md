@@ -10,6 +10,12 @@
 
 - A usage without a name of its own is named after the feature its first redefinition redefines (KerML 8.3.3.3.4); this now also holds for a perform action, exhibit state or include use case usage that performs, exhibits or includes no other element (SysML 8.3.17.14), such as `perform action :>> a5;`, including an entry, do or exit action written as a perform action usage (`entry action :>> en;`). It was anonymous, so a reference to that name in its namespace resolved to nothing. It is still its own performed action: no perform relationship to the redefined feature. Its redefined feature is resolved from the generals of its owner, then from the global namespace, where the search from every general ends (KerML 8.2.3.5.1, 8.3.3.1.10), or as any name when the owner is not a type, such as a package; an alias names its member element (KerML 7.2.5.2). While it is resolved, the usage's name is pending: it hides no imported member and clashes with no member of another kind. When it doesn't resolve, the usage has no naming feature and stays anonymous (KerML 8.3.3.3.4). Its `symbolId` stays the one it had as an anonymous usage, whether or not its redefined feature resolves.
 
+## [0.53.0]
+
+### Fixed
+
+- Ship the SysML 2.0 and KerML 1.0 libraries from the SysML v2 2026-04 release, with the XMI-derived element ID list missing from the 0.52.0 package. Run `make update-library TAG=2026-04` to reproduce this copy; without `TAG`, the update selects the latest release, which may contain development libraries.
+
 ## [0.52.0]
 
 ### Added
