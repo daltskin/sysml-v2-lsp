@@ -4,11 +4,12 @@
 
 ### Added
 
-- A perform action, exhibit state or include use case usage named after the feature it redefines, whose redefined feature is not defined or is ambiguous (`perform action :>> a14;` where no general has `a14`), is reported as an error, `unresolved-redefinition`, at the redefined feature's name, in the editor and in `sysml/model` (KerML 8.2.3.5.1).
+- `unresolved-redefinition` error, in the editor and in `sysml/model`, when the feature a perform, exhibit or include usage is named after is not defined or is ambiguous (`perform action :>> a14;` where no general has `a14`); the usage stays anonymous (KerML 8.2.3.5.1, 8.3.3.3.4).
 
 ### Fixed
 
-- A usage without a name of its own is named after the feature its first redefinition redefines (KerML 8.3.3.3.4); this now also holds for a perform action, exhibit state or include use case usage that performs, exhibits or includes no other element (SysML 8.3.17.14), such as `perform action :>> a5;`, including an entry, do or exit action written as a perform action usage (`entry action :>> en;`). It was anonymous, so a reference to that name in its namespace resolved to nothing. It is still its own performed action: no perform relationship to the redefined feature. Its redefined feature is resolved from the generals of its owner, then from the global namespace, where the search from every general ends (KerML 8.2.3.5.1, 8.3.3.1.10), or as any name when the owner is not a type, such as a package; an alias names its member element (KerML 7.2.5.2). While it is resolved, the usage's name is pending: it hides no imported member and clashes with no member of another kind. When it doesn't resolve, the usage has no naming feature and stays anonymous (KerML 8.3.3.3.4). Its `symbolId` stays the one it had as an anonymous usage, whether or not its redefined feature resolves.
+- A perform action, exhibit state or include use case usage without a name or reference (`perform action :>> a5;`) is named after the feature it redefines, resolved from the owner's generals, the global namespace or, in a package, as any name (SysML 8.3.17.14, KerML 8.2.3.5.1, 8.3.3.3.4). It was anonymous; its `symbolId` is unchanged.
+- A redefinition of any usage or feature whose owner has no explicit general resolves to a top-level feature, through the global namespace where the search from every general ends (KerML 8.2.3.5.4, 8.3.3.1.10); it was unresolved. A usage without a name of its own that redefines an alias is named after the alias's member element (KerML 7.2.5.2), so its `symbolId` changes. A feature never redefines itself, also in a type that specializes itself; it was its own redefined feature, with `circular-naming`.
 
 ## [0.53.0]
 

@@ -615,7 +615,7 @@ export class NamespaceResolver {
             const owningType = owner.ownerId === undefined ? undefined : indexes.registry.getElement(owner.ownerId);
             const owningSymbol = owningType && this.symbolOf(owningType, indexes);
             if (owningSymbol && redefinesFromGenerals(owningSymbol)) {
-                return this.resolveRedefinedFeature(owningSymbol, joinQualifiedName(first.names), indexes);
+                return this.resolveRedefinedFeature(owningSymbol, joinQualifiedName(first.names), indexes, declaring);
             }
         }
         return this.resolveChain(declaring, chain, indexes);
@@ -1294,7 +1294,7 @@ export class NamespaceResolver {
             .filter((owned): owned is SysMLSymbol => owned !== undefined);
         const redefinedByOwned = new Set(ownedSymbols
             .flatMap(owned => [
-                ...(owned.redefinedFeatureTargets ?? []).map(target => this.resolveRedefinedFeature(type, target, indexes).symbol),
+                ...(owned.redefinedFeatureTargets ?? []).map(target => this.resolveRedefinedFeature(type, target, indexes, owned).symbol),
                 ...this.standaloneOf(owned, indexes).filter(relationship => relationship.kind === 'redefinition')
                     .map(relationship => this.targetSymbolOf(relationship, indexes)),
             ])
@@ -1382,8 +1382,8 @@ export class NamespaceResolver {
             ? symbol.ownedSpecializations?.find(s => s.kind === 'redefinition')
             : undefined;
         const relationship = redefinition && indexes.registry.relationshipOf(redefinition);
-        let feature = relationship
-            ? this.targetSymbolOf(relationship, indexes)
+        let feature = symbol.namedByRedefinition && chain.length === 0
+            ? relationship && this.targetSymbolOf(relationship, indexes)
             : this.resolveReferenceIn(owner, first.name, indexes, symbol).symbol;
         for (const qualified of chain) {
             const [member, ...rest] = qualified.segments;
@@ -1407,22 +1407,24 @@ export class NamespaceResolver {
      * global namespace, where the search outward from every general ends
      * (8.2.3.5.4): also from a general given only implicitly, as every type
      * specializes `Base::Anything` (8.3.3.1.10 `checkTypeSpecialization`).
+     * Never `redefining`, the redefining feature: a type that specializes
+     * itself has it among its generals' features.
      */
-    resolveRedefinedFeature(owningType: SysMLSymbol, name: string, indexes: SymbolIndexes): NameResolution {
-        const resolution = this.resolveFromGenerals(owningType, name, indexes);
-        return resolution.symbol || resolution.ambiguous ? resolution : this.resolveFrom(GLOBAL_NAMESPACE, name, indexes);
+    resolveRedefinedFeature(owningType: SysMLSymbol, name: string, indexes: SymbolIndexes, redefining?: SysMLSymbol): NameResolution {
+        const resolution = this.resolveFromGenerals(owningType, name, indexes, redefining);
+        return resolution.symbol || resolution.ambiguous ? resolution : this.resolveFrom(GLOBAL_NAMESPACE, name, indexes, redefining);
     }
 
     /** `resolveRedefinedFeature` through the workspace generals of `owningType` and, for a portion, its featuring instance. */
-    private resolveFromGenerals(owningType: SysMLSymbol, name: string, indexes: SymbolIndexes): NameResolution {
+    private resolveFromGenerals(owningType: SysMLSymbol, name: string, indexes: SymbolIndexes, redefining: SysMLSymbol | undefined): NameResolution {
         for (const general of this.generalsOf(owningType, indexes)) {
-            const resolution = this.resolveFrom(this.scopeOf(general, indexes), name, indexes);
+            const resolution = this.resolveFrom(this.scopeOf(general, indexes), name, indexes, redefining);
             if (resolution.symbol || resolution.ambiguous) return resolution;
         }
         const featuring = isPortion(owningType) ? ownerOf(owningType, indexes) : undefined;
         if (!featuring) return { ambiguous: false };
         // Through the featuring instance's generals first (as its own redefinitions do), then its own members.
-        const inherited = this.resolveFromGenerals(featuring, name, indexes);
+        const inherited = this.resolveFromGenerals(featuring, name, indexes, redefining);
         if (inherited.symbol || inherited.ambiguous) return inherited;
         return this.resolveReferenceIn(featuring, name, indexes, owningType);
     }
@@ -1438,7 +1440,7 @@ export class NamespaceResolver {
             const owner = ownerOf(current, indexes);
             if (!owner) continue;
             for (const target of current.redefinedFeatureTargets ?? []) {
-                const redefined = this.resolveRedefinedFeature(owner, target, indexes).symbol;
+                const redefined = this.resolveRedefinedFeature(owner, target, indexes, current).symbol;
                 if (redefined) all.add(redefined);
             }
         }

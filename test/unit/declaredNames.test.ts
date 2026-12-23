@@ -218,6 +218,27 @@ action def D { perform action :>> g1; perform action :>> Q::z1; perform action :
         expect(longNames(membersOf(all, 'S'))).toEqual([none]);
     });
 
+    it('resolves the redefined feature of any usage from the global namespace and an alias\'s member element, never as the usage itself (KerML 7.2.5.2, 8.2.3.5.1, 8.3.3.1.10)', () => {
+        const all = elements(`action k;
+part x;
+package Lib { part k2; }
+alias A for Lib::k2;
+part def D :> D { perform action :>> k; }
+part def E :> E { action :>> m; }
+part def F { part :>> x; part :>> A; }
+`);
+        const idOf = (qualifiedName: string) => all.find(e => e.qualifiedName === qualifiedName)!.symbolId;
+        const redefined = (members: SysMLElementDTO[]) => members.map(e => ({
+            name: e.name,
+            target: e.relationships.find(r => r.type === 'redefinition' && r.sourceId === e.symbolId)?.targetId ?? null,
+        }));
+        // In a type that specializes itself, the usage is among its generals' features, but never its own redefined feature.
+        expect(redefined(membersOf(all, 'D'))).toEqual([{ name: 'k', target: idOf('k') }]);
+        expect(redefined(membersOf(all, 'E'))).toEqual([{ name: 'm', target: null }]);
+        // Other usage kinds too: from a type without a general, and named after the alias's member element, not the alias.
+        expect(redefined(membersOf(all, 'F'))).toEqual([{ name: 'x', target: idOf('x') }, { name: 'k2', target: idOf('Lib::k2') }]);
+    });
+
     it('names a perform, exhibit or include usage after its first redefinition only, whatever the form of the redefinition (SysML 8.3.17.14, KerML 8.3.3.3.4)', () => {
         const all = elements(`package N {
     part def X { action a5; action b5; }
