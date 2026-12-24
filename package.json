@@ -191,7 +191,7 @@
     "esbuild": "^0.28.0",
     "eslint": "^9.39.0",
     "tsx": "^4.23.15",
-    "typescript": "^6.0.2",
+    "typescript": "^7.1.2",
     "typescript-eslint": "^8.74.0",
     "uuid": "^14.0.2",
     "vitest": "^5.1.2",
