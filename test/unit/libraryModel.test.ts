@@ -248,19 +248,21 @@ describe('the committed library model', () => {
 
     it('selects each element at its name or short name in the textual library', () => {
         const lines = model.files.map(file => readFileSync(join(LIBRARY, ...file.split('/')), 'utf8').split('\n'));
+        const selectable = model.elements.filter(element => element.selectionRange);
+        expect(selectable).toHaveLength(10068);
         const elsewhere: string[] = [];
-        for (const element of model.elements) {
-            if (!element.selectionRange) continue;
-            const [startLine, start, endLine, end] = element.selectionRange;
+        for (const element of selectable) {
+            const [startLine, start, endLine, end] = element.selectionRange!;
             expect(endLine, element.id).toBe(startLine);
             const line = lines[element.file!][startLine];
             const selected = unquoteName(line.slice(start, end));
-            if (selected === element.name || selected === element.shortName) continue;
+            const atName = selected === element.name || selected === element.shortName;
             // A feature named only by the feature it redefines (`attribute :>> Shell::edges::innerSpaceDimension`)
             // is selected at the first segment of that reference, not at the name ending it: a known problem.
             const reference = /^(?:'(?:[^'\\]|\\.)*'|\w+)(?:\s*::\s*(?:'(?:[^'\\]|\\.)*'|\w+))*/.exec(line.slice(start))?.[0] ?? '';
-            expect(splitQualifiedName(reference).at(-1), `${element.metaclass} ${element.name} selected at '${selected}'`).toBe(element.name);
-            elsewhere.push(element.id);
+            const atReferenceEndingInName = splitQualifiedName(reference).at(-1) === element.name;
+            expect(atName || atReferenceEndingInName, `${element.metaclass} ${element.name} selected at '${selected}'`).toBe(true);
+            if (!atName) elsewhere.push(element.id);
         }
         expect(elsewhere).toHaveLength(65);
     });

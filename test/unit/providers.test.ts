@@ -1139,6 +1139,36 @@ describe('Definition Provider', () => {
             expect(await definitionAt('test://c.sysml', 2, 'Real')).toMatchObject({ uri: 'test://a.sysml', range: { start: { line: 1 } } });
         });
     });
+
+    describe('a short name at its declaration', () => {
+        const URI = 'test://short.sysml';
+        const TEXT = "package P {\n    attribute def M;\n    attribute <m> 'dry mass' : M;\n    attribute <b> beta;\n    part def <pd> PD;\n}\n";
+
+        it.each([
+            ['with a type, to its type', 2, '<m>', { start: { line: 1, character: 18 }, end: { line: 1, character: 19 } }],
+            ['without a type, to its declaration', 3, '<b>', { start: { line: 3, character: 18 }, end: { line: 3, character: 22 } }],
+            ['of a definition, to its declaration', 4, '<pd>', { start: { line: 4, character: 18 }, end: { line: 4, character: 20 } }],
+        ])('goes as its name does: %s', async (_case, line, shortName, range) => {
+            const { DefinitionProvider } = await import('../../server/src/providers/definitionProvider.js');
+            const { dm } = await setupMulti([{ uri: URI, text: TEXT }]);
+            const character = TEXT.split('\n')[line].indexOf(shortName) + 1;
+            expect(new DefinitionProvider(dm).provideDefinition({ textDocument: { uri: URI }, position: { line, character } })).toEqual({ uri: URI, range });
+        });
+
+        it.each([
+            ['with a type', 2, '<m>', "'dry", { start: { line: 2, character: 15 }, end: { line: 2, character: 16 } }, '**AttributeUsage** `<m> dry mass`'],
+            ['without a type', 3, '<b>', 'beta', { start: { line: 3, character: 15 }, end: { line: 3, character: 16 } }, '**AttributeUsage** `<b> beta`'],
+            ['of a definition', 4, '<pd>', 'PD', { start: { line: 4, character: 14 }, end: { line: 4, character: 16 } }, '**PartDefinition** `<pd> PD`'],
+        ])('has the hover of its name: %s', async (_case, line, shortName, name, range, header) => {
+            const { HoverProvider } = await import('../../server/src/providers/hoverProvider.js');
+            const { dm } = await setupMulti([{ uri: URI, text: TEXT }]);
+            const hoverAt = (word: string) => new HoverProvider(dm).provideHover({ textDocument: { uri: URI }, position: { line, character: TEXT.split('\n')[line].indexOf(word) + 1 } });
+            const atShortName = hoverAt(shortName);
+            expect(atShortName?.range).toEqual(range);
+            expect((atShortName?.contents as unknown as { value: string }).value.split('\n')[0]).toBe(header);
+            expect(atShortName?.contents).toEqual(hoverAt(name)?.contents);
+        });
+    });
 });
 
 // ===================================================================

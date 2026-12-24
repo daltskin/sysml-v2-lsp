@@ -38,8 +38,8 @@ export class DefinitionProvider {
             return reference?.symbol ? { uri: reference.symbol.uri, range: reference.symbol.selectionRange } : null;
         }
 
-        // Find what's at the cursor
-        const symbol = symbolTable.findSymbolAtPosition(
+        // The element declared at the cursor, by its name or its short name (SysML 7.2.2), else what's at the cursor
+        const symbol = (reference?.isDeclaration ? reference.symbol : undefined) ?? symbolTable.findSymbolAtPosition(
             params.textDocument.uri,
             params.position.line,
             params.position.character,

@@ -10,7 +10,7 @@
 ### Changed
 
 - Standard library names resolve by ID only where visible (SysML 7.5.5), no longer by text matching: `Real` without `ScalarValues::` or an import is an `unresolved-type` warning. A workspace top-level element hides a standard library package of its name (KerML 8.2.3.5.4). The examples now name the standard library's namespace: they import `ScalarValues::*`, and call `SequenceFunctions::size`.
-- Hover and go to definition follow the standard library element a name resolves to, by ID. Rename is not offered for a standard library element. A name that resolves to no element where it is written has no definition, as it has no hover (SysML 7.5.5): go to definition no longer jumps to an element of that name declared elsewhere.
+- Hover and go to definition follow the standard library element a name resolves to, by ID. Rename is not offered for a standard library element. A name that resolves to no element where it is written has no definition (SysML 7.5.5): go to definition no longer jumps to an element of that name declared elsewhere.
 - A name in a constraint body resolves through the namespaces, so a qualified one (`engine::cylinders`) is found; a reserved word there (`in`) is not taken for a reference.
 - An opened standard library document is not part of the workspace and gets no diagnostics; its outline and navigation are the library's elements by ID. The server cannot keep it from being edited: a client should open the standard library's `.sysml` and `.kerml` documents read-only.
 - The server reads the elaborated standard library at start-up in place of parsing its text, and an edit resolves none of it.
