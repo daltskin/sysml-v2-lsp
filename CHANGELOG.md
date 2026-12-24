@@ -17,10 +17,16 @@
 
 ### Fixed
 
-- Limit scheduled standard-library proposals to the approved formal-compatible release (`2026-04`), rather than selecting newer development libraries. Keep `RELEASE_TOKEN` authentication and report its required repository permissions when PR creation fails.
-- Use the TypeScript 7 native compiler for builds and benchmark type checks while retaining the TypeScript 6 API required by ESLint, without bypassing dependency peer checks.
 - The qualified target of a keyword subsetting, redefinition, reference subsetting or alias (`subsets Parts::parts`, `redefines Q::Big::inner`, `alias R for ScalarValues::Real`) is no longer reported as an `unresolved-type` by its last names. Such a target that resolves to no element, and a global `$::` one, is reported by its name (KerML 8.2.3.4.1, 7.2.5.1).
 - `sysml/model` no longer reports that target as an element's `partType` or `portType`, nor hover as its `Type:`: only a typing (`:`, `defined by`) gives a usage its type (SysML 8.2.2.6.2). The text of the declaration had been read as the type (`part rb redefines 'Chassis Assembly'::rb`, `alias Torque for ISQ::TorqueValue`), so `stats.resolvedElements` falls and `unresolvedElements` rises by the elements concerned.
+
+## [0.53.1]
+
+### Fixed
+
+- Limit scheduled standard-library proposals to the approved formal-compatible release (`2026-04`), rather than selecting newer development libraries. Keep `RELEASE_TOKEN` authentication and report its required repository permissions when PR creation fails.
+- Use the TypeScript 7 native compiler for builds and benchmark type checks while retaining the TypeScript 6 API required by ESLint, without bypassing dependency peer checks.
+- Isolate the invalid provider benchmark fixture in its own document manager so its duplicate definitions do not make the valid model's hover and definition targets ambiguous during `make bench`.
 
 ## [0.53.0]
 
