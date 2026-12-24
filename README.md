@@ -85,6 +85,12 @@ npm run watch        # recompiles on file changes
 Use the **"Client + Server"** compound debug configuration to debug both sides simultaneously.
 The TypeScript project and build scripts use `clients/vscode/` as the canonical extension source directory.
 
+Build, watch and benchmark type-check scripts invoke the TypeScript 7.1.2 native compiler
+(`@typescript/native`) explicitly. The `typescript` alias retains the TypeScript 6 API
+required by ESLint, following [Microsoft's side-by-side guidance](https://devblogs.microsoft.com/typescript/announcing-typescript-7-0/#running-side-by-side-with-typescript-6-0).
+Use `npm run compile` and `npm run typecheck:benchmarks` rather than relying on which
+package supplies the shared `tsc` executable.
+
 Release packaging downloads the pinned VS Code packaging CLI on demand, keeping its dependency tree out of normal development and CI installs:
 
 ```bash
