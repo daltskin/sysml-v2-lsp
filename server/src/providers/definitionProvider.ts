@@ -1,17 +1,17 @@
 import {
     DefinitionParams,
     Location,
+    Position,
 } from 'vscode-languageserver/node';
 import { DocumentManager } from '../documentManager.js';
-import { resolveLibraryPackage, resolveLibraryType } from '../library/libraryIndex.js';
-import { conjugateBaseName, extractQualifiedNameAt } from '../utils/identUtils.js';
 import { NameReferences } from '../symbols/nameReferences.js';
 
 /**
  * Provides go-to-definition for SysML elements.
- * Resolves symbol at cursor → jumps to its declaration.
- * Falls back to standard library type definitions when no
- * local definition is found.
+ * Resolves symbol at cursor → jumps to its declaration. A reference to a
+ * standard library element jumps to its declaration in the library's
+ * document, by the element's ID (`StandardLibrary`), from a workspace
+ * document and from a library document alike.
  */
 export class DefinitionProvider {
 
@@ -30,92 +30,31 @@ export class DefinitionProvider {
         if (reference?.symbol && !reference.isDeclaration) {
             return { uri: reference.symbol.uri, range: reference.symbol.selectionRange };
         }
+        // A name that resolves to no element where it is written has no definition (SysML 7.5.5), whatever is
+        // declared under that name elsewhere.
+        if (reference && !reference.isDeclaration) return null;
+        // A standard library document has no workspace symbols: only its references and declarations navigate, by ID.
+        if (wsSymbolTable.getElementRegistry().standardLibrary?.isLibraryDocument(params.textDocument.uri)) {
+            return reference?.symbol ? { uri: reference.symbol.uri, range: reference.symbol.selectionRange } : null;
+        }
 
-        // Find what's at the cursor
-        const symbol = symbolTable.findSymbolAtPosition(
+        // The element declared at the cursor, by its name or its short name (SysML 7.2.2), else what's at the cursor
+        const symbol = (reference?.isDeclaration ? reference.symbol : undefined) ?? symbolTable.findSymbolAtPosition(
             params.textDocument.uri,
             params.position.line,
             params.position.character,
         );
 
-        if (!symbol) {
-            // Try looking up by word at position
-            const text = this.documentManager.getText(params.textDocument.uri);
-            if (!text) return null;
-
-            const word = this.getWordAtPosition(text, params.position.line, params.position.character);
-            if (!word) return null;
-
-            // For qualified names (e.g. ISQ::mass), prefer the
-            // standard library — the qualifier is a strong signal
-            // that the user means a library package, not a local symbol.
-            if (word.includes('::')) {
-                const libLoc = this.resolveFromLibrary(word);
-                if (libLoc) return libLoc;
-
-                // Fall back to local then workspace-wide member lookup
-                const member = word.split('::').pop()!;
-                const memberMatches = symbolTable.findByName(member);
-                if (memberMatches.length > 0) {
-                    return {
-                        uri: memberMatches[0].uri,
-                        range: memberMatches[0].selectionRange,
-                    };
-                }
-                const wsMemberMatches = wsSymbolTable.findByName(member);
-                if (wsMemberMatches.length > 0) {
-                    return {
-                        uri: wsMemberMatches[0].uri,
-                        range: wsMemberMatches[0].selectionRange,
-                    };
-                }
-                return null;
-            }
-
-            // Unqualified name — search local symbols first, then workspace
-            const matches = symbolTable.findByName(word);
-            if (matches.length > 0) {
-                return {
-                    uri: matches[0].uri,
-                    range: matches[0].selectionRange,
-                };
-            }
-            const wsMatches = wsSymbolTable.findByName(word);
-            if (wsMatches.length > 0) {
-                return {
-                    uri: wsMatches[0].uri,
-                    range: wsMatches[0].selectionRange,
-                };
-            }
-
-            // Fall back to the standard library
-            return this.resolveFromLibrary(word);
-        }
+        if (!symbol) return null;
 
         // If the symbol has a type, try to navigate to the type definition. A conjugated port typing (`~P`, typed as
         // `P::~P`) navigates to its port definition `P`, which has the conjugate's text (none of its own).
-        if (symbol.typeName) {
-            const typeName = conjugateBaseName(symbol.typeName) ?? symbol.typeName;
-            const typeMatches = symbolTable.findByName(typeName);
-            if (typeMatches.length > 0) {
-                return {
-                    uri: typeMatches[0].uri,
-                    range: typeMatches[0].selectionRange,
-                };
-            }
-            const wsTypeMatches = wsSymbolTable.findByName(typeName);
-            if (wsTypeMatches.length > 0) {
-                return {
-                    uri: wsTypeMatches[0].uri,
-                    range: wsTypeMatches[0].selectionRange,
-                };
-            }
-
-            // Fall back to the standard library for the type
-            const libLoc = this.resolveFromLibrary(typeName);
-            if (libLoc) return libLoc;
+        // A declaration with a type or another owned specialization (`subsets`, `redefines`, `references`, `:>`).
+        if (symbol.typeName || symbol.ownedSpecializations?.length) {
+            // The element the type or general resolves to, by ID: a standard library element among them.
+            const typed = this.typeTargetAt(params.textDocument.uri, symbol.selectionRange.start);
+            if (typed) return typed;
         }
-
         return {
             uri: symbol.uri,
             range: symbol.selectionRange,
@@ -123,45 +62,13 @@ export class DefinitionProvider {
     }
 
     /**
-     * Resolve a name against the bundled SysML standard library.
-     * Returns a Location pointing to the `.kerml` / `.sysml` file
-     * and line where the type is declared, or `null`.
+     * The declaration of the element the type of the workspace's declaration at `position` of `uri` resolves
+     * to, by ID (`SymbolTable.typeTargetOf`); null when it has none or it doesn't resolve.
      */
-    private resolveFromLibrary(name: string): Location | null {
-        const loc = resolveLibraryType(name);
-        if (loc) {
-            return {
-                uri: loc.uri,
-                range: {
-                    start: { line: loc.line, character: 0 },
-                    end: { line: loc.line, character: 0 },
-                },
-            };
-        }
-
-        // Fall back to library package resolution (e.g. USCustomaryUnits, SI)
-        const pkgUri = resolveLibraryPackage(name);
-        if (pkgUri) {
-            return {
-                uri: pkgUri,
-                range: {
-                    start: { line: 0, character: 0 },
-                    end: { line: 0, character: 0 },
-                },
-            };
-        }
-
-        return null;
-    }
-
-    private getWordAtPosition(text: string, line: number, character: number): string | undefined {
-        const lines = text.split('\n');
-        if (line >= lines.length) return undefined;
-
-        const lineText = lines[line];
-        if (character >= lineText.length) return undefined;
-
-        // Scan for qualified names (e.g. ISQ::mass, Pkg::Type) without regex
-        return extractQualifiedNameAt(lineText, character);
+    private typeTargetAt(uri: string, position: Position): Location | null {
+        const workspace = this.documentManager.getWorkspaceSymbolTable();
+        const declaration = workspace.findSymbolAtPosition(uri, position.line, position.character);
+        const target = declaration && workspace.typeTargetOf(declaration);
+        return target ? { uri: target.uri, range: target.selectionRange } : null;
     }
 }

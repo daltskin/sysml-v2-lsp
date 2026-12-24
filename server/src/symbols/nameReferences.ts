@@ -3,7 +3,8 @@ import { Location, Position, Range } from 'vscode-languageserver/node';
 import { TextDocument } from 'vscode-languageserver-textdocument';
 import { DocumentManager } from '../documentManager.js';
 import { joinQualifiedName, scanFeaturePaths, splitQualifiedName } from '../utils/identUtils.js';
-import { NameResolution, ownerOf, ResolutionMode } from './namespaceResolver.js';
+import { inheritsFeatures, NameResolution, ownerOf, ResolutionMode } from './namespaceResolver.js';
+import type { StandardLibrary } from '../library/standardLibrary.js';
 import { isAnonymous, SysMLSymbol } from './sysmlElements.js';
 
 export interface NameReference extends Location {
@@ -12,9 +13,15 @@ export interface NameReference extends Location {
     readonly symbol?: SysMLSymbol;
     readonly isDeclaration: boolean;
     readonly isAmbiguous: boolean;
+    /** Whether `symbol` is a standard library element's, which is read-only. */
+    readonly isStandardLibrary: boolean;
 }
 
-/** Source-token references shared by navigation and refactoring, resolved with SysML §7.5 visibility. */
+/**
+ * Source-token references shared by navigation and refactoring, resolved with SysML §7.5 visibility. In a document
+ * of the standard library, the declarations are the library's elements, by the library model's ranges (`StandardLibrary`),
+ * and a name written in an element's declaration that names one of its own generals is that general, by ID.
+ */
 export class NameReferences {
     private readonly symbols;
     private readonly symbolTable;
@@ -47,8 +54,10 @@ export class NameReferences {
         const parsed = this.documents.get(uri);
         if (text === undefined || !parsed) return [];
         const doc = TextDocument.create(uri, 'sysml', 0, text);
+        const library = this.symbolTable.getElementRegistry().standardLibrary;
+        const libraryDocument = library?.isLibraryDocument(uri) ? library : undefined;
         // The document's own declarations, a package's among them however many documents declare it.
-        const symbols = this.symbolTable.getSymbolsForUri(uri);
+        const symbols = libraryDocument ? libraryDocument.symbolsOfDocument(uri) : this.symbolTable.getSymbolsForUri(uri);
         const braces = parsed.tokenStream.getTokens()
             .filter(token => token.type === parsed.language.grammar.kermlToken(KerMLLexer.LBRACE))
             .map(token => doc.offsetAt({ line: token.line - 1, character: token.column }));
@@ -125,8 +134,11 @@ export class NameReferences {
                         resolved = result.symbol;
                         ambiguous = result.ambiguous;
                     } else {
-                        segments = this.resolver.resolveSegmentsIn(namespace?.symbol,
-                            qualified.segments.map(s => s.name), this.indexes, namedAfter, mode);
+                        const names = qualified.segments.map(s => s.name);
+                        segments = libraryDocument && path.qualifiedNames.length === 1
+                            ? this.libraryGeneralNamed(libraryDocument, symbols, namespaces, doc, path.start, path.end, names)
+                            : undefined;
+                        segments ??= this.resolver.resolveSegmentsIn(namespace?.symbol, names, this.indexes, namedAfter, mode);
                         resolved = segments[0].symbol;
                         ambiguous = segments[0].ambiguous;
                     }
@@ -136,6 +148,7 @@ export class NameReferences {
                         uri, range, name: segment.name,
                         qualifiedName: index === qualified.segments.length - 1 ? qualified.name : segment.name,
                         symbol: resolved, isDeclaration: declaration !== undefined, isAmbiguous: ambiguous,
+                        isStandardLibrary: resolved !== undefined && library?.isLibrarySymbol(resolved) === true,
                     });
                 }
                 receiver = resolved;
@@ -143,6 +156,28 @@ export class NameReferences {
             }
         }
         return refs;
+    }
+
+    /**
+     * In a standard library document, the general that the name `names` from `start` to `end` is, when written in the
+     * declaration of a library element, before its body, and naming one of that element's own generals
+     * (`StandardLibrary.generalNamed`): for each segment, the element it names, by ID. Undefined otherwise.
+     */
+    private libraryGeneralNamed(library: StandardLibrary, symbols: SysMLSymbol[],
+        namespaces: readonly { readonly symbol: SysMLSymbol; readonly body: number }[], doc: TextDocument,
+        start: number, end: number, names: string[]): NameResolution[] | undefined {
+        let declaring: SysMLSymbol | undefined;
+        let declaringStart = -1;
+        for (const symbol of symbols) {
+            const from = doc.offsetAt(symbol.range.start);
+            if (start < from || end > doc.offsetAt(symbol.range.end) || from < declaringStart) continue;
+            const body = namespaces.find(namespace => namespace.symbol === symbol)?.body;
+            if (body !== undefined && body < start) continue;
+            declaring = symbol;
+            declaringStart = from;
+        }
+        const ids = declaring && library.generalNamed(declaring.symbolId, names);
+        return ids?.map(id => ({ symbol: library.symbolOf(id), ambiguous: false }));
     }
 
     /**
@@ -174,12 +209,14 @@ export class NameReferences {
     /**
      * The type owning the feature whose redefinition target is the reference
      * from `start` to `end` -- which KerML 8.2.3.5.1 resolves from that type's
-     * generals; else undefined.
+     * generals; else undefined, also for a feature owned by a package, whose
+     * target is resolved as any other name.
      */
     private redefiningOwner(symbols: SysMLSymbol[], doc: TextDocument, start: number, end: number): SysMLSymbol | undefined {
         const redefining = symbols.find(symbol => symbol.redefinedFeatureTargetRanges?.some(range =>
             doc.offsetAt(range.start) <= start && end <= doc.offsetAt(range.end)));
-        return redefining && ownerOf(redefining, this.indexes);
+        const owner = redefining && ownerOf(redefining, this.indexes);
+        return owner && inheritsFeatures(owner) ? owner : undefined;
     }
 
 }

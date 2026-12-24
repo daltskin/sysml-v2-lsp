@@ -14,6 +14,7 @@
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { STANDARD_LIBRARY_MODEL_FILE } from '../library/standardLibraryModel.js';
 
 /** A standard-library source file: its URI and full text content. */
 export interface LibraryFile {
@@ -83,4 +84,24 @@ export function loadLibraryFiles(serverDir: string, customPath?: string): Librar
 
     walk(libRoot);
     return files;
+}
+
+/** The standard library's model as read, and the URI of each of its documents by its path in the library. */
+export interface LibraryModelSource {
+    /** The model's content, parsed from its JSON. */
+    model: unknown;
+    uriOf: (file: string) => string;
+}
+
+/**
+ * Read the model of the bundled standard library (`STANDARD_LIBRARY_MODEL_FILE`), which belongs to
+ * the bundled library only: never to one at a user-set path.
+ *
+ * @param serverDir `__dirname` of the running server module (typically `dist/server/`).
+ * @throws Error when the model is missing or is not JSON.
+ */
+export function loadLibraryModel(serverDir: string): LibraryModelSource {
+    const libRoot = resolve(serverDir, '..', '..', 'sysml.library');
+    const model: unknown = JSON.parse(readFileSync(join(libRoot, STANDARD_LIBRARY_MODEL_FILE), 'utf8'));
+    return { model, uriOf: file => pathToFileURL(join(libRoot, ...file.split('/'))).href };
 }

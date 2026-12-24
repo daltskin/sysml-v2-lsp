@@ -1,4 +1,5 @@
 import { Range } from 'vscode-languageserver/node';
+import { getStandardLibrary, StandardLibrary } from '../library/standardLibrary.js';
 import { canonicalUri } from '../utils/documentUri.js';
 import { escapedName } from '../utils/identUtils.js';
 import { SYSML_RESERVED_KEYWORDS } from '../utils/sysmlKeywords.js';
@@ -53,6 +54,14 @@ export interface RegistryRelationship {
      * (`NamespaceResolver.resolveSpecific`).
      */
     specific?: { target: string; chain: ReferenceChain };
+    /**
+     * For a standard library relationship: its target's ID, as the release resolved it
+     * (`StandardLibrary`); its `target` is then text only. None for a workspace relationship,
+     * whose target is resolved by name (`NamespaceResolver.resolveTarget`).
+     */
+    targetId?: string;
+    /** For a standard library relationship declared on its own: its specific's ID, as `targetId`. */
+    specificId?: string;
     declarations: Declaration[];
 }
 
@@ -106,10 +115,14 @@ export class ElementRegistry {
      * @param writeIds whether to give each declaration its element's ID as its
      * `symbolId`, and its owner's as its `parentId`, so the registry is where
      * symbol IDs come from
+     * @param standardLibrary the standard library, whose elements and relationships the registry
+     * gives by ID beside the workspace's (`getElement`, `getRelationship`, `symbolsOf`): the
+     * process's (`setStandardLibrary`) unless given
      */
     constructor(
         private readonly ownerOf: (symbol: SysMLSymbol) => SysMLSymbol | undefined,
         private readonly writeIds = false,
+        readonly standardLibrary: StandardLibrary | undefined = getStandardLibrary(),
     ) {}
 
     /**
@@ -151,25 +164,31 @@ export class ElementRegistry {
         return [...this.rootImports].sort(([a], [b]) => compare(a, b)).flatMap(([, imports]) => imports);
     }
 
-    /** The element with `symbolId`, if any. */
+    /** The element with `symbolId`, if any: a workspace element, or a standard library element. */
     getElement(symbolId: string): RegistryElement | undefined {
-        return this.nodes.get(symbolId)?.element;
+        return this.nodes.get(symbolId)?.element ?? this.standardLibrary?.getElement(symbolId);
     }
 
-    /** The relationship with `symbolId`, if any. */
+    /** The relationship with `symbolId`, if any: a workspace relationship, or a standard library relationship. */
     getRelationship(symbolId: string): RegistryRelationship | undefined {
-        return this.relationships.get(symbolId);
+        return this.relationships.get(symbolId) ?? this.standardLibrary?.getRelationship(symbolId);
     }
 
-    /** The relationships declared on their own (`RegistryRelationship.specific`), in no particular order. */
+    /** Whether `element` is a standard library element, not one of the workspace. */
+    isStandardLibraryElement(element: RegistryElement): boolean {
+        return !this.nodes.has(element.symbolId) && this.standardLibrary?.getElement(element.symbolId) === element;
+    }
+
+    /** The workspace's relationships declared on their own (`RegistryRelationship.specific`), in no particular order. */
     standaloneRelationships(): RegistryRelationship[] {
         return [...this.relationships.values()].filter(relationship => relationship.specific !== undefined);
     }
 
-    /** The relationship a declaration's parsed specialization or import is. */
+    /** The relationship a declaration's parsed specialization or import is; for a library symbol's import, the library's. */
     relationshipOf(parsed: OwnedSpecialization | ImportTarget): RegistryRelationship | undefined {
         const id = this.relationshipIds.get(parsed);
-        return id === undefined ? undefined : this.relationships.get(id);
+        if (id !== undefined) return this.relationships.get(id);
+        return 'visibility' in parsed ? this.standardLibrary?.relationshipOf(parsed) : undefined;
     }
 
     /** The element a declaration belongs to. */
@@ -201,17 +220,20 @@ export class ElementRegistry {
             && other.symbols.some(symbol => symbol.uri === first.uri && compareSites(symbol, first) < 0));
     }
 
-    /** The declarations of `element`, in its order of declarations. */
+    /** The declarations of `element`, in its order of declarations; a standard library element's one symbol. */
     symbolsOf(element: RegistryElement): readonly SysMLSymbol[] {
-        return this.nodes.get(element.symbolId)?.symbols ?? [];
+        const node = this.nodes.get(element.symbolId);
+        if (node) return node.symbols;
+        const symbol = this.standardLibrary?.getElement(element.symbolId) === element ? this.standardLibrary.symbolOf(element.symbolId) : undefined;
+        return symbol ? [symbol] : [];
     }
 
-    /** Every element. */
+    /** Every element of the workspace; no standard library element. */
     getElements(): RegistryElement[] {
         return [...this.nodes.values()].map(node => node.element);
     }
 
-    /** Every relationship. */
+    /** Every relationship of the workspace. */
     getRelationships(): RegistryRelationship[] {
         return [...this.relationships.values()];
     }

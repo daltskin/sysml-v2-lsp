@@ -3,6 +3,7 @@ package VehicleModel {
     * Basic vehicle model demonstrating SysML v2.0 syntax
     * including parts, attributes, ports, constraints, and requirements
     */
+    private import ScalarValues::*;
 
     part def Vehicle {
         part engine : Engine;
@@ -81,7 +82,7 @@ package VehicleModel {
         subject vehicle : Vehicle;
 
         require constraint {
-            vehicle.mass / vehicle.wheels.size <= 500.0
+            vehicle.mass / SequenceFunctions::size(vehicle.wheels) <= 500.0
         }
     }
 

@@ -15,6 +15,7 @@
 
 import { canonicalUri, isSameDocumentUri } from '../utils/documentUri.js';
 import { conjugateBaseName, joinQualifiedName, scanFeaturePaths, splitQualifiedName } from '../utils/identUtils.js';
+import type { StandardLibrary } from '../library/standardLibrary.js';
 import { ElementRegistry, RegistryElement, RegistryRelationship } from './elementRegistry.js';
 import { FilterExpr, ImportTarget, ReferenceChain, KerMLElementKind, SysMLSymbol, isAnonymous, isDefinition, isKerMLFeature, isType, isUsage, memberNamesOf, SysMLElementKind, getKind, isPayloadFeature, areIndistinguishable, conformsTo } from './sysmlElements.js';
 
@@ -294,9 +295,18 @@ export function buildSymbolIndexes(allSymbols: SysMLSymbol[], registry?: Element
     return indexes;
 }
 
-/** `symbol`'s owner, by its `parentId`. */
+/** `symbol`'s owner, by its `parentId`: a workspace symbol, or a standard library element's symbol. */
 export function ownerOf(symbol: SysMLSymbol, indexes: SymbolIndexes): SysMLSymbol | undefined {
-    return symbol.parentId ? indexes.byId.get(symbol.parentId) : undefined;
+    if (!symbol.parentId) return undefined;
+    return indexes.byId.get(symbol.parentId) ?? indexes.registry.standardLibrary?.symbolOf(symbol.parentId);
+}
+
+/**
+ * Whether `symbol` inherits its generals' features: a type (KerML 7.3.2.3), or a conjugated port definition, whose
+ * features are copies of its original's (SysML 8.3.12.2). A feature it owns can redefine one of them (KerML 8.2.3.5.1).
+ */
+export function inheritsFeatures(symbol: SysMLSymbol): boolean {
+    return isType(symbol.kind) || symbol.kind === SysMLElementKind.ConjugatedPortDef;
 }
 
 /**
@@ -351,8 +361,8 @@ export function evaluateFilter(expr: FilterExpr, symbol: SysMLSymbol): boolean {
  * top-level elements and top-level imports, one namespace for all documents,
  * as the textual notation leaves the extent of a root namespace to the tool.
  * It is the global namespace too (SysML 7.5.1, 7.5.5). The standard library's
- * elements are not among its members: they are not in the element registry,
- * and are found by a separate library lookup.
+ * top-level packages are among its members (KerML 8.2.3.5.4), after the
+ * workspace's, each hidden by a workspace member of its name.
  */
 export const GLOBAL_NAMESPACE = { kind: 'global' } as const;
 
@@ -363,9 +373,8 @@ export type NamespaceScope = RegistryElement | typeof GLOBAL_NAMESPACE;
 type MemberTable = Map<string, ResolvedMember[]>;
 
 /**
- * What a relationship's target resolves to: the element's ID; none when
- * unresolved or ambiguous, or when it is a standard library element, which
- * the element registry has no entry for.
+ * What a relationship's target resolves to: the element's ID, a workspace or
+ * a standard library element's; none when unresolved or ambiguous.
  */
 export interface TargetResolution {
     readonly targetId?: string;
@@ -401,21 +410,37 @@ interface ResolverCache {
     sources: Map<CacheKey, Set<CacheKey>>;
     /** For a result in progress, the provisional results computed from it. */
     dependents: Map<CacheKey, Set<CacheKey>>;
-    /** The relationships declared on their own, by the ID of the specific they resolve to (`indexStandalone`). */
+    /** The workspace's relationships declared on their own, by the ID of the specific they resolve to (`indexStandalone`). */
     standaloneBySpecific: Map<string, RegistryRelationship[]>;
     /**
      * Once `indexStandalone` is done: the specific of each relationship declared on its own, by the
      * relationship's ID, as the index holds it, so a specific is reported as it takes effect.
      */
     specifics?: Map<string, TargetResolution>;
+    /** In a standard library's cache: a library feature and every feature it redefines (`allRedefinedFeaturesOf`). */
+    redefinedFeatures?: Map<SysMLSymbol, ReadonlySet<SysMLSymbol>>;
+    /**
+     * In a standard library's cache: for a library namespace, the features its inheritable members redefine,
+     * themselves left out (`addInheritedMembers`).
+     */
+    redefinedByMembers?: Map<NamespaceScope, ReadonlySet<SysMLSymbol>>;
 }
+
+/**
+ * The member tables of each standard library's namespaces, for the process: a library namespace's
+ * table is computed from the library alone, by ID (`StandardLibrary`), so no workspace change
+ * changes it, and every resolver and every `SymbolIndexes` shares it. The same holds for the
+ * features a library feature redefines.
+ */
+const libraryCaches = new WeakMap<StandardLibrary, ResolverCache>();
 
 /**
  * Resolves names from a reference site (SysML 7.5.1), over the element
  * registry: a namespace is an element, its members are the elements it owns,
  * and outward from it come its owners, the root namespace of the document the
- * reference is written in, and the global namespace. Each namespace's member
- * table is cached per `SymbolIndexes`.
+ * reference is written in, and the global namespace. Each workspace
+ * namespace's member table is cached per `SymbolIndexes`, each standard
+ * library namespace's for the process.
  */
 export class NamespaceResolver {
     private cacheByIndexes = new WeakMap<SymbolIndexes, ResolverCache>();
@@ -429,6 +454,11 @@ export class NamespaceResolver {
      */
     isLocallyVisible(symbol: SysMLSymbol, name: string, indexes: SymbolIndexes): boolean {
         return this.resolveNameFrom(symbol, name, indexes) !== undefined;
+    }
+
+    /** Whether the qualified name `name` written after the global `$::` resolves: from the global namespace (KerML 7.2.5.1). */
+    isGloballyVisible(name: string, indexes: SymbolIndexes): boolean {
+        return this.resolveFrom(GLOBAL_NAMESPACE, name, indexes).symbol !== undefined;
     }
 
     /**
@@ -503,6 +533,8 @@ export class NamespaceResolver {
      * owned by `P` (SysML 7.12.3), which is an element like any other.
      */
     resolveTarget(relationship: RegistryRelationship, indexes: SymbolIndexes): TargetResolution {
+        // A standard library relationship's target, as the release resolved it.
+        if (relationship.targetId !== undefined) return { targetId: relationship.targetId, ambiguous: false };
         const cache = this.cacheOf(indexes);
         const key = relationship.symbolId;
         const cached = cache.targets.get(key);
@@ -538,6 +570,7 @@ export class NamespaceResolver {
      * through different generals of its qualifier, is ambiguous.
      */
     resolveSpecific(relationship: RegistryRelationship, indexes: SymbolIndexes): TargetResolution {
+        if (relationship.specificId !== undefined) return { targetId: relationship.specificId, ambiguous: false };
         if (!relationship.specific || relationship.specific.chain.length !== 1) return { ambiguous: false };
         const cache = this.cacheOf(indexes);
         const indexed = cache.specifics?.get(relationship.symbolId);
@@ -603,7 +636,7 @@ export class NamespaceResolver {
             // features are copies of its original's, so the conjugate is such a type too (SysML 8.3.12.2).
             const owningType = owner.ownerId === undefined ? undefined : indexes.registry.getElement(owner.ownerId);
             const owningSymbol = owningType && this.symbolOf(owningType, indexes);
-            if (owningSymbol && (isType(owningSymbol.kind) || owningSymbol.kind === SysMLElementKind.ConjugatedPortDef)) {
+            if (owningSymbol && inheritsFeatures(owningSymbol)) {
                 return this.resolveRedefinedFeature(owningSymbol, joinQualifiedName(first.names), indexes);
             }
         }
@@ -641,6 +674,15 @@ export class NamespaceResolver {
      */
     aliasedElementOf(element: SysMLSymbol, indexes: SymbolIndexes, followed = new Set<string>()): NameResolution {
         if (element.kind !== KerMLElementKind.Alias) return { symbol: element, ambiguous: false };
+        // A standard library alias is for the element the release resolved it to.
+        const library = indexes.registry.standardLibrary;
+        const libraryTargetId = library?.isLibrarySymbol(element) ? library.aliasTargetOf(element.symbolId) : undefined;
+        if (libraryTargetId !== undefined) {
+            const aliased = library!.symbolOf(libraryTargetId);
+            if (!aliased || followed.has(element.symbolId)) return { ambiguous: false };
+            followed.add(element.symbolId);
+            return this.aliasedElementOf(aliased, indexes, followed);
+        }
         const target = element.aliasTarget;
         if (!target || followed.has(element.symbolId)) return { ambiguous: false };
         followed.add(element.symbolId);
@@ -797,6 +839,21 @@ export class NamespaceResolver {
         return declarations[0];
     }
 
+    /**
+     * The cache holding `scope`'s member table: the process's for a standard library namespace,
+     * whose table reads library elements only, else `indexes`'.
+     */
+    private tableCacheOf(scope: NamespaceScope, indexes: SymbolIndexes): ResolverCache {
+        const library = indexes.registry.standardLibrary;
+        if (!library || !isElementScope(scope) || !indexes.registry.isStandardLibraryElement(scope)) return this.cacheOf(indexes);
+        let cache = libraryCaches.get(library);
+        if (!cache) {
+            cache = { tables: new Map(), targets: new Map(), inProgress: [], sources: new Map(), dependents: new Map(), standaloneBySpecific: new Map() };
+            libraryCaches.set(library, cache);
+        }
+        return cache;
+    }
+
     /** The cache of `indexes`, created on first use. */
     private cacheOf(indexes: SymbolIndexes): ResolverCache {
         let cache = this.cacheByIndexes.get(indexes);
@@ -870,7 +927,19 @@ export class NamespaceResolver {
      */
     standaloneOf(type: SysMLSymbol, indexes: SymbolIndexes): RegistryRelationship[] {
         const element = this.scopeOf(type, indexes);
-        return element ? this.cacheOf(indexes).standaloneBySpecific.get(element.symbolId) ?? [] : [];
+        return element ? this.standaloneOfElement(element, indexes) : [];
+    }
+
+    /**
+     * The relationships declared on their own whose specific is `element`: a standard library
+     * element's are the library's own (`StandardLibrary.standaloneOf`), a workspace element's the
+     * workspace's. A workspace relationship with a library specific gives the library element no
+     * general: the library resolves as its own model.
+     */
+    private standaloneOfElement(element: RegistryElement, indexes: SymbolIndexes): RegistryRelationship[] {
+        const { registry } = indexes;
+        if (registry.isStandardLibraryElement(element)) return [...registry.standardLibrary!.standaloneOf(element.symbolId)];
+        return this.cacheOf(indexes).standaloneBySpecific.get(element.symbolId) ?? [];
     }
 
     /** Start computing `key`. */
@@ -1165,7 +1234,7 @@ export class NamespaceResolver {
      * namespace every document's.
      */
     private tableOf(scope: NamespaceScope, indexes: SymbolIndexes, copying = false): MemberTable {
-        const cache = this.cacheOf(indexes);
+        const cache = this.tableCacheOf(scope, indexes);
         const cached = cache.tables.get(scope);
         if (cached) {
             if (copying) this.noteRead(cache, scope);
@@ -1209,6 +1278,14 @@ export class NamespaceResolver {
 
         if (!isElementScope(scope)) {
             for (const id of indexes.registry.getRootIds()) addOwned(indexes.registry.getElement(id)!);
+            // KerML 8.2.3.5.4: the standard library's top-level packages are in the global namespace too, each
+            // hidden by a workspace top-level element of its name. Added before the imports, which resolve their
+            // targets in this namespace and which they hide as any top-level element does.
+            const library = indexes.registry.standardLibrary;
+            for (const id of library?.getRootIds() ?? []) {
+                const root = library!.symbolOf(id);
+                if (root && !isAnonymous(root) && memberNamesOf(root).every(name => !members.has(name))) addOwned(library!.getElement(id)!);
+            }
             // Every document's top-level imports are memberships of the one root namespace,
             // visible within all its top-level elements (SysML 7.5.5).
             // SysML 7.5.4: an import's filter conditions select the memberships it imports. The
@@ -1230,7 +1307,7 @@ export class NamespaceResolver {
 
         const owner = this.symbolOf(scope, indexes);
         // A conjugated port definition inherits the features of its original, as a type does (SysML 8.3.12.2).
-        if (owner && (isType(owner.kind) || owner.kind === SysMLElementKind.ConjugatedPortDef)) this.addInheritedMembers(owner, scope, indexes, addMember);
+        if (owner && inheritsFeatures(owner)) this.addInheritedMembers(owner, scope, indexes, addMember);
         // KerML 7.2.5.4: the names of the memberships of a namespace are distinct, inherited ones included, so
         // a flow's payload leaves no inherited member of its name in the flow (a typing and a subsetting agree).
         for (const payload of payloads) {
@@ -1269,28 +1346,34 @@ export class NamespaceResolver {
      */
     private addInheritedMembers(type: SysMLSymbol, scope: RegistryElement, indexes: SymbolIndexes, addMember: (name: string, entry: ResolvedMember) => void): void {
         const inheritable: [string, ResolvedMember][] = [];
+        const redefinedByInherited = new Set<SysMLSymbol>();
+        // A workspace type is a member of no library namespace, so a library general's inheritable members are the
+        // same for each workspace type.
+        const shared = !indexes.registry.standardLibrary?.isLibrarySymbol(type);
         for (const general of this.generalsOf(type, indexes)) {
             const generalScope = this.scopeOf(general, indexes);
             if (!generalScope) continue;
+            const generalInheritable: SysMLSymbol[] = [];
             for (const [name, entries] of this.tableOf(generalScope, indexes, true)) {
                 for (const entry of entries) {
-                    if (entry.visibility !== 'private' && entry.symbol !== type) inheritable.push([name, { symbol: entry.symbol, visibility: entry.visibility }]);
+                    if (entry.visibility !== 'private' && entry.symbol !== type) {
+                        inheritable.push([name, { symbol: entry.symbol, visibility: entry.visibility }]);
+                        generalInheritable.push(entry.symbol);
+                    }
                 }
             }
+            for (const feature of this.redefinedByMembersOf(generalScope, generalInheritable, shared, indexes)) redefinedByInherited.add(feature);
         }
         const ownedSymbols = scope.ownedElementIds
             .map(id => this.symbolOf(indexes.registry.getElement(id)!, indexes))
             .filter((owned): owned is SysMLSymbol => owned !== undefined);
         const redefinedByOwned = new Set(ownedSymbols
             .flatMap(owned => [
-                ...(owned.redefinedFeatureTargets ?? []).map(target => this.resolveRedefinedFeature(type, target, indexes).symbol),
+                ...this.ownRedefinedFeaturesOf(owned, type, indexes),
                 ...this.standaloneOf(owned, indexes).filter(relationship => relationship.kind === 'redefinition')
                     .map(relationship => this.targetSymbolOf(relationship, indexes)),
             ])
             .filter((feature): feature is SysMLSymbol => feature !== undefined));
-        const inheritedFeatures = new Set(inheritable.map(([, entry]) => entry.symbol));
-        const redefinedByInherited = new Set([...inheritedFeatures]
-            .flatMap(feature => [...this.allRedefinedFeaturesOf(feature, indexes)].filter(redefined => redefined !== feature)));
         for (const [name, entry] of inheritable) {
             if (redefinedByInherited.has(entry.symbol)) continue;
             if ([...this.allRedefinedFeaturesOf(entry.symbol, indexes)].some(feature => redefinedByOwned.has(feature))) continue;
@@ -1336,7 +1419,7 @@ export class NamespaceResolver {
     /** The specializations of `type`: its own, and with `standalone` also those declared on their own. */
     private specializationsOf(type: SysMLSymbol, indexes: SymbolIndexes, standalone: boolean): RegistryRelationship[] {
         const element = this.scopeOf(type, indexes);
-        const declaredOnTheirOwn = standalone && element ? this.cacheOf(indexes).standaloneBySpecific.get(element.symbolId) ?? [] : [];
+        const declaredOnTheirOwn = standalone && element ? this.standaloneOfElement(element, indexes) : [];
         const owned = (element?.ownedRelationshipIds ?? []).map(id => indexes.registry.getRelationship(id))
             .filter(relationship => relationship?.specific === undefined);
         return [...owned, ...declaredOnTheirOwn]
@@ -1405,17 +1488,66 @@ export class NamespaceResolver {
      * its own redefinitions only (KerML 8.3.3.1.10 `allRedefinedFeaturesOf`,
      * from `Feature::allRedefinedFeatures`, which reads `ownedRedefinition`).
      */
-    private allRedefinedFeaturesOf(feature: SysMLSymbol, indexes: SymbolIndexes): Set<SysMLSymbol> {
+    private allRedefinedFeaturesOf(feature: SysMLSymbol, indexes: SymbolIndexes): ReadonlySet<SysMLSymbol> {
+        // A library feature redefines library features only, by ID, so its result holds for the process.
+        const library = this.settledLibraryCacheOf(feature, indexes);
+        const cached = library?.redefinedFeatures?.get(feature);
+        if (cached) return cached;
         const all = new Set<SysMLSymbol>([feature]);
         for (const current of all) {
             const owner = ownerOf(current, indexes);
             if (!owner) continue;
-            for (const target of current.redefinedFeatureTargets ?? []) {
-                const redefined = this.resolveRedefinedFeature(owner, target, indexes).symbol;
-                if (redefined) all.add(redefined);
-            }
+            for (const redefined of this.ownRedefinedFeaturesOf(current, owner, indexes)) if (redefined) all.add(redefined);
         }
+        if (library) (library.redefinedFeatures ??= new Map()).set(feature, all);
         return all;
+    }
+
+    /**
+     * The features that `members`, the inheritable members of `scope`, redefine, each member itself left out
+     * (KerML 8.3.3.1.10 `allRedefinedFeaturesOf`). Kept for the process for a standard library namespace, whose
+     * inheritable members are the library's alone, when `shared`: the same members for every type inheriting them.
+     */
+    private redefinedByMembersOf(scope: NamespaceScope, members: readonly SysMLSymbol[], shared: boolean, indexes: SymbolIndexes): ReadonlySet<SysMLSymbol> {
+        const library = shared && isElementScope(scope) ? this.settledLibraryCacheOf(this.symbolOf(scope, indexes), indexes) : undefined;
+        const cached = library?.redefinedByMembers?.get(scope);
+        if (cached) return cached;
+        const redefined = new Set<SysMLSymbol>();
+        for (const member of new Set(members)) {
+            for (const feature of this.allRedefinedFeaturesOf(member, indexes)) if (feature !== member) redefined.add(feature);
+        }
+        if (library && members.every(member => indexes.registry.standardLibrary!.isLibrarySymbol(member))) {
+            (library.redefinedByMembers ??= new Map()).set(scope, redefined);
+        }
+        return redefined;
+    }
+
+    /**
+     * The standard library's cache, for a library `symbol` and while no library table is being computed, so a result
+     * read from the library's tables is final; else undefined.
+     */
+    private settledLibraryCacheOf(symbol: SysMLSymbol | undefined, indexes: SymbolIndexes): ResolverCache | undefined {
+        const library = indexes.registry.standardLibrary;
+        if (!library || !symbol || !library.isLibrarySymbol(symbol)) return undefined;
+        const cache = libraryCaches.get(library);
+        return cache && cache.inProgress.length === 0 ? cache : undefined;
+    }
+
+    /**
+     * The features `feature`, a feature of `owningType`, redefines through its own redefinitions
+     * (`ownedRedefinition`): a standard library feature's by ID, as the release resolved them, a
+     * workspace feature's by name (KerML 8.2.3.5.1). Undefined for one that doesn't resolve.
+     */
+    private ownRedefinedFeaturesOf(feature: SysMLSymbol, owningType: SysMLSymbol, indexes: SymbolIndexes): (SysMLSymbol | undefined)[] {
+        const { registry } = indexes;
+        const element = registry.standardLibrary?.isLibrarySymbol(feature) ? registry.getElement(feature.symbolId) : undefined;
+        if (element) {
+            return element.ownedRelationshipIds
+                .map(id => registry.getRelationship(id))
+                .filter(relationship => relationship?.kind === 'redefinition')
+                .map(relationship => this.targetSymbolOf(relationship!, indexes));
+        }
+        return (feature.redefinedFeatureTargets ?? []).map(target => this.resolveRedefinedFeature(owningType, target, indexes).symbol);
     }
 
     /**
@@ -1430,8 +1562,13 @@ export class NamespaceResolver {
         indexes: SymbolIndexes,
         addMember: (name: string, entry: ResolvedMember) => void,
     ): void {
-        // A target naming distinguishable members (a package and a definition) imports through each.
-        const { symbols: targets, ambiguous } = this.resolveAll(importing, imp.target, indexes, undefined, true);
+        // A standard library import's target, as the release resolved it; otherwise a target naming
+        // distinguishable members (a package and a definition) imports through each.
+        const libraryTargetId = indexes.registry.standardLibrary?.relationshipOf(imp)?.targetId;
+        const libraryTarget = libraryTargetId === undefined ? undefined : indexes.registry.standardLibrary!.symbolOf(libraryTargetId);
+        const { symbols: targets, ambiguous } = libraryTargetId !== undefined
+            ? { symbols: libraryTarget ? [libraryTarget] : [], ambiguous: false }
+            : this.resolveAll(importing, imp.target, indexes, undefined, true);
         if (ambiguous) return;
         for (const target of targets) {
             const targetScope = this.scopeOf(target, indexes);

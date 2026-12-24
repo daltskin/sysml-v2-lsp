@@ -2,6 +2,24 @@
 
 ## [Unreleased]
 
+### Added
+
+- Standard library elements and relationships have their standard IDs (KerML 9.1, SysML 9.1), as the release's XMI gives them; a relationship or end path hop resolving to one reports it as `targetId` (SysML 7.6.6). Workspace IDs are unchanged.
+- `sysml.library/.sysml-library-model.json`: the standard library elaborated by ID from the release's XMI, built by `make update-library` and `make library-model`, read at start-up. Without it, standard library names are unresolved.
+
+### Changed
+
+- Standard library names resolve by ID only where visible (SysML 7.5.5), no longer by text matching: `Real` without `ScalarValues::` or an import is an `unresolved-type` warning. A workspace top-level element hides a standard library package of its name (KerML 8.2.3.5.4). The examples now name the standard library's namespace: they import `ScalarValues::*`, and call `SequenceFunctions::size`.
+- Hover and go to definition follow the standard library element a name resolves to, by ID. Rename is not offered for a standard library element. A name that resolves to no element where it is written has no definition (SysML 7.5.5): go to definition no longer jumps to an element of that name declared elsewhere.
+- A name in a constraint body resolves through the namespaces, so a qualified one (`engine::cylinders`) is found; a reserved word there (`in`) is not taken for a reference.
+- An opened standard library document is not part of the workspace and gets no diagnostics; its outline and navigation are the library's elements by ID. The server cannot keep it from being edited: a client should open the standard library's `.sysml` and `.kerml` documents read-only.
+- The server reads the elaborated standard library at start-up in place of parsing its text, and an edit resolves none of it.
+
+### Fixed
+
+- The qualified target of a keyword subsetting, redefinition, reference subsetting or alias (`subsets Parts::parts`, `redefines Q::Big::inner`, `alias R for ScalarValues::Real`) is no longer reported as an `unresolved-type` by its last names. Such a target that resolves to no element, and a global `$::` one, is reported by its name (KerML 8.2.3.4.1, 7.2.5.1).
+- `sysml/model` no longer reports that target as an element's `partType` or `portType`, nor hover as its `Type:`: only a typing (`:`, `defined by`) gives a usage its type (SysML 8.2.2.6.2). The text of the declaration had been read as the type (`part rb redefines 'Chassis Assembly'::rb`, `alias Torque for ISQ::TorqueValue`), so `stats.resolvedElements` falls and `unresolvedElements` rises by the elements concerned.
+
 ## [0.53.1]
 
 ### Fixed
