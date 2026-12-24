@@ -5,6 +5,7 @@
 ### Fixed
 
 - Limit scheduled standard-library proposals to the approved formal-compatible release (`2026-04`), rather than selecting newer development libraries. Keep `RELEASE_TOKEN` authentication and report its required repository permissions when PR creation fails.
+- Use the TypeScript 7 native compiler for builds and benchmark type checks while retaining the TypeScript 6 API required by ESLint, without bypassing dependency peer checks.
 
 ## [0.53.0]
 
