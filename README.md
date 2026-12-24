@@ -285,6 +285,10 @@ After a failure, the cache and any prepared copy and backup are retained for ins
 
 After a successful update, the prepared copy and backup are removed, and the cache is removed unless `make update-library KEEP_CACHE=1` (script option `--keep-cache`) keeps the downloaded release.
 
+The scheduled **Library Release** workflow proposes updates only through its explicit `FORMAL_LIBRARY_RELEASE` cap, currently `2026-04`, matching the shipped formal-compatible library. Newer monthly development releases such as `2026-10` are not proposed automatically. Advance that cap only after verifying the release against the formal SysML/KerML specifications; manual `make update-library` remains unchanged and may select development libraries.
+
+This workflow uses `RELEASE_TOKEN` for branch pushes and PR creation so the resulting PR triggers normal CI. The token needs access to this repository and **Contents: write** and **Pull requests: write** permissions (and any required organization approval). Workflow `permissions:` does not grant permissions to a personal access token. If PR creation fails, correct the token's permissions or replace the repository secret, then inspect existing PRs/branches before rerunning. Never share the token value. Switching to `GITHUB_TOKEN` also requires allowing Actions-created PRs in repository settings and handling its suppression of automatic CI triggers; it is not a drop-in permission fix.
+
 ## Technology Stack
 
 | Component | Technology                                                                       |
