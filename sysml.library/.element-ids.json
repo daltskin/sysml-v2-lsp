@@ -1,48 +1,48 @@
 {
   "library": {
     "repository": "Systems-Modeling/SysML-v2-Release",
-    "release": "2026-04",
-    "uri": "https://github.com/Systems-Modeling/SysML-v2-Release/tree/2026-04/sysml.library",
+    "release": "2026-10",
+    "uri": "https://github.com/Systems-Modeling/SysML-v2-Release/tree/2026-10/sysml.library",
     "projects": {
       "Domain Libraries/Analysis": {
         "name": "SysML Analysis Library",
-        "version": "2.0.0"
+        "version": "2.1.0-dev.20261001"
       },
       "Domain Libraries/Cause and Effect": {
         "name": "SysML Cause and Effect Library",
-        "version": "2.0.0"
+        "version": "2.1.0-dev.20261001"
       },
       "Domain Libraries/Geometry": {
         "name": "SysML Geometry Library",
-        "version": "2.0.0"
+        "version": "2.1.0-dev.20261001"
       },
       "Domain Libraries/Metadata": {
         "name": "SysML Metadata Library",
-        "version": "2.0.0"
+        "version": "2.1.0-dev.20261001"
       },
       "Domain Libraries/Quantities and Units": {
         "name": "SysML Quantities and Units Library",
-        "version": "2.0.0"
+        "version": "2.1.0-dev.20261001"
       },
       "Domain Libraries/Requirement Derivation": {
         "name": "SysML Requirement Derivation Library",
-        "version": "2.0.0"
+        "version": "2.1.0-dev.20261001"
       },
       "Kernel Libraries/Kernel Data Type Library": {
         "name": "Kernel Data Type Library",
-        "version": "1.0.0"
+        "version": "1.1.0-dev.20261001"
       },
       "Kernel Libraries/Kernel Function Library": {
         "name": "Kernel Function Library",
-        "version": "1.0.0"
+        "version": "1.1.0-dev.20261001"
       },
       "Kernel Libraries/Kernel Semantic Library": {
         "name": "Kernel Semantic Library",
-        "version": "1.0.0"
+        "version": "1.1.0-dev.20261001"
       },
       "Systems Library": {
         "name": "SysML Systems Library",
-        "version": "2.0.0"
+        "version": "2.1.0-dev.20261001"
       }
     }
   },

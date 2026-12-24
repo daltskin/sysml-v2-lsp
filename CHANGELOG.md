@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.54.0]
+
+### Changed
+
+- The standard library is that of SysML v2 release 2026-10; it was 2026-04.
+
 ## [0.53.0]
 
 ### Fixed
