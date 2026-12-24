@@ -1,5 +1,6 @@
 package MultiplicityExamples {
   doc /* Demonstrates SysML v2 multiplicity patterns */
+  private import ScalarValues::*;
 
   // ── Definitions with multiplicity on features ──────────────
 

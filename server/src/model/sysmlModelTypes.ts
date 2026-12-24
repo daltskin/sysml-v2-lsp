@@ -336,8 +336,8 @@ export interface RelationshipDTO {
 
     /**
      * For a specialization: the `symbolId` of the element its target resolves
-     * to (its general); absent when unresolved or ambiguous, and when it is a
-     * standard library element, which has no `symbolId`. `target` stays the
+     * to (its general), or for a standard library element its standard ID
+     * (KerML 9.1); absent when unresolved or ambiguous. `target` stays the
      * text as written.
      */
     targetId?: string;
@@ -400,9 +400,9 @@ export interface ReferencePathHopDTO {
     status: 'resolved' | 'unresolved' | 'ambiguous';
 
     /**
-     * The `symbolId` of the declaration a resolved hop resolves to; absent for
-     * any other hop, never a guess, and for a standard library element, which
-     * has no `symbolId`.
+     * The `symbolId` of the declaration a resolved hop resolves to, or for a
+     * standard library element its standard ID (KerML 9.1); absent for any
+     * other hop, never a guess.
      */
     targetId?: string;
 }

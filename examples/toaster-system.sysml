@@ -3,6 +3,7 @@
 */
 
 package ToasterSystem {
+    private import ScalarValues::*;
 
     // DOMAIN PILLAR - Define what exists in our system
 

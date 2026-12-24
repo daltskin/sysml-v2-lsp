@@ -22,6 +22,7 @@ import { join, relative, sep } from 'node:path';
 import { escapedName } from '../server/src/utils/identUtils.js';
 import { NAMESPACE_URL } from '../server/src/utils/uuid.js';
 import { LIBRARY_REPO } from './libraryRelease.js';
+import { nodesOf, readXmi, referencesOf, type XmiNode } from './xmiReader.js';
 
 /** The URL prefix of the KerML library packages (KerML 9.1). */
 export const KERML_BASE_URL = 'https://www.omg.org/spec/KerML/';
@@ -109,13 +110,6 @@ function baseUrlOf(path: string): string {
     return path.split(/[\\/]/).includes('Kernel Libraries') ? KERML_BASE_URL : SYSML_BASE_URL;
 }
 
-/** `text` with its XML character references and predefined entities replaced. */
-function unescapeXml(text: string): string {
-    const entities: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
-    return text.replace(/&(?:#x([0-9a-fA-F]+)|#(\d+)|(\w+));/g, (whole, hex?: string, decimal?: string, name?: string) =>
-        hex ? String.fromCodePoint(parseInt(hex, 16)) : decimal ? String.fromCodePoint(Number(decimal)) : entities[name!] ?? whole);
-}
-
 /** An element of an XMI file that has a qualified name. */
 interface XmiElement {
     qualifiedName: string;
@@ -146,83 +140,68 @@ interface XmiAlias {
  * `memberShortName`), whose `memberElement` (an attribute when the element is in the same file, else a child with a
  * `href`) is the element it is for.
  */
-export function xmiElements(xmi: string): { elements: XmiElement[]; aliases: XmiAlias[]; unidentified: string[] } {
-    interface Frame {
-        isElement: boolean;
-        elementId?: string;
-        qualifiedName?: string;
-        topId?: string;
-        alias?: { name: string; shortName?: string; elementId: string; ownerId?: string; ownerQualifiedName?: string; targetId?: string };
-    }
-    const stack: Frame[] = [];
+export function xmiElements(xmi: string, file = 'XMI'): { elements: XmiElement[]; aliases: XmiAlias[]; unidentified: string[] } {
     const elements: XmiElement[] = [];
     const aliases: XmiAlias[] = [];
     /** The qualified names of the elements that have a name but no `elementId`. */
     const unidentified: string[] = [];
-    /** Add `alias`, once its target is known, to the aliases. */
-    const recordAlias = (alias: Frame['alias']): void => {
-        if (alias?.targetId === undefined || alias.ownerId === undefined || alias.ownerQualifiedName === undefined) return;
-        const written = escapedName(alias.name, NO_RESERVED_KEYWORDS);
-        aliases.push({
-            qualifiedName: alias.ownerQualifiedName ? `${alias.ownerQualifiedName}::${written}` : written,
-            elementId: alias.elementId,
-            targetId: alias.targetId,
-            ownerId: alias.ownerId,
-            ...alias.shortName ? { shortName: alias.shortName } : {},
-        });
+    /** Each element's qualified name (`''` for the root namespace; none below an unnamed element) and top-level package's ID. */
+    const named = new Map<XmiNode, { qualifiedName?: string; topId?: string }>();
+    /** Whether `node` is an element: a tag with an `elementId` or a name that is not a relationship of its owner. */
+    const isElement = (node: XmiNode): boolean => node.tag !== 'ownedRelationship'
+        && (node.attributes.has('elementId') || (node.attributes.get('declaredName') || node.attributes.get('declaredShortName')) !== undefined);
+    /** The nearest element above `node`. */
+    const ownerOf = (node: XmiNode): XmiNode | undefined => {
+        let owner = node.parent;
+        while (owner && !isElement(owner)) owner = owner.parent;
+        return owner;
     };
-    for (const tag of xmi.matchAll(/<(\/?)([\w:.-]+)((?:\s+[\w:.-]+="[^"]*")*)\s*(\/?)>/g)) {
-        const [, closing, name, attributes, selfClosing] = tag;
-        if (closing) {
-            recordAlias(stack.pop()!.alias);
-            continue;
-        }
-        const attribute = new Map([...attributes.matchAll(/([\w:.-]+)="([^"]*)"/g)].map(match => [match[1], unescapeXml(match[2])]));
+    for (const node of nodesOf(readXmi(xmi, file))) {
+        const attribute = node.attributes;
         const elementId = attribute.get('elementId');
-        const owner = [...stack].reverse().find(candidate => candidate.isElement);
-        const declaredName = attribute.get('declaredName');
-        const declaredShortName = attribute.get('declaredShortName');
-        const declared = declaredName || declaredShortName;
-        // An element is known by its name as well as by its ID, so that one without an ID is found, not skipped.
-        const frame: Frame = { isElement: (elementId !== undefined || declared !== undefined) && name !== 'ownedRelationship', elementId };
-        if (frame.isElement) {
+        const owner = ownerOf(node);
+        const ownerNamed = owner && named.get(owner);
+        if (isElement(node)) {
+            const declaredName = attribute.get('declaredName');
+            const declaredShortName = attribute.get('declaredShortName');
+            const declared = declaredName || declaredShortName;
             if (!owner) {
-                frame.qualifiedName = '';
-            } else if (declared && owner.qualifiedName !== undefined) {
+                named.set(node, { qualifiedName: '' });
+            } else if (declared && ownerNamed?.qualifiedName !== undefined) {
                 const written = escapedName(declared, NO_RESERVED_KEYWORDS);
-                const isTopLevel = owner.qualifiedName === '';
-                frame.qualifiedName = isTopLevel ? written : `${owner.qualifiedName}::${written}`;
-                frame.topId = isTopLevel ? elementId : owner.topId;
+                const isTopLevel = ownerNamed.qualifiedName === '';
+                const qualifiedName = isTopLevel ? written : `${ownerNamed.qualifiedName}::${written}`;
+                const topId = isTopLevel ? elementId : ownerNamed.topId;
+                named.set(node, { qualifiedName, topId });
                 if (elementId === undefined) {
-                    unidentified.push(frame.qualifiedName);
+                    unidentified.push(qualifiedName);
                 } else elements.push({
-                    qualifiedName: frame.qualifiedName,
+                    qualifiedName,
                     elementId,
                     kind: (attribute.get('xsi:type') ?? '').replace(/^sysml:/, ''),
                     ...declaredName && declaredShortName ? { shortName: declaredShortName } : {},
-                    ...isTopLevel ? {} : { ownerId: owner.elementId },
-                    topId: frame.topId!,
+                    ...isTopLevel ? {} : { ownerId: owner.attributes.get('elementId') },
+                    topId: topId!,
                     isTopLevel,
                 });
             }
         } else if (elementId !== undefined && (attribute.has('memberName') || attribute.has('memberShortName'))) {
+            // An alias: a membership with a name, of the element its `memberElement` names.
             const memberName = attribute.get('memberName');
             const memberShortName = attribute.get('memberShortName');
-            frame.alias = {
-                name: memberName || memberShortName!,
-                ...memberName && memberShortName ? { shortName: memberShortName } : {},
+            const [targetId] = referencesOf(node, 'memberElement');
+            const ownerId = owner?.attributes.get('elementId');
+            const ownerQualifiedName = ownerNamed?.qualifiedName;
+            if (targetId === undefined || ownerId === undefined || ownerQualifiedName === undefined) continue;
+            const written = escapedName(memberName || memberShortName!, NO_RESERVED_KEYWORDS);
+            aliases.push({
+                qualifiedName: ownerQualifiedName ? `${ownerQualifiedName}::${written}` : written,
                 elementId,
-                ownerId: owner?.elementId,
-                ownerQualifiedName: owner?.qualifiedName,
-                targetId: attribute.get('memberElement'),
-            };
-        } else if (name === 'memberElement') {
-            const alias = [...stack].reverse().find(candidate => candidate.alias)?.alias;
-            const target = attribute.get('href')?.split('#')[1];
-            if (alias && target) alias.targetId = target;
+                targetId,
+                ownerId,
+                ...memberName && memberShortName ? { shortName: memberShortName } : {},
+            });
         }
-        if (selfClosing) recordAlias(frame.alias);
-        else stack.push(frame);
     }
     return { elements, aliases, unidentified };
 }
@@ -236,7 +215,7 @@ function xmiFilesUnder(xmiDir: string): string[] {
 }
 
 /** The `.sysml` or `.kerml` file, relative to the library directory, of the XMI file `path`. */
-function libraryFileOf(path: string): string {
+export function libraryFileOf(path: string): string {
     return path.split(sep).join('/').replace(/\.sysmlx$/, '.sysml').replace(/\.kermlx$/, '.kerml');
 }
 
@@ -251,7 +230,7 @@ export function libraryElementIds(xmiFiles: readonly { path: string; content: st
     const aliases = new Map<string, LibraryAliasId>();
     for (const { path, content } of xmiFiles) {
         const baseUrl = baseUrlOf(path);
-        const read = xmiElements(content);
+        const read = xmiElements(content, path);
         for (const qualifiedName of read.unidentified) problems.push(`${qualifiedName} has no elementId`);
         for (const element of read.elements) {
             if (found.has(element.qualifiedName)) problems.push(`${element.qualifiedName} is listed twice`);

@@ -1,4 +1,4 @@
-.PHONY: help install update-deps generate build watch test lint package package-server test-package clean update-grammar dfa update-library ci web bench bench-baseline bench-compare bench-history
+.PHONY: help install update-deps generate build watch test lint package package-server test-package clean update-grammar dfa update-library library-model ci web bench bench-baseline bench-compare bench-history
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | \
@@ -66,6 +66,9 @@ test-package: package-server ## Test npm package in a simulated consumer project
 			if (!exists) ok = false; \
 		} \
 		if (!ok) { console.log('❌ Missing files'); process.exit(1); } \
+		const model = require('path').join(require('path').dirname(pkg.serverPath), '..', '..', 'sysml.library', '.sysml-library-model.json'); \
+		if (!fs.existsSync(model)) { console.log('❌ Missing the standard library model', model); process.exit(1); } \
+		console.log('  ✅ standard library model →', model); \
 		const child = fork(pkg.serverPath, ['--stdio'], { silent: true }); \
 		child.on('error', e => { console.log('❌ Fork failed:', e.message); process.exit(1); }); \
 		setTimeout(() => { \
@@ -105,9 +108,12 @@ dfa: build ## Regenerate the DFA snapshot (run after any grammar change)
 	npm run compile
 	@echo "✅ DFA snapshot regenerated"
 
-update-library: ## Replace the standard library with a SysML v2 release (TAG=2026-10; default: the latest; KEEP_CACHE=1 keeps the download), extract its element IDs and regenerate the DFA snapshots
+update-library: ## Replace the standard library with a SysML v2 release (TAG=2026-10; default: the latest; KEEP_CACHE=1 keeps the download), extract its element IDs, build its model and regenerate the DFA snapshots
 	npx tsx scripts/update-library.ts $(TAG) $(if $(KEEP_CACHE),--keep-cache)
 	$(MAKE) dfa
+
+library-model: ## Build the standard library's model (sysml.library/.sysml-library-model.json) again, as update-library does, from the recorded release's XMI (XMI=<dir>; default: downloaded, and removed after a build that worked unless KEEP_CACHE=1)
+	npx tsx scripts/library-model.ts $(XMI) $(if $(KEEP_CACHE),--keep-cache)
 
 ci: lint build test ## Full CI pipeline
 

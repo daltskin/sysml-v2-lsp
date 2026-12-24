@@ -549,7 +549,8 @@ const RE_DEFINED_BY = /definedby\s*([A-Za-z_]\w*(?:::\w+)*(?:\s*,\s*[A-Za-z_]\w*
  */
 export const MAX_RULE_SEARCH_DEPTH = 6;
 
-const RE_TYPING = /:(?![:>])\s*('[^']+'|[A-Za-z_]\w*(?:::\w+)*)/;
+// A typing `:` (SysML 8.2.2.6.2), neither half of a qualified name's `::` (KerML 8.2.3.4.1) nor of `:>`, `:>>`, `::>`.
+const RE_TYPING = /(?<!:):(?![:>])\s*('[^']+'|[A-Za-z_]\w*(?:::\w+)*)/;
 /**
  * A masked quoted name (`'0'`) ending the qualified name a part of a masked
  * declaration starts with (`'0'`, `SI::'0'`, `$::SI::'0'`), so a quoted name
@@ -947,6 +948,20 @@ export class SymbolTable {
         const specialization = symbol.ownedSpecializations?.find(s => s.kind === 'typing') ?? referenceSubsettingOf(symbol);
         const relationship = specialization ? this.registry.relationshipOf(specialization) : undefined;
         return relationship ? this.resolver.resolveTarget(relationship, this.getIndexes()).targetId : undefined;
+    }
+
+    /**
+     * The element `symbol`'s type names, by ID: the general of its first typing (SysML 7.6.3), else of its first
+     * owned specialization of any other kind (a specialization, subsetting or redefinition, SysML 7.6.2, 7.6.5):
+     * a workspace element's declaration, or a standard library element's symbol. Undefined without one, or when
+     * it doesn't resolve.
+     */
+    typeTargetOf(symbol: SysMLSymbol): SysMLSymbol | undefined {
+        const typing = symbol.ownedSpecializations?.find(s => s.kind === 'typing') ?? symbol.ownedSpecializations?.[0];
+        const relationship = typing ? this.registry.relationshipOf(typing) : undefined;
+        const targetId = relationship ? this.resolver.resolveTarget(relationship, this.getIndexes()).targetId : undefined;
+        const target = targetId === undefined ? undefined : this.registry.getElement(targetId);
+        return target ? this.registry.symbolsOf(target)[0] : undefined;
     }
 
     /**

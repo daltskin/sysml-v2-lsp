@@ -11,7 +11,7 @@ import { SYSML_KEYWORDS } from './sysmlKeywords.js';
  *
  * Consolidates functions that were previously duplicated across
  * definitionProvider, hoverProvider, signatureHelpProvider,
- * renameProvider, sysmlModelProvider, and libraryIndex.
+ * renameProvider and sysmlModelProvider.
  */
 
 /** Whether `c` can start an identifier (A-Z, a-z, _). */

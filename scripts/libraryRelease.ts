@@ -27,8 +27,10 @@
  *    while the cache holds a backup, so a kept backup is never emptied by the next run.
  */
 import { createHash } from 'node:crypto';
-import { type Dirent, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { type Dirent, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { STANDARD_LIBRARY_MODEL_FILE } from '../server/src/library/standardLibraryModel.js';
 
 export const LIBRARY_REPO = 'Systems-Modeling/SysML-v2-Release';
 /** The model files of the library. */
@@ -71,10 +73,17 @@ export function newerRelease(latest: string, recorded: string | undefined): stri
     return recorded === undefined || compareReleases(latest, recorded) > 0 ? latest : undefined;
 }
 
-/** The release recorded in `libraryDir`; undefined when none is. */
+/**
+ * The release recorded in `libraryDir`: by its element ID list, else by its library model (`release`); undefined
+ * when neither records one.
+ */
 export function recordedRelease(libraryDir: string): string | undefined {
-    const file = join(libraryDir, ELEMENT_IDS_FILE);
-    return existsSync(file) ? (JSON.parse(readFileSync(file, 'utf8')) as { library: { release: string } }).library.release : undefined;
+    const read = (file: string): unknown => {
+        const path = join(libraryDir, file);
+        return existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : undefined;
+    };
+    return (read(ELEMENT_IDS_FILE) as { library?: { release?: string } } | undefined)?.library?.release
+        ?? (read(STANDARD_LIBRARY_MODEL_FILE) as { release?: string } | undefined)?.release;
 }
 
 /** The files `dir` holds, recursively, as paths relative to `dir`. */
@@ -201,4 +210,28 @@ export async function withCache(cacheDir: string, keepCache: boolean, work: () =
         throw error;
     }
     if (!keepCache) rmSync(cacheDir, { recursive: true, force: true });
+}
+
+/**
+ * Download release `release` into `cacheDir`: its `sysml.library/` is `library` and its `sysml.library.xmi/`
+ * `xmi`, in `<cacheDir>/<release>/files/`. Only those two are unpacked.
+ */
+export async function downloadRelease(release: string, cacheDir: string): Promise<{ library: string; xmi: string }> {
+    const dir = join(cacheDir, release);
+    const files = join(dir, 'files');
+    const result = { library: join(files, 'sysml.library'), xmi: join(files, 'sysml.library.xmi') };
+    const response = await fetch(`https://github.com/${LIBRARY_REPO}/archive/refs/tags/${release}.tar.gz`);
+    if (!response.ok) throw new Error(`could not download release ${release} of ${LIBRARY_REPO}: HTTP ${response.status}`);
+    mkdirSync(files, { recursive: true });
+    try {
+        const archive = join(dir, 'release.tar.gz');
+        writeFileSync(archive, Buffer.from(await response.arrayBuffer()));
+        const unpacked = spawnSync('tar', ['xzf', archive, '-C', files, '--strip-components=1', '--wildcards', '*/sysml.library/*', '*/sysml.library.xmi/*'], { encoding: 'utf8' });
+        if (unpacked.status !== 0) throw new Error(`could not unpack release ${release}: ${unpacked.stderr}`);
+        rmSync(archive);
+    } catch (error) {
+        rmSync(dir, { recursive: true, force: true });
+        throw error;
+    }
+    return result;
 }

@@ -189,6 +189,36 @@ package Test {
             expect(engine!.attributes['partType']).toBe('Engine');
         });
 
+        // SysML 8.2.2.6.2: only a typing (`:`, `defined by`) gives a usage its type; the qualified name after
+        // `subsets`, `redefines`, `references` or `alias ... for` is the target of another relationship.
+        it('gives no part or port type for the target of a keyword subsetting, redefinition, reference subsetting or alias', async () => {
+            const model = await getModelForText(`
+package Q {
+    part def Big { part inner; port pp; }
+    part big : Big;
+    port def P;
+}
+package T {
+    part t : Q::Big;
+    port tp : Q::P;
+    part b : Q::Big { part i redefines Q::Big::inner; port pr redefines Q::Big::pp; }
+    part s subsets Q::big;
+    part r references Q::big;
+    alias A for Q::Big;
+}
+`, ['elements']);
+            const all: any[] = [];
+            const walk = (elements: any[]) => elements.forEach(element => { all.push(element); walk(element.children ?? []); });
+            walk(model.elements!);
+            const types = (name: string) => {
+                const { partType, portType } = all.find(element => element.name === name)!.attributes;
+                return { partType, portType };
+            };
+            expect(types('t')).toEqual({ partType: 'Q::Big', portType: undefined });
+            expect(types('tp')).toEqual({ partType: undefined, portType: 'Q::P' });
+            for (const name of ['i', 'pr', 's', 'r', 'A']) expect(types(name)).toEqual({ partType: undefined, portType: undefined });
+        });
+
         it('should derive visibility from membership syntax, not documentation prose', async () => {
             const model = await getModelForText(`
 package Demo {
@@ -3442,7 +3472,7 @@ package Demo {
             it('types a usage by, and specializes a conjugate from, a port definition written through an alias as its conjugate (SysML 8.2.2.12 Note 2, 8.3.12.2)', async () => {
                 const model = await getModelForText(`
 package Demo {
-    port def P { in item f : Anything; }
+    port def P { in item f : Base::Anything; }
     alias AP for P;
     part a : ~AP;
     part b : AP::'~AP';
