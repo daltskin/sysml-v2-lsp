@@ -5,6 +5,7 @@
 ### Fixed
 
 - Limit scheduled standard-library proposals to the approved formal-compatible release (`2026-04`), rather than selecting newer development libraries. Keep `RELEASE_TOKEN` authentication and report its required repository permissions when PR creation fails.
+- Isolate the invalid provider benchmark fixture in its own document manager so its duplicate definitions do not make the valid model's hover and definition targets ambiguous during `make bench`.
 
 ## [0.53.0]
 
