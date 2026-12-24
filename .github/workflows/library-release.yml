@@ -1,6 +1,6 @@
 name: Library Release
 
-# Watches the release tags of the SysML v2 release repository. On a newer release than the one
+# Watches approved release tags of the SysML v2 release repository. On a newer release than the one
 # sysml.library/ comes from, it opens a pull request with the new library, its element IDs and the
 # next minor version. It never merges, approves or auto-merges that pull request.
 on:
@@ -12,6 +12,11 @@ on:
 permissions:
   contents: write
   pull-requests: write
+
+# A monthly upstream release is not necessarily a new formal OMG library.
+# Advance this cap only after reviewing its compatibility with the formal specifications.
+env:
+  FORMAL_LIBRARY_RELEASE: '2026-04'
 
 jobs:
   watch:
@@ -31,10 +36,10 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
-          NEWER=$(npx tsx scripts/update-library.ts --newer)
+          NEWER=$(npx tsx scripts/update-library.ts --newer --through "$FORMAL_LIBRARY_RELEASE")
           echo "release=${NEWER}" >> "$GITHUB_OUTPUT"
           echo "previous=$(npx tsx scripts/update-library.ts --recorded)" >> "$GITHUB_OUTPUT"
-          if [ -z "$NEWER" ]; then echo "The library is the latest release."; fi
+          if [ -z "$NEWER" ]; then echo "The library is current through approved release $FORMAL_LIBRARY_RELEASE; newer development releases are not proposed."; fi
 
       - name: Update the library
         if: steps.release.outputs.release != ''
@@ -69,12 +74,18 @@ jobs:
         if: steps.release.outputs.release != ''
         env:
           GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          BRANCH: upstream/${{ steps.release.outputs.release }}
+          LIBRARY_RELEASE: ${{ steps.release.outputs.release }}
+          PREVIOUS_RELEASE: ${{ steps.release.outputs.previous }}
         run: |
-          BRANCH="upstream/${{ steps.release.outputs.release }}"
-          if [ -n "$(gh pr list --head "$BRANCH" --state open --json number --jq '.[].number')" ]; then
+          EXISTING=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[].number')
+          if [ -n "$EXISTING" ]; then
             echo "A pull request for $BRANCH is open already."
           else
-            gh pr create --base main --head "$BRANCH" \
-              --title "chore: standard library of SysML v2 release ${{ steps.release.outputs.release }}" \
-              --body "The standard library is that of SysML v2 release ${{ steps.release.outputs.release }}; it was ${{ steps.release.outputs.previous }}. The diff of \`sysml.library/\` shows the library's changes, \`.element-ids.json\` the element IDs that changed. Merging releases version ${VERSION}."
+            if ! gh pr create --base main --head "$BRANCH" \
+              --title "chore: standard library of SysML v2 release $LIBRARY_RELEASE" \
+              --body "The standard library is that of SysML v2 release $LIBRARY_RELEASE; it was $PREVIOUS_RELEASE. The diff of \`sysml.library/\` shows the library's changes, \`.element-ids.json\` the element IDs that changed. Merging releases version ${VERSION}."; then
+              echo "::error::Could not open the library PR. Check RELEASE_TOKEN repository access and Contents/Pull requests write permissions. The branch is retained; inspect existing PRs before retrying. See README.md: Standard library."
+              exit 1
+            fi
           fi

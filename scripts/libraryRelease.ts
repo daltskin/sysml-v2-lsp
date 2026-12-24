@@ -61,9 +61,12 @@ export function compareReleases(a: string, b: string): number {
     return va[0] - vb[0] || va[1] - vb[1] || va[2] - vb[2];
 }
 
-/** The latest release among `tags`, ignoring every tag that is not a release tag; throws when there is none. */
-export function latestRelease(tags: readonly string[]): string {
-    const releases = tags.filter(isReleaseTag).sort(compareReleases);
+/** The latest release among `tags`, optionally capped at an explicitly approved release; throws when there is none. */
+export function latestRelease(tags: readonly string[], through?: string): string {
+    if (through !== undefined && !isReleaseTag(through)) throw new Error(`'${through}' is not a release tag (YYYY-MM or YYYY-MM.N)`);
+    const releases = tags.filter(isReleaseTag)
+        .filter(tag => through === undefined || compareReleases(tag, through) <= 0)
+        .sort(compareReleases);
     if (releases.length === 0) throw new Error(`no release tag (YYYY-MM or YYYY-MM.N) among ${tags.length} tags of ${LIBRARY_REPO}`);
     return releases[releases.length - 1];
 }

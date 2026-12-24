@@ -18,6 +18,8 @@
  *   npx tsx scripts/update-library.ts --latest        print the latest release tag
  *   npx tsx scripts/update-library.ts --recorded      print the release tag the copy comes from
  *   npx tsx scripts/update-library.ts --newer         print the latest release tag if it is newer than the recorded one
+ *   npx tsx scripts/update-library.ts --newer --through YYYY-MM
+ *                                                     limit discovery to an explicitly approved release
  */
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -62,10 +64,19 @@ async function update(release: string | undefined, keepCache: boolean): Promise<
 async function main(): Promise<void> {
     const arguments_ = process.argv.slice(2);
     const keepCache = arguments_.includes('--keep-cache');
-    const [argument] = arguments_.filter(argument => argument !== '--keep-cache');
-    if (argument === '--latest') console.log(latestRelease(await fetchTags()));
+    const throughIndex = arguments_.indexOf('--through');
+    const through = throughIndex < 0 ? undefined : arguments_[throughIndex + 1];
+    if (throughIndex >= 0 && (through === undefined || !isReleaseTag(through))) {
+        throw new Error('--through requires a release tag (YYYY-MM or YYYY-MM.N)');
+    }
+    const [argument] = arguments_.filter((argument, index) =>
+        argument !== '--keep-cache' && (throughIndex < 0 || (index !== throughIndex && index !== throughIndex + 1)));
+    if (through !== undefined && argument !== '--latest' && argument !== '--newer') {
+        throw new Error('--through is only supported with --latest or --newer');
+    }
+    if (argument === '--latest') console.log(latestRelease(await fetchTags(), through));
     else if (argument === '--recorded') console.log(recordedRelease(libraryDir) ?? '');
-    else if (argument === '--newer') console.log(newerRelease(latestRelease(await fetchTags()), recordedRelease(libraryDir)) ?? '');
+    else if (argument === '--newer') console.log(newerRelease(latestRelease(await fetchTags(), through), recordedRelease(libraryDir)) ?? '');
     else await update(argument || undefined, keepCache);
 }
 
