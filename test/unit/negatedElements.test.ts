@@ -50,14 +50,14 @@ describe('negated assert constraint and satisfy requirement usages, and KerML in
         const elements = parsed(`package Demo {
     constraint def Limit;
     constraint overheated;
-    requirement safe;
+    requirement def Safety;
     part def Engine {
         assert constraint c1 : Limit;
         assert not constraint c2 : Limit;
         assert overheated;
         assert not overheated;
-        satisfy requirement s1 : safe;
-        assert not satisfy requirement s2 : safe;
+        satisfy requirement s1 : Safety;
+        assert not satisfy requirement s2 : Safety;
     }
 }`);
         expect(negationsOf(elements, 'assert constraint')).toEqual([undefined, true, undefined, true]);
@@ -107,6 +107,53 @@ describe('negated assert constraint and satisfy requirement usages, and KerML in
         expect(negationsOf(parsed(inPart('satisfy safe {assert not c;}')), 'satisfy requirement')).toEqual([undefined]);
     });
 
+    it('takes no name spelled like the keyword for the keyword (KerML 8.2.2.3)', () => {
+        const members = `constraint 'not'; requirement 'not satisfy' : Safety;
+        assert 'not';
+        assert not 'not';
+        assert constraint 'assert not' : Limit;
+        satisfy 'not satisfy';
+        not satisfy 'not satisfy';`;
+        const elements = parsed(inPart(members));
+        expect(negationsOf(elements, 'assert constraint')).toEqual([undefined, true, undefined]);
+        expect(negationsOf(elements, 'satisfy requirement')).toEqual([undefined, true]);
+
+        const invariants = parsed("package Demo { class C { feature a; inv 'false' {a} inv false 'true' {a} inv true 'inv false' {a} } }", kermlUri);
+        expect(negationsOf(invariants, 'inv')).toEqual([undefined, true, undefined]);
+    });
+
+    it('takes no word of a note or comment for the keyword, and reads the keyword next to one (KerML 8.2.2.2)', () => {
+        const elements = parsed(inPart(`assert // not
+            c;
+        assert // asserted
+            not // negated
+            c;
+        assert constraint n { /* assert not c; */ a }
+        satisfy // not
+            safe;
+        not // negated
+            satisfy safe;`));
+        expect(negationsOf(elements, 'assert constraint')).toEqual([undefined, true, undefined]);
+        expect(negationsOf(elements, 'satisfy requirement')).toEqual([undefined, true]);
+
+        const invariants = parsed(`package Demo { class C { feature a;
+            inv // false
+                i1 {a}
+            inv // negated
+                false i2 {a}
+        } }`, kermlUri);
+        expect(negationsOf(invariants, 'inv')).toEqual([undefined, true]);
+    });
+
+    it('tells a usage from the invariant in the body expression of its value, also in SysML (KerML 8.2.5.7.4)', () => {
+        const negations = (member: string) => {
+            const elements = parsed(inPart(member));
+            return { owner: negationsOf(elements, 'assert constraint'), inline: negationsOf(elements, 'inv') };
+        };
+        expect(negations('assert constraint n = { inv false i {true} true };')).toEqual({ owner: [undefined], inline: [true] });
+        expect(negations('assert not constraint n = { inv i {true} true };')).toEqual({ owner: [true], inline: [undefined] });
+    });
+
     it('marks a KerML invariant declared with `false`, not one declared with `true` or neither (KerML 8.2.5.7.4)', () => {
         const elements = parsed(`package Demo {
     class C {
@@ -137,5 +184,18 @@ describe('negated assert constraint and satisfy requirement usages, and KerML in
         for (const field of ['type', 'name', 'displayName', 'symbolId'] as const) {
             expect(negated[field], field).toBe(before[field]);
         }
+    });
+
+    it('gives the negation of the current text after a document is closed and opened again at the same version', () => {
+        const dm = new DocumentManager();
+        const opened = (keywords: string) => {
+            dm.parse(TextDocument.create(sysmlUri, 'sysml', 1, inPart(`${keywords} constraint n : Limit;`)));
+            return negationsOf(elementsOf(dm, sysmlUri), 'assert constraint');
+        };
+        expect(opened('assert')).toEqual([undefined]);
+        dm.remove(sysmlUri);
+        expect(opened('assert not')).toEqual([true]);
+        dm.remove(sysmlUri);
+        expect(opened('assert')).toEqual([undefined]);
     });
 });

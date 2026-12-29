@@ -1815,7 +1815,7 @@ export class SymbolTable {
     }
 
     /**
-     * A satisfy requirement usage's requirement and `by` subject (SysML 8.2.2.20): the typing of its
+     * A satisfy requirement usage's requirement and `by` subject (SysML 8.2.2.21.2): the typing of its
      * declaration (`satisfy requirement sr : RD`), or its shorthand reference (`satisfy viewpoint1;`,
      * `satisfy RD by p;`), and the subject's reference expression (7.21.4). Read from the parse tree only.
      */

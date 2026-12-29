@@ -309,7 +309,7 @@ export interface SysMLSymbol {
     flowEndPaths?: { source?: WrittenReferenceChain; target?: WrittenReferenceChain };
     /**
      * The requirement a satisfy requirement usage satisfies, and its `by` subject, as written
-     * (SysML 8.2.2.20, 7.21.4): the typing of its declaration, or its shorthand reference.
+     * (SysML 8.2.2.21.2, 7.21.4): the typing of its declaration, or its shorthand reference.
      */
     satisfaction?: { requirement?: string; subject?: string; subjectPath?: string[]; subjectChain?: ReferenceChain; asserted?: boolean };
     /**
