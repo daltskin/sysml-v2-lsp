@@ -277,6 +277,11 @@ export interface SysMLSymbol {
      */
     featureValue?: { expression: string; isDefault: boolean; isInitial: boolean };
     /**
+     * The result expression that ends the element's own body, as written: the condition of a
+     * constraint, the result of a calculation or case (SysML 8.2.2.19, 8.2.2.22 `ResultExpressionMember`).
+     */
+    resultExpression?: string;
+    /**
      * Keywords of the element's own prefix and multiplicity part, in written
      * order (`in`, `abstract`, `constant`, `ref`, `end`, `ordered`, ...).
      */

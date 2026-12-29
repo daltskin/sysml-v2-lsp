@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- `sysml/model` reports the result expression of a constraint, calculation, case or KerML function or expression as its `resultExpression` attribute, as written (SysML 8.2.2.19, 8.2.2.20, 8.2.2.22; KerML 8.2.5.7.1).
+
 ## [0.53.1]
 
 ### Fixed

@@ -77,6 +77,22 @@ const VALUE_DECLARATION_RULES = new RuleSet({
 });
 
 /**
+ * The bodies that may end with a result expression: a function's body (KerML 8.2.5.7.1), and a
+ * calculation's or constraint's and a case's body (SysML 8.2.2.19, 8.2.2.20, 8.2.2.22).
+ */
+const RESULT_BODY_RULES = new RuleSet({
+    kerml: [
+        KerMLParser.RULE_functionBody,
+        KerMLParser.RULE_functionBodyPart,
+    ],
+    sysml: [
+        SysMLv2Parser.RULE_calculationBody,
+        SysMLv2Parser.RULE_calculationBodyPart,
+        SysMLv2Parser.RULE_caseBody,
+    ],
+});
+
+/**
  * A flow's payload and ends, and a message's events: they declare names and
  * types of their own, never the flow's.
  */
@@ -1617,6 +1633,7 @@ export class SymbolTable {
         const documentation = declaresFeatures ? this.extractDocumentation(ctx) : undefined;
         const visibility = this.extractVisibility(ctx);
         const featureValue = declaresFeatures ? this.extractFeatureValue(ctx) : undefined;
+        const resultExpression = declaresFeatures ? this.extractResultExpression(ctx) : undefined;
         const prefixKeywords = declaresFeatures ? this.extractPrefixKeywords(ctx) : [];
         const ownedSpecializations = declaresFeatures ? this.extractOwnedSpecializations(ctx) : [];
         // Only extract multiplicity for usages
@@ -1673,6 +1690,7 @@ export class SymbolTable {
             documentation,
             visibility,
             featureValue,
+            resultExpression,
             prefixKeywords: prefixKeywords.length > 0 ? prefixKeywords : undefined,
             isReturn: this.isReturnParameter(ctx) || undefined,
             ownedSpecializations: ownedSpecializations.length > 0 ? ownedSpecializations : undefined,
@@ -2925,6 +2943,27 @@ export class SymbolTable {
             isDefault: g.token(featureValueCtx, g.kermlToken(KerMLLexer.DEFAULT)) !== null,
             isInitial: g.token(featureValueCtx, g.kermlToken(KerMLLexer.COLON_EQ)) !== null,
         };
+    }
+
+    /**
+     * The result expression that ends `ctx`'s own body (KerML 8.2.5.7.1, SysML 8.2.2.19
+     * `ResultExpressionMember`), as written, with whitespace and comments as one space. Only the
+     * bodies between `ctx` and its result expression are entered, never a member of the body, so
+     * a nested element's result expression is not taken for `ctx`'s.
+     */
+    private extractResultExpression(ctx: ParserRuleContext): string | undefined {
+        const g = this.language.grammar;
+        const pending: ParserRuleContext[] = [ctx];
+        for (let current = pending.pop(); current; current = pending.pop()) {
+            const member = g.child(current, g.kermlRule(KerMLParser.RULE_resultExpressionMember));
+            const expression = g.child(member, g.kermlRule(KerMLParser.RULE_ownedExpression));
+            if (expression) return this.tokensText(this.subtreeTokens(expression));
+            for (let i = 0; i < current.getChildCount(); i++) {
+                const child = current.getChild(i);
+                if (child instanceof ParserRuleContext && RESULT_BODY_RULES.has(g, child.ruleIndex)) pending.push(child);
+            }
+        }
+        return undefined;
     }
 
     /**

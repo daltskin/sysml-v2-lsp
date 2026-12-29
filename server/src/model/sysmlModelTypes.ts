@@ -277,6 +277,9 @@ export interface SysMLElementDTO {
      *                   (whitespace and comments between its parts as one space)
      *   isDefault     – true for a default feature value (`default`, `default =`, `default :=`)
      *   isInitial     – true for an initial feature value (`:=`, `default :=`)
+     *   resultExpression – The expression that ends the body of a constraint, calculation, case or
+     *                   KerML function or expression, as written, without the body's braces
+     *                   (SysML 8.2.2.19, 8.2.2.22 `ResultExpressionMember`)
      *   visibility    – 'public' | 'private' | 'protected'
      *   isAnonymous   – true for an element without a name (its `name` is empty)
      */
