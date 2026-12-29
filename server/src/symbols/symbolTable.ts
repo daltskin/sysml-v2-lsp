@@ -823,7 +823,7 @@ export class SymbolTable {
      * satisfies nothing), and a requirement that resolves to no element.
      */
     satisfiedRequirementIdOf(symbol: SysMLSymbol): string | undefined {
-        if (!symbol.satisfaction?.requirement || symbol.satisfaction.negated) return undefined;
+        if (!symbol.satisfaction?.requirement || symbol.isNegated) return undefined;
         const requirementId = this.requirementReferenceIdOf(symbol);
         // A `by` subject that names no element is no satisfying feature, so the usage satisfies nothing (SysML 7.21.4).
         if (requirementId === undefined || (symbol.satisfaction.subjectChain && this.satisfyingFeatureIdOf(symbol) === undefined)) return undefined;
@@ -1682,6 +1682,7 @@ export class SymbolTable {
             flowEndHeads: isFlow(kind) ? this.extractFlowEndHeads(ctx) : undefined,
             flowEndPaths: isFlow(kind) ? this.extractFlowEndPaths(ctx) : undefined,
             satisfaction,
+            isNegated: this.isNegated(ctx, kind) || undefined,
             verification,
             requirementKind,
             transitionTrigger: transition?.trigger,
@@ -1795,6 +1796,25 @@ export class SymbolTable {
     }
 
     /**
+     * Whether an element of kind `kind` is negated (KerML 8.3.4.7.5 `Invariant::isNegated`): `not` in an
+     * assert constraint usage (SysML 8.2.2.20) or a satisfy requirement usage (8.2.2.21.2), `false` in a
+     * KerML invariant (KerML 8.2.5.7.4). Only the element's own keyword counts, a direct child of its
+     * context, never one in its expression or body.
+     */
+    private isNegated(ctx: ParserRuleContext, kind: SysMLSymbol['kind']): boolean {
+        const g = this.language.grammar;
+        switch (kind) {
+            case SysMLElementKind.AssertConstraintUsage:
+            case SysMLElementKind.SatisfyRequirementUsage:
+                return g.token(ctx, g.kermlToken(KerMLLexer.NOT)) !== null;
+            case KerMLElementKind.Invariant:
+                return g.token(ctx, g.kermlToken(KerMLLexer.FALSE)) !== null;
+            default:
+                return false;
+        }
+    }
+
+    /**
      * A satisfy requirement usage's requirement and `by` subject (SysML 8.2.2.20): the typing of its
      * declaration (`satisfy requirement sr : RD`), or its shorthand reference (`satisfy viewpoint1;`,
      * `satisfy RD by p;`), and the subject's reference expression (7.21.4). Read from the parse tree only.
@@ -1819,11 +1839,9 @@ export class SymbolTable {
         const subjectPath = rawSegments?.map(segment => this.cleanTransitionText(segment) ?? '');
         // The same segments as a feature chain, resolved by ID (`satisfyingFeatureIdOf`); `$::` makes the first one global.
         const subjectChain: ReferenceChain | undefined = subjectExpression ? this.referenceChainOf(subjectExpression.getText()) : undefined;
-        // A negated satisfy (`not satisfy`, `assert not satisfy`) asserts that the requirement is not satisfied (7.21.4, 7.20.3).
-        const negated = this.language.grammar.token(ctx, this.language.grammar.kermlToken(KerMLLexer.NOT)) !== null;
         // The textual notation declares a satisfy with `assert` before `satisfy` (SysML 8.2.2.21.2).
         const asserted = this.language.grammar.token(ctx, this.language.grammar.sysmlToken(SysMLv2Lexer.ASSERT)) !== null;
-        return { requirement, subject, subjectPath, subjectChain, negated, asserted };
+        return { requirement, subject, subjectPath, subjectChain, asserted };
     }
 
     /**

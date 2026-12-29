@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- `sysml/model` marks a negated element with the attribute `isNegated: true` (KerML 8.3.4.7.5 `Invariant::isNegated`): an assert constraint usage (`assert not c;`, SysML 7.20.3) or a satisfy requirement usage (`not satisfy r;`, `assert not satisfy r;`, SysML 7.21.4) declared with `not`, and a KerML invariant declared with `false` (`inv false {...}`, KerML 8.2.5.7.4). An element that is not negated does not have the attribute.
+
 ## [0.53.1]
 
 ### Fixed
