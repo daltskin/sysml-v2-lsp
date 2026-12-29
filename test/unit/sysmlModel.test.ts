@@ -3227,6 +3227,74 @@ package Demo {
 `, KERML_URI)).map(([, expression]) => expression)).toEqual(['x + 1', 'x > 2', 'x + 3', 'x > 4', 'x > 5', 'x > 6']);
             });
 
+            it('reports it for every such kind without a name', async () => {
+                expect(await resultsOf(`
+package Demo {
+    attribute x;
+    constraint def { x > 1 }
+    constraint { x > 2 }
+    assert constraint { x > 3 }
+    assert not constraint { x > 4 }
+    requirement def R {
+        assume constraint { x > 5 }
+        require constraint { x > 6 }
+    }
+    calc def { x + 1 }
+    calc { x + 2 }
+    case def { x + 3 }
+    case { x + 4 }
+    analysis def { x + 5 }
+    analysis { x + 6 }
+    verification def { x + 7 }
+    verification { x + 8 }
+    use case def { x + 9 }
+    use case { x + 10 }
+    use case u {
+        include use case { x + 11 }
+    }
+}
+`)).toEqual([
+                    ['constraint def', 'x > 1'],
+                    ['constraint', 'x > 2'],
+                    ['assert constraint', 'x > 3'],
+                    ['assert constraint', 'x > 4'],
+                    ['requirement constraint', 'x > 5'],
+                    ['requirement constraint', 'x > 6'],
+                    ['calc def', 'x + 1'],
+                    ['calc', 'x + 2'],
+                    ['case def', 'x + 3'],
+                    ['case', 'x + 4'],
+                    ['analysis case def', 'x + 5'],
+                    ['analysis case', 'x + 6'],
+                    ['verification def', 'x + 7'],
+                    ['verification', 'x + 8'],
+                    ['use case def', 'x + 9'],
+                    ['use case', 'x + 10'],
+                    ['include use case', 'x + 11'],
+                ]);
+            });
+
+            it('reports it for the KerML functions and expressions without a name', async () => {
+                expect(await resultsOf(`
+package Demo {
+    feature x;
+    function G;
+    predicate H;
+    function { x + 1 }
+    predicate { x > 2 }
+    expr : G { x + 3 }
+    bool : H { x > 4 }
+    inv { x > 5 }
+}
+`, KERML_URI)).toEqual([
+                    ['function', 'x + 1'],
+                    ['predicate', 'x > 2'],
+                    ['expr', 'x + 3'],
+                    ['bool', 'x > 4'],
+                    ['inv', 'x > 5'],
+                ]);
+            });
+
             it('reports it after other members and a visibility, a bare name included', async () => {
                 expect((await resultsOf(`
 package Demo {
