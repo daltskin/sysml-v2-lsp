@@ -8,7 +8,7 @@
 
 import type { Position, Range } from 'vscode-languageserver';
 import type { RegistryElement, RegistryRelationship } from '../symbols/elementRegistry.js';
-import { ImportTarget, kindLanguage, SysMLSymbol } from '../symbols/sysmlElements.js';
+import { ImportTarget, isType, kindLanguage, SysMLSymbol } from '../symbols/sysmlElements.js';
 import { isPositionInRange } from '../parser/positionUtils.js';
 import { loadLibraryModel } from '../platform/libraryFiles.js';
 import { canonicalLibraryUri } from '../utils/documentUri.js';
@@ -32,6 +32,8 @@ export class StandardLibrary {
     /** The symbols built so far (`symbolOf`), kept for the process: the library never changes. */
     private readonly symbols = new Map<string, SysMLSymbol>();
     private readonly rootIds: string[] = [];
+    /** The names and short names of the members of the library's types (`hasTypeMember`), collected on first use. */
+    private typeMemberNames?: Set<string>;
     /** Each document's URI, by its index in the model's `files`. */
     private readonly uris: string[];
     /** The IDs of the elements each document declares, in document order, by the document's canonical URI (`canonicalLibraryUri`). */
@@ -124,6 +126,23 @@ export class StandardLibrary {
     /** For a library alias, the ID of the element it is for (KerML 7.2.5.2); none for any other element. */
     aliasTargetOf(id: string): string | undefined {
         return this.modelElements.get(id)?.target;
+    }
+
+    /**
+     * Whether a type of the library has a member by the name or short name `name`, which a workspace type may inherit by a
+     * specialization its kind implies (SysML 8.4.1).
+     */
+    hasTypeMember(name: string): boolean {
+        if (!this.typeMemberNames) {
+            this.typeMemberNames = new Set();
+            for (const { ownerId, name: memberName, shortName } of this.elements.values()) {
+                const owner = ownerId === undefined ? undefined : this.elements.get(ownerId);
+                if (!owner || !isType(owner.kind)) continue;
+                if (memberName !== undefined) this.typeMemberNames.add(memberName);
+                if (shortName !== undefined) this.typeMemberNames.add(shortName);
+            }
+        }
+        return this.typeMemberNames.has(name);
     }
 
     /** Whether `symbol` is a library element's symbol (`symbolOf`). */

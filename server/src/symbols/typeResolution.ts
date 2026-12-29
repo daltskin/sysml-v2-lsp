@@ -116,8 +116,8 @@ export function unresolvedWrittenTargets(symbol: SysMLSymbol, symbolTable: Symbo
 /**
  * Whether `alias` is certainly for no element: its target doesn't resolve, without an issue that is reported on its own
  * (`AliasResolution.issue`), and the name at which it stops can't be that of an element the server doesn't know. Such an
- * element is one that has no symbol (`isDeclaredWithoutSymbol`), or one that a type inherits by a specialization its
- * kind implies (SysML 8.4.1).
+ * element is one that has no symbol (`isDeclaredWithoutSymbol`), one that a type inherits by a specialization its
+ * kind implies (SysML 8.4.1), or one that a view exposes (SysML 7.26.2).
  */
 function isBrokenAlias(
     alias: SysMLSymbol, target: NonNullable<SysMLSymbol['aliasTarget']>, symbolTable: SymbolTable | undefined, resolver: NamespaceResolver, indexes: SymbolIndexes,
@@ -125,13 +125,17 @@ function isBrokenAlias(
     const { symbol: aliased, issue } = resolver.aliasedElementOf(alias, indexes);
     if (aliased || issue) return false;
     const owners = enclosingNamespaces(alias, indexes);
-    const segments = resolver.resolveSegmentsIn(target.global ? undefined : owners[0], target.names, indexes, undefined, 'import');
+    const segments = resolver.resolveSegmentsIn(target.global ? undefined : owners[0], target.names, indexes, undefined, 'alias');
     const stop = segments.findIndex(segment => !segment.symbol);
     if (stop === -1) return false;
     if (symbolTable?.isDeclaredWithoutSymbol(target.names[stop])) return false;
-    if (stop === 0) return target.names.length > 1 || target.global || !owners.some(owner => isType(owner.kind));
-    const qualifier = resolver.aliasedElementOf(segments[stop - 1].symbol!, indexes).symbol;
-    return qualifier === undefined || !isType(qualifier.kind);
+    if (stop === 0 && (target.names.length > 1 || target.global)) return true;
+    const qualifier = stop > 0 ? resolver.aliasedElementOf(segments[stop - 1].symbol!, indexes).symbol : undefined;
+    const namespaces = stop === 0 ? owners : qualifier ? [qualifier] : [];
+    if (namespaces.some(({ kind }) => kind === SysMLElementKind.ViewUsage)) return false;
+    if (!namespaces.some(({ kind }) => isType(kind))) return true;
+    const library = indexes.registry.standardLibrary;
+    return library !== undefined && !library.hasTypeMember(target.names[stop]);
 }
 
 /** The namespaces enclosing `symbol`, innermost first. */

@@ -412,10 +412,11 @@ export interface TargetResolution {
 
 /**
  * How a name is resolved (`NamespaceResolver.resolveSegmentsIn`): as a
- * reference, as the general of a typing or specialization, or as an import's
- * target.
+ * reference, as the general of a typing or specialization, as an import's
+ * target, or as an alias's: as an import's, a member the namespace owns before
+ * others of its name.
  */
-export type ResolutionMode = 'reference' | 'general' | 'import';
+export type ResolutionMode = 'reference' | 'general' | 'import' | 'alias';
 
 /** A result of a qualified name's resolution, with the result of its qualification part it was reached through. */
 interface PathStep {
@@ -434,12 +435,6 @@ type CacheKey = NamespaceScope | string;
 interface ResolverCache {
     tables: Map<NamespaceScope, MemberTable>;
     targets: Map<string, TargetResolution>;
-    /** The element each alias is for, by the alias's ID (`aliasedElementOf`). */
-    aliasedElements: Map<string, AliasResolution>;
-    /** The IDs of the aliases whose element is being resolved, whose names are pending (KerML 8.2.3.5.1). */
-    aliasesInProgress: Set<string>;
-    /** Why resolving the outermost of them stopped, if it did. */
-    aliasIssue?: AliasResolution['issue'];
     inProgress: CacheKey[];
     /** For a provisional result, the results in progress it was computed from. */
     sources: Map<CacheKey, Set<CacheKey>>;
@@ -461,6 +456,16 @@ interface ResolverCache {
     redefinedByMembers?: Map<NamespaceScope, ReadonlySet<SysMLSymbol>>;
 }
 
+/** The cache of the workspace, with its aliases; a standard library alias is resolved in its library, by ID. */
+interface WorkspaceCache extends ResolverCache {
+    /** The element each alias is for, by the alias's ID (`aliasedElementOf`). */
+    aliasedElements: Map<string, AliasResolution>;
+    /** The IDs of the aliases whose element is being resolved, whose names are pending (KerML 8.2.3.5.1). */
+    aliasesInProgress: Set<string>;
+    /** Why resolving the outermost of them stopped, if it did. */
+    aliasIssue?: AliasResolution['issue'];
+}
+
 /**
  * The member tables of each standard library's namespaces, for the process: a library namespace's
  * table is computed from the library alone, by ID (`StandardLibrary`), so no workspace change
@@ -478,7 +483,7 @@ const libraryCaches = new WeakMap<StandardLibrary, ResolverCache>();
  * library namespace's for the process.
  */
 export class NamespaceResolver {
-    private cacheByIndexes = new WeakMap<SymbolIndexes, ResolverCache>();
+    private cacheByIndexes = new WeakMap<SymbolIndexes, WorkspaceCache>();
     /** `(candidate, owner)` pairs currently mid-check in `isSpecializationOf`, guarding against re-entrant recursion. */
     private specializationChecksInProgress = new Map<SysMLSymbol, Set<SysMLSymbol>>();
 
@@ -709,10 +714,10 @@ export class NamespaceResolver {
     /**
      * The element an alias is for (KerML 7.2.5.2): its target, the name after `for`, resolved from the namespace owning
      * the alias, followed through aliases for aliases. Its target is resolved as an import's is (SysML 7.5.3), every
-     * element of that name counting, so a target naming more than one element is ambiguous. No symbol when the target
-     * doesn't resolve. Resolution stops, with the `issue`, at an ambiguous target, at an alias still being resolved (KerML
-     * 8.2.3.5.1) and after `MAX_ALIASES_FOLLOWED` aliases, those that qualify a target included. Any other element is
-     * its own.
+     * member of that name counting unless the namespace owns one, so the name of several imported members is ambiguous.
+     * No symbol when the target doesn't resolve. Resolution stops, with the `issue`, at an ambiguous target, at an alias
+     * still being resolved (KerML 8.2.3.5.1) and after `MAX_ALIASES_FOLLOWED` aliases, those that qualify a target
+     * included. Any other element is its own.
      */
     aliasedElementOf(element: SysMLSymbol, indexes: SymbolIndexes): AliasResolution {
         if (element.kind !== KerMLElementKind.Alias) return { symbol: element, ambiguous: false };
@@ -734,6 +739,7 @@ export class NamespaceResolver {
                     resolution = { ambiguous: false };
                     break;
                 }
+                this.prepareTarget(alias, indexes);
                 pending.add(alias.symbolId);
                 followed.push(alias);
                 resolution = this.namedByAlias(alias, indexes);
@@ -741,14 +747,26 @@ export class NamespaceResolver {
         } finally {
             for (const { symbolId } of followed) pending.delete(symbolId);
         }
-        // Of an alias that qualifies the target of another one, the issue is that other one's. It is resolved again there
-        // whether or not it is kept, so the result doesn't depend on which alias is asked for first.
+        // Of an alias that qualifies the target of another one, the issue is that other one's.
         let result: AliasResolution = resolution;
         if (resolution.ambiguous) result = { ...resolution, issue: 'ambiguous', ambiguousTarget: followed.at(-1)?.aliasTarget };
         else if (!resolution.symbol && pending.size === 0) result = { ...resolution, issue: cache.aliasIssue };
-        // Kept only when nothing it may have been computed from was still incomplete: another alias, or a member table.
+        // Kept only when no other alias and no member table, from which it may have been computed, was still incomplete.
         if (pending.size === 0 && cache.inProgress.every(key => typeof key === 'string')) cache.aliasedElements.set(element.symbolId, result);
         return result;
+    }
+
+    /**
+     * Compute the member tables in which the first name of `alias`'s target is looked up, while the alias is not yet
+     * pending: an import through the alias, in the namespace owning it, then finds its element. Computed during the
+     * lookup of the target, the table would be kept without the members that import brings in.
+     */
+    private prepareTarget(alias: SysMLSymbol, indexes: SymbolIndexes): void {
+        const target = alias.aliasTarget;
+        if (!target || target.global || indexes.registry.standardLibrary?.isLibrarySymbol(alias)) return;
+        for (const namespace of this.ancestorsOf(this.owningScope(alias, indexes), indexes)) {
+            if (this.tableOf(namespace, indexes).has(target.names[0])) return;
+        }
     }
 
     /** What the target of `alias` names, itself an alias or not; `alias` itself when its target starts with its own name. */
@@ -761,7 +779,7 @@ export class NamespaceResolver {
         if (!target) return { ambiguous: false };
         if (!target.global && memberNamesOf(alias).includes(target.names[0])) return { symbol: alias, ambiguous: false };
         const start = target.global ? GLOBAL_NAMESPACE : this.owningScope(alias, indexes);
-        return this.resolveSegments(start, target.names, indexes, undefined, 'import').at(-1) ?? { ambiguous: false };
+        return this.resolveSegments(start, target.names, indexes, undefined, 'alias').at(-1) ?? { ambiguous: false };
     }
 
     /**
@@ -918,14 +936,14 @@ export class NamespaceResolver {
         if (!library || !isElementScope(scope) || !indexes.registry.isStandardLibraryElement(scope)) return this.cacheOf(indexes);
         let cache = libraryCaches.get(library);
         if (!cache) {
-            cache = { tables: new Map(), targets: new Map(), aliasedElements: new Map(), aliasesInProgress: new Set(), inProgress: [], sources: new Map(), dependents: new Map(), standaloneBySpecific: new Map() };
+            cache = { tables: new Map(), targets: new Map(), inProgress: [], sources: new Map(), dependents: new Map(), standaloneBySpecific: new Map() };
             libraryCaches.set(library, cache);
         }
         return cache;
     }
 
     /** The cache of `indexes`, created on first use. */
-    private cacheOf(indexes: SymbolIndexes): ResolverCache {
+    private cacheOf(indexes: SymbolIndexes): WorkspaceCache {
         let cache = this.cacheByIndexes.get(indexes);
         if (!cache) {
             cache = { tables: new Map(), targets: new Map(), aliasedElements: new Map(), aliasesInProgress: new Set(), inProgress: [], sources: new Map(), dependents: new Map(), standaloneBySpecific: new Map() };
@@ -950,7 +968,7 @@ export class NamespaceResolver {
      * passes: when a state of the index comes back, each specific that differs
      * among the states since is ambiguous, and the others keep their element.
      */
-    private indexStandalone(cache: ResolverCache, indexes: SymbolIndexes): void {
+    private indexStandalone(cache: WorkspaceCache, indexes: SymbolIndexes): void {
         const relationships = indexes.registry.standaloneRelationships();
         if (relationships.length === 0) return;
         const stateKey = (resolutions: TargetResolution[]) => resolutions.map(r => r.targetId ?? '').join('\n');
@@ -975,7 +993,7 @@ export class NamespaceResolver {
     }
 
     /** Make `resolutions`, the specifics of `relationships` in order, the index, dropping everything computed with the previous one. */
-    private installStandalone(cache: ResolverCache, relationships: RegistryRelationship[], resolutions: TargetResolution[]): void {
+    private installStandalone(cache: WorkspaceCache, relationships: RegistryRelationship[], resolutions: TargetResolution[]): void {
         const bySpecific = new Map<string, RegistryRelationship[]>();
         relationships.forEach((relationship, i) => {
             const specificId = resolutions[i].targetId;
@@ -986,6 +1004,7 @@ export class NamespaceResolver {
         });
         cache.tables.clear();
         cache.targets.clear();
+        cache.aliasedElements.clear();
         cache.sources.clear();
         cache.dependents.clear();
         cache.standaloneBySpecific = bySpecific;
@@ -1105,11 +1124,13 @@ export class NamespaceResolver {
     /**
      * `resolveAll` by the name's segments, each result with the path it was
      * reached through; and, by segment, what the name resolved to up to it,
-     * for a name whose later segment doesn't resolve.
+     * for a name whose later segment doesn't resolve. With `preferOwned`, the
+     * last segment gives the members the namespace owns, if any, before the
+     * others of that name.
      */
     private resolvePath(
         start: NamespaceScope | undefined, names: readonly string[], indexes: SymbolIndexes,
-        excluding: SysMLSymbol | undefined, all: boolean,
+        excluding: SysMLSymbol | undefined, all: boolean, preferOwned = false,
     ): { steps: PathStep[]; ambiguous: boolean; reached: SysMLSymbol[][] } {
         const [first, ...rest] = names;
         const ancestors = this.ancestorsOf(start, indexes);
@@ -1126,7 +1147,8 @@ export class NamespaceResolver {
                 // Ambiguous among all the namespace's members of that name, the excluded one
                 // included: two indistinguishable members leave the name unresolved there.
                 if (this.isAmbiguous(members!, indexes)) return { steps: [], ambiguous: true, reached };
-                current = (rest.length > 0 || all ? candidates : [candidates[0]]).map(c => ({ symbol: c.symbol }));
+                const named = preferOwned && rest.length === 0 ? this.ownedOrAll(candidates, ancestor, indexes) : candidates;
+                current = (rest.length > 0 || all ? named : [named[0]]).map(c => ({ symbol: c.symbol }));
                 break;
             }
         }
@@ -1150,7 +1172,8 @@ export class NamespaceResolver {
                 const visible = withoutShadowedPayload(members.filter(m => m.visibility === 'public'
                     || ancestors.includes(ownerScope!)
                     || (m.visibility === 'protected' && this.isProtectedVisibleFrom(ancestors, owner, indexes))));
-                for (const member of last && !all ? visible.slice(0, 1) : visible) {
+                const named = last && preferOwned ? this.ownedOrAll(visible, ownerScope!, indexes) : visible;
+                for (const member of last && !all ? named.slice(0, 1) : named) {
                     if (!next.some(other => other.symbol === member.symbol)) next.push({ symbol: member.symbol, via: step });
                 }
             }
@@ -1162,18 +1185,29 @@ export class NamespaceResolver {
     }
 
     /**
+     * Those of `members`, the members of `scope` by one name, that it owns, or all of them when it owns none: a feature
+     * may redefine the inherited one of its name without saying so, such as a parameter (KerML 8.3.3.3.4, SysML 7.17.2).
+     */
+    private ownedOrAll(members: ResolvedMember[], scope: NamespaceScope, indexes: SymbolIndexes): ResolvedMember[] {
+        if (members.length < 2 || !isElementScope(scope)) return members;
+        const owned = members.filter(member => this.ownerIdOf(member.symbol, indexes) === scope.symbolId);
+        return owned.length > 0 ? owned : members;
+    }
+
+    /**
      * Resolve qualified name `names` from `start` (none: the root namespace)
      * to one element, by segment: each segment's element the one the name's
      * result is reached through. A `reference` as `resolveFrom` does; the
      * `general` of a typing or specialization a type, never a package (KerML
      * 8.3.3.1.8 `general : Type`); an `import` target as `applyImport` does,
-     * through each qualifier. More than one result is ambiguous.
+     * through each qualifier, and an `alias` target likewise, an owned member
+     * before others of its name. More than one result is ambiguous.
      */
     private resolveSegments(
         start: NamespaceScope | undefined, names: readonly string[], indexes: SymbolIndexes,
         excluding: SysMLSymbol | undefined, mode: ResolutionMode, keep?: (symbol: SysMLSymbol) => boolean,
     ): NameResolution[] {
-        const { steps, ambiguous, reached } = this.resolvePath(start, names, indexes, excluding, mode !== 'reference');
+        const { steps, ambiguous, reached } = this.resolvePath(start, names, indexes, excluding, mode !== 'reference', mode === 'alias');
         if (ambiguous) return names.map(() => ({ ambiguous: true }));
         const found = mode === 'general' ? steps.filter(step => step.symbol.kind !== KerMLElementKind.Package) : steps;
         // Several found types may be narrowed by a kind filter; what is left must be one.
@@ -1195,7 +1229,8 @@ export class NamespaceResolver {
      * Resolve the qualified name `names` written in `namespace` (none: at the
      * top level), each segment to the element the name is reached through, as
      * `resolveReferenceIn` does, or, for the general of a typing or
-     * specialization and for an import's target, as `resolveTarget` does.
+     * specialization and for an import's target, as `resolveTarget` does, or,
+     * for an alias's, as `aliasedElementOf` does.
      * `excluding` as there.
      */
     resolveSegmentsIn(
@@ -1319,9 +1354,13 @@ export class NamespaceResolver {
         const members: MemberTable = new Map();
         cache.tables.set(scope, members);
         this.begin(cache, scope);
+        // The aliases this table's imports go through have issues of their own, not those of the alias being resolved.
+        const workspace = this.cacheByIndexes.get(indexes);
+        const aliasIssue = workspace?.aliasIssue;
         try {
             this.fillTable(scope, members, indexes);
         } finally {
+            if (workspace) workspace.aliasIssue = aliasIssue;
             this.end(cache, scope);
         }
         return members;
@@ -1727,7 +1766,7 @@ export function describeAliasIssue(alias: SysMLSymbol, { issue, ambiguousTarget 
     const name = displayName(alias);
     if (issue === 'ambiguous') {
         const target = ambiguousTarget ? `'${writtenQualifiedName(ambiguousTarget)}'` : 'its target';
-        return { code: 'ambiguous-alias', message: `Alias '${name}' is not resolved: ${target} names more than one element. Use a qualified name, or rename one of them.` };
+        return { code: 'ambiguous-alias', message: `Alias '${name}' is not resolved: ${target} is the name of more than one member. Use a qualified name, or rename one of them.` };
     }
     return issue === 'circular'
         ? { code: 'circular-alias', message: `Circular alias '${name}': its target leads back to an alias. Use the name of an element.` }
