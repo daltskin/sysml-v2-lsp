@@ -277,8 +277,10 @@ export interface SysMLSymbol {
      */
     featureValue?: { expression: string; isDefault: boolean; isInitial: boolean };
     /**
-     * The result expression that ends the element's own body, as written: the condition of a
-     * constraint, the result of a calculation or case (SysML 8.2.2.19, 8.2.2.22 `ResultExpressionMember`).
+     * The result expression that ends the element's own body, as written, with whitespace and notes
+     * between its parts as one space: the condition of a constraint, the result of a calculation,
+     * case or KerML function or expression (SysML 8.2.2.19, 8.2.2.20, 8.2.2.22, KerML 8.2.5.7.1
+     * `ResultExpressionMember`).
      */
     resultExpression?: string;
     /**

@@ -3178,7 +3178,7 @@ package Demo {
             });
 
             it('reports it for every kind of definition and usage with such a body', async () => {
-                const results = await resultsOf(`
+                expect(await resultsOf(`
 package Demo {
     attribute x;
     constraint def C1 { x > 1 }
@@ -3206,15 +3206,32 @@ package Demo {
         include u2 { x + 13 }
     }
 }
-`);
-                expect(results.map(([, expression]) => expression)).toEqual([
-                    'x > 1', 'x > 2', 'x > 3', 'x > 4', 'x > 5', 'x > 6', 'x > 7',
-                    ...Array.from({ length: 13 }, (_, i) => `x + ${i + 1}`),
+`)).toEqual([
+                    ['constraint def C1', 'x > 1'],
+                    ['constraint c2', 'x > 2'],
+                    ['assert constraint c3', 'x > 3'],
+                    ['assert constraint c4', 'x > 4'],
+                    ['assert constraint', 'x > 5'],
+                    ['requirement constraint r1', 'x > 6'],
+                    ['requirement constraint', 'x > 7'],
+                    ['calc def K1', 'x + 1'],
+                    ['calc k2', 'x + 2'],
+                    ['calc', 'x + 3'],
+                    ['case def S1', 'x + 4'],
+                    ['case s2', 'x + 5'],
+                    ['analysis case def A1', 'x + 6'],
+                    ['analysis case a2', 'x + 7'],
+                    ['verification def V1', 'x + 8'],
+                    ['verification v2', 'x + 9'],
+                    ['use case def U1', 'x + 10'],
+                    ['use case u2', 'x + 11'],
+                    ['include use case u4', 'x + 12'],
+                    ['include use case u2', 'x + 13'],
                 ]);
             });
 
             it('reports it for the KerML functions and expressions', async () => {
-                expect((await resultsOf(`
+                expect(await resultsOf(`
 package Demo {
     feature x;
     function F { x + 1 }
@@ -3224,7 +3241,14 @@ package Demo {
     inv i { x > 5 }
     inv false { x > 6 }
 }
-`, KERML_URI)).map(([, expression]) => expression)).toEqual(['x + 1', 'x > 2', 'x + 3', 'x > 4', 'x > 5', 'x > 6']);
+`, KERML_URI)).toEqual([
+                    ['function F', 'x + 1'],
+                    ['predicate P', 'x > 2'],
+                    ['expr e', 'x + 3'],
+                    ['bool b', 'x > 4'],
+                    ['inv i', 'x > 5'],
+                    ['inv', 'x > 6'],
+                ]);
             });
 
             it('reports it for every such kind without a name', async () => {
@@ -3296,7 +3320,7 @@ package Demo {
             });
 
             it('reports it after other members and a visibility, a bare name included', async () => {
-                expect((await resultsOf(`
+                expect(await resultsOf(`
 package Demo {
     attribute expression1;
     calc def Bare { expression1 }
@@ -3309,11 +3333,15 @@ package Demo {
     }
     calc def Private { in a; private a }
 }
-`)).map(([, expression]) => expression)).toEqual(['expression1', 'a * k', 'a']);
+`)).toEqual([
+                    ['calc def Bare', 'expression1'],
+                    ['calc def Members', 'a * k'],
+                    ['calc def Private', 'a'],
+                ]);
             });
 
-            it('reports it as written, with whitespace and comments as one space', async () => {
-                expect((await resultsOf(`
+            it('reports it as written, with whitespace and notes as one space', async () => {
+                expect(await resultsOf(`
 package Demo {
     attribute 'my x';
     calc def Lines {
@@ -3324,10 +3352,34 @@ package Demo {
     constraint def Text { 'my x' == "a } b { c" }
     calc def Nested { (1, 2)->ControlFunctions::collect { in y; y + 1 } }
 }
-`)).map(([, expression]) => expression)).toEqual([
-                    '\'my x\' + 1',
-                    '\'my x\' == "a } b { c"',
-                    '(1, 2)->ControlFunctions::collect { in y; y + 1 }',
+`)).toEqual([
+                    ['calc def Lines', '\'my x\' + 1'],
+                    ['constraint def Text', '\'my x\' == "a } b { c"'],
+                    ['calc def Nested', '(1, 2)->ControlFunctions::collect { in y; y + 1 }'],
+                ]);
+            });
+
+            it('reports it for elements declared inline, not for their owner, and for a constraint with only a metadata keyword', async () => {
+                expect(await resultsOf(`
+package Demo {
+    attribute x;
+    metadata def m;
+    state def S {
+        state a;
+        state b;
+        transition t first a do action act { constraint c1 { x > 1 } } then b;
+    }
+    attribute f = { constraint c2 { x > 2 } x };
+    requirement def R {
+        require #m c3 { x > 3 }
+        assume #m { x > 4 }
+    }
+}
+`)).toEqual([
+                    ['constraint c1', 'x > 1'],
+                    ['constraint c2', 'x > 2'],
+                    ['requirement constraint c3', 'x > 3'],
+                    ['requirement constraint', 'x > 4'],
                 ]);
             });
 
