@@ -304,7 +304,10 @@ export interface RelationshipDTO {
      *   'conjugation', 'disjoining', 'differencing', 'intersecting', 'unioning',
      *   'connection', 'binding', 'succession', 'allocation',
      *   'dependency', 'satisfy', 'verify',
-     *   'features', 'flow', 'transition'
+     *   'features', 'flow', 'transition',
+     *   'alias': from an alias to the element it is for (KerML 7.2.5.2), through aliases for
+     *   aliases. In the standard the alias is that relationship, a membership; here it is
+     *   also an element, the source.
      */
     type: string;
 

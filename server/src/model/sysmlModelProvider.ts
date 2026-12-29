@@ -11,7 +11,7 @@ import { Range } from 'vscode-languageserver/node';
 import { analyseComplexity, type ComplexityReport } from '../analysis/complexityAnalyzer.js';
 import { DocumentManager } from '../documentManager.js';
 import type { Declaration, RegistryElement } from '../symbols/elementRegistry.js';
-import { clashNamesOf, describeConflictingDeclarations, findConflicts, otherDeclarations } from '../symbols/namespaceResolver.js';
+import { clashNamesOf, describeAliasIssue, describeConflictingDeclarations, findConflicts, otherDeclarations } from '../symbols/namespaceResolver.js';
 import { describeNamingIssue, SymbolTable } from '../symbols/symbolTable.js';
 import { OwnedSpecialization, KerMLElementKind, SysMLSymbol, ambiguityLabel, clashRange, declaredNamesOf, isDefinition, displayName, ReferenceChain, WrittenReferenceChain, isAnonymous, isFlow, isUsage, nameText, toMetaclassName, SysMLElementKind, getKind, specializationLanguage, referenceSubsettingOf, verifyingCaseOf } from '../symbols/sysmlElements.js';
 import { occurrenceOf, resolveTypeName, unresolvedWrittenTargets } from '../symbols/typeResolution.js';
@@ -36,7 +36,7 @@ import type {
     SysMLModelScope,
 } from './sysmlModelTypes.js';
 
-import { escapedQualifiedName, isIdentPart as isWordChar } from '../utils/identUtils.js';
+import { escapedQualifiedName, isIdentPart as isWordChar, writtenQualifiedName } from '../utils/identUtils.js';
 
 /**
  * Maps SysML v2 control-node element kinds to their activity-diagram node type.
@@ -173,6 +173,8 @@ function nameFields(symbol: SysMLSymbol): { name: string; shortName?: string } {
 interface ModelContext {
     /** The `symbolId` of the element a parsed specialization's target resolves to, if any. */
     targetIdOf(specialization: OwnedSpecialization): string | undefined;
+    /** The `symbolId` of the element `alias` is for (KerML 7.2.5.2), if any. */
+    aliasedIdOf(alias: SysMLSymbol): string | undefined;
     /** For a conjugated port typing whose target resolves to a conjugate: the `symbolId` of its port definition (its owner). */
     portDefinitionIdOf(specialization: OwnedSpecialization): string | undefined;
     /** For a relationship declared on its own, the `symbolId` of the element its specific resolves to, if any. */
@@ -463,7 +465,7 @@ export class SysMLModelProvider {
         // Inline relationships for this element
         const relationships: RelationshipDTO[] = [];
 
-        relationships.push(...this.specializationRelationships(symbol, context));
+        relationships.push(...this.specializationRelationships(symbol, context), ...this.aliasRelationship(symbol, context));
         const connectorRelationship = this.connectorRelationship(symbol, context);
         if (connectorRelationship) relationships.push(connectorRelationship);
         const flowRelationship = this.flowRelationship(symbol, context);
@@ -519,6 +521,21 @@ export class SysMLModelProvider {
         });
     }
 
+    /** The relationship from an alias to the element it is for (KerML 7.2.5.2); none for any other element. */
+    private aliasRelationship(symbol: SysMLSymbol, context: ModelContext): RelationshipDTO[] {
+        const alias = symbol.aliasTarget;
+        if (!alias) return [];
+        const targetId = context.aliasedIdOf(symbol);
+        return [{
+            type: 'alias',
+            language: 'kerml',
+            source: nameText(symbol),
+            sourceId: symbol.symbolId,
+            target: writtenQualifiedName(alias),
+            ...(targetId !== undefined && { targetId }),
+        }];
+    }
+
     /**
      * What a document's model reads from the element registry: the element a
      * parsed specialization's target resolves to (`NamespaceResolver.resolveTarget`),
@@ -553,6 +570,7 @@ export class SysMLModelProvider {
                 const relationship = registry.relationshipOf(specialization);
                 return relationship && resolver.resolveTarget(relationship, indexes).targetId;
             },
+            aliasedIdOf: alias => resolver.aliasedElementOf(alias, indexes).symbol?.symbolId,
             portDefinitionIdOf: specialization => {
                 const relationship = registry.relationshipOf(specialization);
                 const targetId = relationship && resolver.resolveTarget(relationship, indexes).targetId;
@@ -755,7 +773,7 @@ export class SysMLModelProvider {
                 continue;
             }
 
-            relationships.push(...this.specializationRelationships(symbol, context));
+            relationships.push(...this.specializationRelationships(symbol, context), ...this.aliasRelationship(symbol, context));
 
             // Connection usages create connection relationships
             if (symbol.kind === SysMLElementKind.ConnectionUsage) {
@@ -1486,7 +1504,7 @@ export class SysMLModelProvider {
         // Inspector) explain *why* a reference is unresolved the same way the
         // editor's own diagnostics do, not just leave it unexplained.
         // By symbol ID, as this document's symbols are the workspace's.
-        const conflicts = new Map([...findConflicts(workspaceIndexes)]
+        const conflicts = new Map([...findConflicts(workspaceIndexes, resolver)]
             .map(([declaration, conflict]) => [declaration.symbolId, conflict]));
 
         for (const symbol of symbols) {
@@ -1527,11 +1545,22 @@ export class SysMLModelProvider {
                     });
                 }
             }
-            // The qualified targets written with a keyword, after `$::` or after an alias's `for`, which `typeNames` lacks.
-            for (const typeName of unresolvedWrittenTargets(symbol, resolver, workspaceIndexes)) {
+            // The targets written with a keyword and qualified, after `$::` or after an alias's `for`, which `typeNames` lacks.
+            for (const typeName of unresolvedWrittenTargets(symbol, symbolTable, resolver, workspaceIndexes)) {
                 diagnostics.push({
                     code: 'unresolved-type',
                     message: `Type '${typeName}' could not be resolved in the current scope`,
+                    severity: 'warning',
+                    range: this.rangeToDTO(symbol.selectionRange),
+                    elementName: nameText(symbol),
+                    id: symbol.symbolId,
+                });
+            }
+
+            const aliasIssue = describeAliasIssue(symbol, resolver.aliasedElementOf(symbol, workspaceIndexes));
+            if (aliasIssue) {
+                diagnostics.push({
+                    ...aliasIssue,
                     severity: 'warning',
                     range: this.rangeToDTO(symbol.selectionRange),
                     elementName: nameText(symbol),

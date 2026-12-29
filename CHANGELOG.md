@@ -5,6 +5,9 @@
 ### Added
 
 - Standard library elements and relationships have their standard IDs (KerML 9.1, SysML 9.1), as the release's XMI gives them; a relationship or end path hop resolving to one reports it as `targetId` (SysML 7.6.6). Workspace IDs are unchanged.
+- `sysml/model` has a new relationship type `alias`, from an alias to the element it is for (KerML 7.2.5.2), without a `targetId` when it has none. The alias also stays an element.
+- Diagnostics `ambiguous-alias`, for an alias whose target names more than one element, such as a name imported from two packages (KerML 8.3.2.4.5), `circular-alias`, for an alias that leads back to an alias, its own name included, and `alias-too-deep`, for one that goes through more than five aliases. Such an alias is not resolved. KerML 7.2.5.2 doesn't limit the number of aliases.
+- Hovering an alias shows the element it is for, or that it is ambiguous or not resolved.
 - `sysml.library/.sysml-library-model.json`: the standard library elaborated by ID from the release's XMI, built by `make update-library` and `make library-model`, read at start-up. Without it, standard library names are unresolved.
 
 ### Changed
@@ -17,6 +20,11 @@
 
 ### Fixed
 
+- A qualified name, import or feature chain that goes through an alias continues in the element the alias is for (KerML 8.2.3.5.1, SysML 7.5.3).
+- A feature redefined through an alias is no longer inherited, nor is an alias for a redefined feature (KerML 8.3.3.1.10).
+- An alias whose target doesn't exist gets an `unresolved-type` diagnostic, also when the target is unqualified. It is not reported when the target may be an element the server doesn't know: one that has no symbol, such as a comment or an accept action, or one that a type inherits by an implied specialization (SysML 8.4.1).
+- An alias that shares its name with another member of its namespace is compared by the kind of the element it is for (KerML 8.3.2.4.3): `ambiguous-namespace-name` for an indistinguishable kind (`part def A; part def B; alias B for A;`), which was a `duplicate-definition` warning, and that warning for a distinguishable one, which was an error between two aliases.
+- `circular-specialization` follows the resolved elements in SysML too, no longer names: a cycle through an alias or a qualified name is found, and `calc def '*' :> DataFunctions::'*'` is not reported.
 - The qualified target of a keyword subsetting, redefinition, reference subsetting or alias (`subsets Parts::parts`, `redefines Q::Big::inner`, `alias R for ScalarValues::Real`) is no longer reported as an `unresolved-type` by its last names. Such a target that resolves to no element, and a global `$::` one, is reported by its name (KerML 8.2.3.4.1, 7.2.5.1).
 - `sysml/model` no longer reports that target as an element's `partType` or `portType`, nor hover as its `Type:`: only a typing (`:`, `defined by`) gives a usage its type (SysML 8.2.2.6.2). The text of the declaration had been read as the type (`part rb redefines 'Chassis Assembly'::rb`, `alias Torque for ISQ::TorqueValue`), so `stats.resolvedElements` falls and `unresolvedElements` rises by the elements concerned.
 

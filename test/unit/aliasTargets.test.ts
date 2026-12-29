@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest';
+import { DiagnosticSeverity } from 'vscode-languageserver/node';
 import { TextDocument } from 'vscode-languageserver-textdocument';
 import { DocumentManager } from '../../server/src/documentManager.js';
+import { handleValidate, McpContext } from '../../server/src/mcpCore.js';
 import { SysMLModelProvider } from '../../server/src/model/sysmlModelProvider.js';
+import { HoverProvider } from '../../server/src/providers/hoverProvider.js';
+import { SemanticValidator } from '../../server/src/providers/semanticValidator.js';
 import type { RelationshipDTO, SysMLElementDTO } from '../../server/src/model/sysmlModelTypes.js';
 
 /**
@@ -106,5 +110,359 @@ describe('targets named by an alias', () => {
         const { ends, table } = main(`package P { ${alias} part a; satisfy rr by a; }`);
         expect(ends('satisfy')).toEqual([['P::a', undefined]]);
         expect(table.satisfiedRequirementIds().size).toBe(0);
+    });
+});
+
+/** Where an alias qualifies a name or is redefined, what it is for, and when it is for nothing (KerML 7.2.5.2, 8.2.3.5.1). */
+describe('names that go through an alias', () => {
+    /** One server with `documents`, by file name. */
+    function serverOf(documents: Record<string, string>) {
+        const dm = new DocumentManager();
+        const uriOf = (file: string) => `file:///${file}`;
+        const open = (file: string, text: string, version = 1) => {
+            const language = file.endsWith('.kerml') ? 'kerml' : 'sysml';
+            expect(dm.parse(TextDocument.create(uriOf(file), language, version, text)).errors).toEqual([]);
+        };
+        for (const [file, text] of Object.entries(documents)) open(file, text);
+        const [main] = Object.keys(documents);
+        const model = () => new SysMLModelProvider(dm).getModel(uriOf(main), 1, ['relationships', 'diagnostics']);
+        const nameOf = (id: string | undefined) => {
+            const registry = dm.getWorkspaceSymbolTable().getElementRegistry();
+            const element = id === undefined ? undefined : registry.getElement(id);
+            return element && registry.symbolsOf(element)[0].qualifiedName;
+        };
+        return {
+            dm, open, uri: uriOf(main),
+            /** The qualified names of the targets of `source`'s relationships of `type`. */
+            targets: (source: string, type: RelationshipDTO['type']) => model().relationships!
+                .filter(r => r.type === type && nameOf(r.sourceId) === source).map(r => nameOf(r.targetId)),
+            /** The code and element of each diagnostic about an alias or name, which the editor and the model must agree on. */
+            issues: () => {
+                const codes = ['unresolved-type', 'ambiguous-alias', 'circular-alias', 'alias-too-deep'];
+                const inModel = model().diagnostics!.filter(d => codes.includes(d.code)).map(d => `${d.code} ${d.elementName}`);
+                const inEditor = new SemanticValidator(dm).validate(uriOf(main)).filter(d => codes.includes(String(d.code)))
+                    .map(d => `${d.code} ${d.data.elementName}`);
+                expect(inEditor.sort()).toEqual(inModel.sort());
+                return inModel;
+            },
+        };
+    }
+    const sysml = (text: string) => serverOf({ 'main.sysml': text });
+    const kerml = (text: string) => serverOf({ 'main.kerml': text });
+
+    it.each([
+        ['before', 'alias E for Engine; part def Engine { part def Piston; }'],
+        ['after', 'part def Engine { part def Piston; } alias E for Engine;'],
+    ])('continues in the element for a typing, a specialization and an import, with the alias %s it', (_, members) => {
+        const { targets, issues } = sysml(`package P { ${members}
+            part a : E::Piston;
+            part def D :> E::Piston;
+            part def C { private import E::*; part c : Piston; }
+            part def M { private import E::Piston; part m : Piston; }
+        }`);
+        expect(targets('P::a', 'typing')).toEqual(['P::Engine::Piston']);
+        expect(targets('P::D', 'specializes')).toEqual(['P::Engine::Piston']);
+        expect(targets('P::C::c', 'typing')).toEqual(['P::Engine::Piston']);
+        expect(targets('P::M::m', 'typing')).toEqual(['P::Engine::Piston']);
+        expect(issues()).toEqual([]);
+    });
+
+    it('continues in a package, also of another document or the standard library', () => {
+        const { targets, issues } = serverOf({
+            'main.sysml': 'package P { alias L for Lib; alias S for ScalarValues; part a : L::Engine; attribute r : S::Real; }',
+            'lib.sysml': 'package Lib { part def Engine; }',
+        });
+        expect(targets('P::a', 'typing')).toEqual(['Lib::Engine']);
+        expect(targets('P::r', 'typing')).toEqual(['ScalarValues::Real']);
+        expect(issues()).toEqual([]);
+    });
+
+    it('continues in a feature chain, in its first name and in a later one', () => {
+        const { targets } = sysml(`package P {
+            part def V { part eng { part cyl; } alias e for eng; }
+            part v : V; alias w for v;
+            part a :> v.e.cyl; part b :> w.eng.cyl; part c :> w.e.cyl;
+        }`);
+        for (const name of ['P::a', 'P::b', 'P::c']) expect(targets(name, 'subsetting')).toEqual(['P::V::eng::cyl']);
+    });
+
+    it('does not reach a private alias from outside its namespace', () => {
+        expect(sysml('package P { part def V { part def E { part def I; } private alias pe for E; } part a : V::pe::I; }')
+            .targets('P::a', 'typing')).toEqual([undefined]);
+    });
+
+    it.each(['f', 'fa'])('does not inherit a feature that is redefined, nor its alias, when it is redefined as %s', name => {
+        const { targets } = sysml(`package P {
+            part def Base { action f; alias fa for f; action other; alias oa for other; }
+            part def Sub :> Base { action g :>> ${name}; action h1 :> f; action h2 :> fa; action h3 :> oa; }
+        }`);
+        expect(targets('P::Sub::g', 'redefinition')).toEqual(['P::Base::f']);
+        expect(targets('P::Sub::h1', 'subsetting')).toEqual([undefined]);
+        expect(targets('P::Sub::h2', 'subsetting')).toEqual([undefined]);
+        expect(targets('P::Sub::h3', 'subsetting')).toEqual(['P::Base::other']);
+    });
+
+    it('lets a feature have the name of the alias it redefines, as in the examples of the release', () => {
+        const { targets, issues } = sysml(`package P {
+            part def P1 { port porig; alias po for porig; }
+            part p1 : P1 { port po :>> po; }
+            ref r :> p1.po;
+        }`);
+        expect(targets('P::p1::po', 'redefinition')).toEqual(['P::P1::porig']);
+        expect(targets('P::r', 'subsetting')).toEqual(['P::p1::po']);
+        expect(issues()).toEqual([]);
+    });
+
+    it('holds in KerML', () => {
+        const { targets, issues } = kerml(`package P {
+            class Engine { class Piston; } alias E for Engine; alias Gone for Nope;
+            feature a : E::Piston;
+            classifier B { feature f; alias fa for f; } classifier S :> B { feature g :>> fa; feature h :> f; }
+        }`);
+        expect(targets('P::a', 'typing')).toEqual(['P::Engine::Piston']);
+        expect(targets('P::S::h', 'subsetting')).toEqual([undefined]);
+        expect(targets('P::E', 'alias')).toEqual(['P::Engine']);
+        expect(issues()).toEqual(['unresolved-type Gone']);
+    });
+
+    it('reports an alias as a relationship to the element it is for, with the target as written', () => {
+        const { targets, dm, uri } = sysml(`package P {
+            part def T; alias A for T; alias B for A; alias R for ScalarValues::Real; alias G for $::P::T; alias N for Nope;
+        }`);
+        expect(targets('P::A', 'alias')).toEqual(['P::T']);
+        expect(targets('P::B', 'alias')).toEqual(['P::T']);
+        expect(targets('P::R', 'alias')).toEqual(['ScalarValues::Real']);
+        expect(targets('P::N', 'alias')).toEqual([undefined]);
+        const { relationships } = new SysMLModelProvider(dm).getModel(uri, 1, ['relationships']);
+        expect(relationships!.filter(r => r.type === 'alias').map(r => r.target)).toEqual(['T', 'A', 'ScalarValues::Real', '$::P::T', 'Nope']);
+    });
+
+    describe('an alias without an element', () => {
+        it('is reported when its target does not exist, unqualified or qualified', () => {
+            expect(sysml('package P { part def T; alias A for Nope; alias B for P::Nope; alias C for ScalarValues::Nope; alias D for T; }').issues())
+                .toEqual(['unresolved-type A', 'unresolved-type B', 'unresolved-type C']);
+        });
+
+        it.each([
+            ['a comment', 'comment X /* c */'],
+            ['a documentation', 'doc X /* c */'],
+            ['a dependency', 'part a; part b; dependency X from a to b;'],
+            ['a metadata usage', 'metadata def M; metadata X : M;'],
+            ['an accept action', 'action act { action X accept n; }'],
+            ['a loop variable', 'action act { for X in (1, 2) { } }'],
+            ['a connector end', 'part a; part b; connection c connect X ::> a to y ::> b;'],
+        ])('is not reported for %s, which the server has no element for', (_, declaration) => {
+            const owner = declaration.startsWith('action act {') ? declaration.replace(/ }$/, ' alias A for X; }') : `${declaration} alias A for X;`;
+            expect(sysml(`package P { ${owner} }`).issues()).toEqual([]);
+        });
+
+        it('is not reported in a type, which may inherit the name from the standard library (SysML 8.4.1)', () => {
+            expect(sysml('package P { action def T { alias A for start; } alias B for T::start; }').issues()).toEqual([]);
+        });
+    });
+
+    describe('an alias for a name of more than one element is reported, not resolved', () => {
+        const packages = 'package A { part v; part only; } package B { part v; }';
+        const imports = 'private import A::*; private import B::*;';
+
+        it.each([
+            ['imported from two packages', `${packages} package U { ${imports} alias S for v; }`, ['S']],
+            ['also through another alias', `${packages} package U { ${imports} alias S for v; alias S2 for S; }`, ['S', 'S2']],
+            ['declared twice in its namespace', 'part def X; attribute def X; alias S for X;', ['S']],
+        ])('%s', (_, members, names) => {
+            expect(sysml(`package P { ${members} }`).issues()).toEqual(names.map(name => `ambiguous-alias ${name}`));
+        });
+
+        it('but not when it is qualified, is imported once, or is one element imported twice', () => {
+            const { targets, issues } = sysml(`package P { ${packages} package C { public import A::*; }
+                package U { ${imports} alias Q for A::v; alias O for only; }
+                package W { private import A::*; private import C::*; alias T for v; }
+            }`);
+            expect(targets('P::U::Q', 'alias')).toEqual(['P::A::v']);
+            expect(targets('P::U::O', 'alias')).toEqual(['P::A::only']);
+            expect(targets('P::W::T', 'alias')).toEqual(['P::A::v']);
+            expect(issues()).toEqual([]);
+        });
+
+        it.each(['sysml', 'kerml'])('with a warning at the name of the alias, the same in the editor, `sysml/model` and the MCP tools, in %s', language => {
+            const feature = language === 'kerml' ? 'feature' : 'part';
+            const text = `package P {\npackage A { ${feature} v; }\npackage B { ${feature} v; }\n${imports}\nalias S for v;\nalias S2 for S;\n}`;
+            const { dm, uri, targets } = serverOf({ [`main.${language}`]: text });
+            expect(targets('P::S', 'alias')).toEqual([undefined]);
+            const messageOf = (name: string) => `Alias '${name}' is not resolved: 'v' names more than one element. Use a qualified name, or rename one of them.`;
+            const expected = [['S', 4], ['S2', 5]].map(([name, line]) => ({ message: messageOf(String(name)), line: Number(line), character: 6 }));
+            const at = ({ message, range }: { message: string; range: { start: { line: number; character: number } } }) => ({ message, ...range.start });
+            const inEditor = new SemanticValidator(dm).validate(uri).filter(d => d.code === 'ambiguous-alias');
+            expect(inEditor.map(at)).toEqual(expected);
+            expect(inEditor.map(d => d.severity)).toEqual([DiagnosticSeverity.Warning, DiagnosticSeverity.Warning]);
+            const inModel = new SysMLModelProvider(dm).getModel(uri, 1, ['diagnostics']).diagnostics!.filter(d => d.code === 'ambiguous-alias');
+            expect(inModel.map(at)).toEqual(expected);
+            expect(inModel.map(d => d.severity)).toEqual(['warning', 'warning']);
+            expect(handleValidate(new McpContext(), text, uri).semanticIssues.filter(d => d.code === 'ambiguous-alias'))
+                .toEqual(expected.map(({ message, line, character }) => ({ code: 'ambiguous-alias', message, severity: 'warning', line: line + 1, column: character + 1 })));
+        });
+
+        it('and shown in the hover', () => {
+            const { dm, uri } = sysml(`package P { ${packages} ${imports}\nalias S for v;\n}`);
+            const hover = new HoverProvider(dm).provideHover({ textDocument: { uri }, position: { line: 1, character: 6 } })!;
+            expect((hover.contents as { value: string }).value).toContain('Alias for: `v`, which is ambiguous');
+        });
+    });
+
+    describe('a name shared by an alias and another member is a clash by the kind of the element the alias is for (KerML 8.3.2.4.3)', () => {
+        /** The code and name of each clash diagnostic of the editor; `sysml/model` reports the errors, and the same ones. */
+        function clashesOf(language: string, text: string) {
+            const { dm, uri } = serverOf({ [`main.${language}`]: text });
+            const inEditor = new SemanticValidator(dm).validate(uri)
+                .filter(d => d.code === 'ambiguous-namespace-name' || d.code === 'duplicate-definition')
+                .map(d => `${d.code} ${d.message.slice(0, d.message.indexOf(':'))}`);
+            const inModel = new SysMLModelProvider(dm).getModel(uri, 1, ['diagnostics']).diagnostics!
+                .filter(d => d.code === 'ambiguous-namespace-name').map(d => `${d.code} ${d.message.slice(0, d.message.indexOf(':'))}`);
+            expect(inModel).toEqual(inEditor.filter(clash => clash.startsWith('ambiguous-namespace-name')));
+            return inEditor;
+        }
+        const error = (name: string) => `ambiguous-namespace-name Ambiguous name '${name}'`;
+        const warning = (name: string) => `duplicate-definition Duplicate name '${name}'`;
+
+        it.each([
+            ['an element of the same kind', 'part def A; part def B; alias B for A;', 'B'],
+            ['an element of a kind it conforms to', 'part def A; item def B; alias B for A;', 'B'],
+            ['an element of the same kind, for a standard library element', 'attribute def R; alias R for ScalarValues::Integer;', 'R'],
+            ['an alias for the same element', 'part def A; alias x for A; alias x for A;', 'x'],
+            ['a package, for a package', 'package H; package K; alias H for K;', 'H'],
+        ])('is an error with %s', (_, members, name) => {
+            expect(clashesOf('sysml', `package P { ${members} }`)).toEqual([error(name), error(name)]);
+        });
+
+        it.each([
+            ['an element of a distinguishable kind', 'part def A; part b; alias b for A;', 'b'],
+            ['an alias for an element of a distinguishable kind', 'part def A; attribute def C; alias x for A; alias x for C;', 'x'],
+            ['a package, for a definition', 'package H; part def K; alias H for K;', 'H'],
+            ['another element, without an element of its own', 'part def B; alias B for Nope;', 'B'],
+            ['a usage that is named after it', 'action go; alias g for go; perform g;', 'g'],
+        ])('is a warning with %s', (_, members, name) => {
+            expect(clashesOf('sysml', `package P { ${members} }`)).toEqual([warning(name), warning(name)]);
+        });
+
+        it('is an error on the short name of an element of the same kind', () => {
+            expect(clashesOf('sysml', 'package P { part def <s> A; part def C; alias s for C; }'))
+                .toEqual(["ambiguous-namespace-name Ambiguous short name 's'", error('s')]);
+        });
+
+        it('holds in KerML', () => {
+            expect(clashesOf('kerml', 'package P { class A; class B; alias B for A; }')).toEqual([error('B'), error('B')]);
+            expect(clashesOf('kerml', 'package P { class A; datatype D; alias x for A; alias x for D; }')).toEqual([warning('x'), warning('x')]);
+        });
+
+        it('leaves packages of one name one package, and a package and a definition of one name a warning', () => {
+            expect(clashesOf('sysml', 'package P { package Z {} package Z {} package Q; part def Q; }')).toEqual([warning('Q'), warning('Q')]);
+        });
+    });
+
+    describe('a circle or long chain of aliases is reported, not resolved', () => {
+        it.each([
+            ['itself', 'alias A for A;', ['A']],
+            ['another alias', 'alias A for B; alias B for A;', ['A', 'B']],
+            ['two others', 'alias A for B; alias B for C; alias C for A;', ['A', 'B', 'C']],
+            ['a circle it is not on', 'alias A for B; alias B for A; alias C for A;', ['A', 'B', 'C']],
+            ['a qualifier', 'alias A for B::x; alias B for A::y;', ['A', 'B']],
+            ['itself, although an outer element has its name', 'part def T; part def D { alias T for T; }', ['T']],
+        ])('to %s', (_, members, names) => {
+            const expected = names.map(name => `circular-alias ${name}`);
+            expect(sysml(`package P { ${members} }`).issues()).toEqual(expected);
+            const reversed = members.split(/(?<=;) (?=alias)/).reverse().join(' ');
+            expect(sysml(`package P { ${reversed} }`).issues()).toEqual(expected);
+        });
+
+        it('follows five aliases, and no more, whichever is resolved first', () => {
+            const aliases = ['alias A1 for T;', ...[2, 3, 4, 5, 6, 7].map(i => `alias A${i} for A${i - 1};`)];
+            for (const order of [aliases, [...aliases].reverse()]) {
+                const { targets, issues } = sysml(`package P { part def T { part def I; } ${order.join(' ')} part a : A5::I; part b : A6; }`);
+                expect(targets('P::A5', 'alias')).toEqual(['P::T']);
+                expect(targets('P::a', 'typing')).toEqual(['P::T::I']);
+                expect(targets('P::A6', 'alias')).toEqual([undefined]);
+                expect(targets('P::b', 'typing')).toEqual([undefined]);
+                expect(issues()).toEqual(['alias-too-deep A6', 'alias-too-deep A7']);
+            }
+        });
+
+        describe.each(['sysml', 'kerml'])('in %s', language => {
+            const aliases = ['A for B', 'B for A', ...[1, 2, 3, 4, 5, 6].map(i => `C${i} for ${i === 1 ? 'P' : `C${i - 1}`}`)];
+            const text = `package P {\n${aliases.map(alias => `alias ${alias};`).join('\n')}\n}`;
+            const circular = (name: string) => `Circular alias '${name}': its target leads back to an alias. Use the name of an element.`;
+            const tooDeep = "Alias 'C6' is not resolved: it goes through more than 5 aliases. Use the name of an element.";
+            const isAliasIssue = (d: { code?: unknown }) => d.code === 'circular-alias' || d.code === 'alias-too-deep';
+
+            it('is a warning at the name of the alias, the same in the editor and `sysml/model`', () => {
+                const { dm, uri } = serverOf({ [`main.${language}`]: text });
+                const at = (line: number, length: number) => ({ start: { line, character: 6 }, end: { line, character: 6 + length } });
+                const expected = [
+                    { code: 'circular-alias', message: circular('A'), range: at(1, 1) },
+                    { code: 'circular-alias', message: circular('B'), range: at(2, 1) },
+                    { code: 'alias-too-deep', message: tooDeep, range: at(8, 2) },
+                ];
+                expect(new SemanticValidator(dm).validate(uri).filter(isAliasIssue)
+                    .map(({ code, message, range, severity }) => ({ code, message, range, severity })))
+                    .toEqual(expected.map(issue => ({ ...issue, severity: DiagnosticSeverity.Warning })));
+                expect(new SysMLModelProvider(dm).getModel(uri, 1, ['diagnostics']).diagnostics!.filter(isAliasIssue)
+                    .map(({ code, message, range, severity }) => ({ code, message, range, severity })))
+                    .toEqual(expected.map(issue => ({ ...issue, severity: 'warning' })));
+            });
+
+            it('is a warning in the validation of the MCP tools', () => {
+                const { syntaxErrors, semanticIssues } = handleValidate(new McpContext(), text, `file:///main.${language}`);
+                expect(syntaxErrors).toEqual([]);
+                expect(semanticIssues.filter(isAliasIssue)).toEqual([
+                    { code: 'circular-alias', message: circular('A'), severity: 'warning', line: 2, column: 7 },
+                    { code: 'circular-alias', message: circular('B'), severity: 'warning', line: 3, column: 7 },
+                    { code: 'alias-too-deep', message: tooDeep, severity: 'warning', line: 9, column: 7 },
+                ]);
+            });
+        });
+
+        it('is reported when symbols are validated without their table', () => {
+            const { dm, uri } = sysml('package P { alias A for A; alias N for Nope; }');
+            const symbols = dm.getWorkspaceSymbolTable().getSymbolsForUri(uri);
+            const issues = SemanticValidator.validateSymbols(symbols, new Set(symbols.map(symbol => symbol.name)));
+            expect(issues.filter(d => d.code === 'circular-alias' || d.code === 'unresolved-type').map(d => [d.code, d.data.elementName]))
+                .toEqual([['circular-alias', 'A'], ['unresolved-type', 'N']]);
+        });
+
+        it('warns of a cycle of specializations through an alias, and not of a name shared with another package', () => {
+            const { dm, uri } = sysml(`package P {
+                part def A :> BA; part def B :> A; alias BA for B;
+                calc def '*' :> DataFunctions::'*';
+            }`);
+            expect(new SemanticValidator(dm).validate(uri).filter(d => d.code === 'circular-specialization').map(d => d.message))
+                .toEqual(['Circular specialization: A :> B :> A', 'Circular specialization: B :> A :> B']);
+        });
+
+        it('answers for redefinitions through aliases on a ring of 30 types', () => {
+            const types = Array.from({ length: 30 }, (_, i) => `part def T${i} :> T${(i + 1) % 30} { part f; alias al for f; part :>> al; }`);
+            expect(sysml(`package P { ${types.join(' ')} }`).targets('P::T0::al', 'alias')).toContain('P::T0::f');
+        });
+    });
+
+    it('shows in the hover which element an alias is for, or that it is not resolved', () => {
+        const { dm, uri } = sysml('package P {\npart def T;\nalias A for T;\nalias N for Nope;\nalias R for ScalarValues::Real;\n}');
+        const hover = (line: number) => (new HoverProvider(dm).provideHover({ textDocument: { uri }, position: { line, character: 6 } })!
+            .contents as { value: string }).value;
+        expect(hover(2)).toContain('Alias for: **PartDefinition** `P::T`');
+        expect(hover(3)).toContain('Alias for: `Nope`, which is not resolved');
+        expect(hover(4)).toContain('Alias for: **DataType** `ScalarValues::Real`');
+    });
+
+    it('follows the current text over open, change, remove and reopen', () => {
+        const { dm, open, targets } = serverOf({
+            'main.sysml': 'package P { alias L for Lib; part a : L::T; }',
+            'lib.sysml': 'package Lib { part def T; }',
+        });
+        expect(targets('P::a', 'typing')).toEqual(['Lib::T']);
+        open('lib.sysml', 'package Lib { part def U; }', 2);
+        expect(targets('P::a', 'typing')).toEqual([undefined]);
+        dm.remove('file:///lib.sysml');
+        expect(targets('P::L', 'alias')).toEqual([undefined]);
+        open('lib.sysml', 'package Lib { part def T; }', 1);
+        expect(targets('P::a', 'typing')).toEqual(['Lib::T']);
     });
 });

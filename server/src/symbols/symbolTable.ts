@@ -604,6 +604,8 @@ export class SymbolTable {
     private languages = new Map<string, LanguageDefinition>();
     /** The language of the document being walked (`collect`). */
     private currentLanguage: LanguageDefinition | undefined;
+    /** Of a parse tree, the names declared by elements that have no symbol (`isDeclaredWithoutSymbol`). */
+    private readonly namesWithoutSymbol = new WeakMap<ParserRuleContext, ReadonlySet<string>>();
     /** Each document's effective names it was last built with (`resolveNamingFeatures`) */
     private effectiveNamesByUri = new Map<string, Map<string, EffectiveName>>();
     /** While a document is built: its effective names */
@@ -781,6 +783,45 @@ export class SymbolTable {
             effectiveNames,
             cycles: [...cycles].map(([symbol, cycle]): NamingIssue => ({ reason: 'cycle', symbol, cycle })),
         };
+    }
+
+    /**
+     * Whether a document declares an element by the name or short name `name` that has no symbol, such as a comment, a
+     * dependency or an accept action. A reference to that name may be valid, although it doesn't resolve.
+     */
+    isDeclaredWithoutSymbol(name: string): boolean {
+        for (const [uri, tree] of this.trees) {
+            let names = this.namesWithoutSymbol.get(tree);
+            if (!names) this.namesWithoutSymbol.set(tree, names = this.collectNamesWithoutSymbol(uri, tree));
+            if (names.has(name)) return true;
+        }
+        return false;
+    }
+
+    /** The names and short names declared in `tree` that are not those of a symbol of `uri`, by their position. */
+    private collectNamesWithoutSymbol(uri: string, tree: ParserRuleContext): ReadonlySet<string> {
+        const grammar = this.languages.get(uri)?.grammar;
+        const names = new Set<string>();
+        if (!grammar) return names;
+        const at = ({ start }: Range) => `${start.line}:${start.character}`;
+        const known = new Set((this.symbolsByUri.get(uri) ?? [])
+            .flatMap(symbol => [at(symbol.selectionRange), ...(symbol.shortNameRange ? [at(symbol.shortNameRange)] : [])]));
+        const nameRule = grammar.kermlRule(KerMLParser.RULE_name);
+        const qualifiedNameRule = grammar.kermlRule(KerMLParser.RULE_qualifiedName);
+        const pending = [tree];
+        for (let ctx = pending.pop(); ctx; ctx = pending.pop()) {
+            // The names of a qualified name are a reference; any other name is declared where it is written.
+            if (ctx.ruleIndex === qualifiedNameRule) continue;
+            if (ctx.ruleIndex === nameRule) {
+                if (!known.has(at(contextToRange(ctx)))) names.add(decodeName(ctx.getText()));
+                continue;
+            }
+            for (let i = 0; i < ctx.getChildCount(); i++) {
+                const child = ctx.getChild(i);
+                if (child instanceof ParserRuleContext) pending.push(child);
+            }
+        }
+        return names;
     }
 
     /** The usages of `uri` whose effective names did not settle when last built, and why. */

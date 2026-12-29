@@ -7,9 +7,10 @@
  * own diagnostics) so both agree on what "resolved" means.
  */
 
-import { NamespaceResolver, SymbolIndexes } from './namespaceResolver.js';
-import { SysMLElementKind, SysMLSymbol } from './sysmlElements.js';
-import { conjugateBaseName, joinQualifiedName, splitQualifiedName } from '../utils/identUtils.js';
+import { NamespaceResolver, ownerOf, SymbolIndexes } from './namespaceResolver.js';
+import type { SymbolTable } from './symbolTable.js';
+import { isType, SysMLElementKind, SysMLSymbol } from './sysmlElements.js';
+import { conjugateBaseName, joinQualifiedName, splitQualifiedName, writtenQualifiedName } from '../utils/identUtils.js';
 
 /**
  * Whether `typeName` (as written on `symbol`, e.g. `"Type"` in `part x : Type`)
@@ -72,10 +73,10 @@ export function occurrenceOf(typeNames: readonly string[], index: number): numbe
  * The targets written on `symbol` that are checked by name but are not among its `typeNames`, as written and
  * unresolved: a qualified target of its own subsetting, redefinition or reference subsetting written with a keyword
  * (`subsets`, `redefines`, `references`, KerML 8.2.4.3), a target of any of its specializations written with the global
- * `$::` (KerML 7.2.5.1), and a qualified or global target of an alias (KerML 7.2.5.2). A feature chain is not one of
+ * `$::` (KerML 7.2.5.1), and the target of an alias (KerML 7.2.5.2, `isBrokenAlias`). A feature chain is not one of
  * them. A target is resolved when its relationship resolves, by ID, or its name is visible where it is written.
  */
-export function unresolvedWrittenTargets(symbol: SysMLSymbol, resolver: NamespaceResolver, indexes: SymbolIndexes): string[] {
+export function unresolvedWrittenTargets(symbol: SysMLSymbol, symbolTable: SymbolTable | undefined, resolver: NamespaceResolver, indexes: SymbolIndexes): string[] {
     const unresolved: string[] = [];
     for (const specialization of symbol.ownedSpecializations ?? []) {
         if (specialization.kind === 'typing' || specialization.specific || specialization.chain?.length !== 1) continue;
@@ -89,11 +90,38 @@ export function unresolvedWrittenTargets(symbol: SysMLSymbol, resolver: Namespac
         unresolved.push(`${global ? '$::' : ''}${name}`);
     }
     const alias = symbol.aliasTarget;
-    if (alias && (alias.global || alias.names.length > 1)) {
-        const { symbol: aliased, ambiguous } = resolver.aliasedElementOf(symbol, indexes);
-        if (!aliased && !ambiguous) unresolved.push(`${alias.global ? '$::' : ''}${joinQualifiedName([...alias.names])}`);
+    if (alias && isBrokenAlias(symbol, alias, symbolTable, resolver, indexes)) {
+        unresolved.push(writtenQualifiedName(alias));
     }
     return unresolved;
+}
+
+/**
+ * Whether `alias` is certainly for no element: its target doesn't resolve, without an issue that is reported on its own
+ * (`AliasResolution.issue`), and the name at which it stops can't be that of an element the server doesn't know. Such an
+ * element is one that has no symbol (`isDeclaredWithoutSymbol`), or one that a type inherits by a specialization its
+ * kind implies (SysML 8.4.1).
+ */
+function isBrokenAlias(
+    alias: SysMLSymbol, target: NonNullable<SysMLSymbol['aliasTarget']>, symbolTable: SymbolTable | undefined, resolver: NamespaceResolver, indexes: SymbolIndexes,
+): boolean {
+    const { symbol: aliased, issue } = resolver.aliasedElementOf(alias, indexes);
+    if (aliased || issue) return false;
+    const owners = enclosingNamespaces(alias, indexes);
+    const segments = resolver.resolveSegmentsIn(target.global ? undefined : owners[0], target.names, indexes, undefined, 'import');
+    const stop = segments.findIndex(segment => !segment.symbol);
+    if (stop === -1) return false;
+    if (symbolTable?.isDeclaredWithoutSymbol(target.names[stop])) return false;
+    if (stop === 0) return target.names.length > 1 || target.global || !owners.some(owner => isType(owner.kind));
+    const qualifier = resolver.aliasedElementOf(segments[stop - 1].symbol!, indexes).symbol;
+    return qualifier === undefined || !isType(qualifier.kind);
+}
+
+/** The namespaces enclosing `symbol`, innermost first. */
+function enclosingNamespaces(symbol: SysMLSymbol, indexes: SymbolIndexes): SysMLSymbol[] {
+    const owners: SysMLSymbol[] = [];
+    for (let owner = ownerOf(symbol, indexes); owner && !owners.includes(owner); owner = ownerOf(owner, indexes)) owners.push(owner);
+    return owners;
 }
 
 /** The keywords of a subsetting, redefinition and reference subsetting (KerML 8.2.4.3.3, 8.2.4.3.4, SysML 8.2.2.6.3). */
