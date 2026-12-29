@@ -15,7 +15,7 @@ import { conjugateBaseName, joinQualifiedName, splitQualifiedName, writtenQualif
 /**
  * Whether `typeName` (as written on `symbol`, e.g. `"Type"` in `part x : Type`)
  * resolves: namespace/import-visible (§7.5, via `resolver`), a standard library
- * element among them, or a lowercase feature
+ * element among them, the feature its subsetting or redefinition resolves to, by ID, or a lowercase feature
  * reference (`:>` subsetting rather than a type reference -- e.g. `attribute
  * x :> distancePerVolume`). Also strips concatenated keywords that leak
  * through when a parser's getText() merges e.g. "Type redefines foo" into
@@ -50,6 +50,7 @@ export function resolveTypeName(
     const resolved = (
         (!globalTyping && resolver.isLocallyVisible(symbol, strippedTypeName, indexes)) ||
         typedByConjugate ||
+        namesResolvedFeature(symbol, strippedTypeName, resolver, indexes) ||
         // Names starting with lowercase are feature references (subsettings
         // via :>), not type references — don't flag them as unresolved types.
         (strippedTypeName.charCodeAt(0) >= 97 && strippedTypeName.charCodeAt(0) <= 122));
@@ -62,6 +63,22 @@ export function resolveTypeName(
     const conjugatedBase = base !== undefined && ambiguousBase === undefined && resolver.isLocallyVisible(symbol, base, indexes) ? base : undefined;
 
     return { resolved, strippedTypeName, conjugatedBase, ambiguousBase };
+}
+
+/** The relationships from a feature to a feature; a name written for one of them is no type name (SysML 8.2.2.6.5). */
+const FEATURE_RELATIONSHIPS = new Set(['subsetting', 'redefinition', 'referenceSubsetting', 'crossSubsetting']);
+
+/**
+ * Whether `name` is written on `symbol` only for features it subsets, redefines or references, and each of these
+ * relationships resolves, by ID. A redefined feature is resolved from the generals of the owner (KerML 8.2.3.5.1), and is
+ * no longer a member of the owner itself, so looking `name` up from `symbol` may not find it.
+ */
+function namesResolvedFeature(symbol: SysMLSymbol, name: string, resolver: NamespaceResolver, indexes: SymbolIndexes): boolean {
+    const written = symbol.ownedSpecializations?.filter(({ chain }) => chain?.length === 1 && joinQualifiedName([...chain[0].names]) === name) ?? [];
+    return written.length > 0 && written.every(specialization => {
+        const relationship = FEATURE_RELATIONSHIPS.has(specialization.kind) ? indexes.registry.relationshipOf(specialization) : undefined;
+        return relationship !== undefined && resolver.resolveTarget(relationship, indexes).targetId !== undefined;
+    });
 }
 
 /** Which of the equal entries of `typeNames` the one at `index` is, counting from 0 in written order. */

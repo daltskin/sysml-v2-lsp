@@ -213,6 +213,32 @@ describe('names that go through an alias', () => {
         expect(issues()).toEqual([]);
     });
 
+    describe('the name of a feature that a usage subsets or redefines is no missing type when it resolves (KerML 8.2.3.5.1)', () => {
+        const base = 'part def Base { part original; alias Alias for original; part Upper; }';
+
+        it.each([
+            ['an alias, by a usage without a name', 'part :>> Alias;', 'P::Base::original'],
+            ['an alias, by a usage with a name', 'part x :>> Alias;', 'P::Base::original'],
+            ['a feature', 'part x :>> Upper;', 'P::Base::Upper'],
+        ])('for %s', (_, usage, target) => {
+            const { dm, uri, issues } = sysml(`package P { ${base} part def Test :> Base { ${usage} } }`);
+            const { relationships } = new SysMLModelProvider(dm).getModel(uri, 1, ['relationships']);
+            const registry = dm.getWorkspaceSymbolTable().getElementRegistry();
+            expect(relationships!.filter(r => r.type === 'redefinition').map(r => registry.symbolsOf(registry.getElement(r.targetId!)!)[0].qualifiedName))
+                .toEqual([target]);
+            expect(issues()).toEqual([]);
+        });
+
+        it.each([
+            ['a missing type next to it', 'part x : Missing :>> Alias;', 'x'],
+            ['a typing by the same name', 'part x : Alias :>> Alias;', 'x'],
+            ['a redefinition of a missing feature', 'part x :>> Nope;', 'x'],
+            ['a subsetting of the redefined feature, which is not inherited', 'part x :>> Alias; part z :> Alias;', 'z'],
+        ])('but %s is still reported', (_, usages, name) => {
+            expect(sysml(`package P { ${base} part def Test :> Base { ${usages} } }`).issues()).toEqual([`unresolved-type ${name}`]);
+        });
+    });
+
     it('holds in KerML', () => {
         const { targets, issues } = kerml(`package P {
             class Engine { class Piston; } alias E for Engine; alias Gone for Nope;
