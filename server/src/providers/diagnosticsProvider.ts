@@ -4,6 +4,8 @@ import { DocumentManager } from '../documentManager.js';
 import { SyntaxError } from '../parser/errorListener.js';
 import { type GrammarBinding } from '../language/grammarBinding.js';
 import { keywordAsNameMessage } from '../parser/keywordAsName.js';
+import { tokenToRange } from '../parser/positionUtils.js';
+import { rejectedThen, THEN_BEFORE_NON_OCCURRENCE_CODE } from '../parser/thenShorthand.js';
 import { verifyRejection } from '../parser/verifyPlacement.js';
 
 /**
@@ -22,7 +24,22 @@ export class DiagnosticsProvider {
             return [];
         }
 
-        return result.errors.map(error => this.syntaxErrorToDiagnostic(error, result.tokenStream, result.language.grammar, result.tree));
+        // A `then` before a usage that is no occurrence usage gets one error, whatever errors its item gave (SysML 7.13.5).
+        const reported = new Set<Token>();
+        return result.errors.flatMap(error => {
+            const { tokenStream, language: { grammar }, tree } = result;
+            const rejected = error.offendingSymbol && rejectedThen(grammar, tokenStream, error.offendingSymbol.tokenIndex);
+            if (!rejected) return [this.syntaxErrorToDiagnostic(error, tokenStream, grammar, tree)];
+            if (reported.has(rejected.then)) return [];
+            reported.add(rejected.then);
+            return [{
+                severity: DiagnosticSeverity.Error,
+                range: tokenToRange(rejected.then),
+                message: rejected.message,
+                source: 'sysml',
+                code: THEN_BEFORE_NON_OCCURRENCE_CODE,
+            }];
+        });
     }
 
     private syntaxErrorToDiagnostic(error: SyntaxError, tokenStream: CommonTokenStream, grammar: GrammarBinding, tree: ParserRuleContext | null): Diagnostic {

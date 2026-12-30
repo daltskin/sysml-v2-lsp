@@ -318,7 +318,11 @@ export interface RelationshipDTO {
     /** Source element name, else its short name (absent for shorthand satisfy/verify without `by`); see `sourceId`. */
     source?: string;
 
-    /** `symbolId` of the source element, when the source is the element declaring the relationship. */
+    /**
+     * `symbolId` of the source element, when the source is the element declaring the relationship, and
+     * for a succession written as `then` before the declaration of its target (SysML 7.13.5), whose
+     * `targetId` is the `symbolId` of that declaration.
+     */
     sourceId?: string;
 
     /**

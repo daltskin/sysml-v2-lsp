@@ -8,6 +8,7 @@ import { describeNamingIssue, NamingIssue, SymbolTable } from '../symbols/symbol
 import { occurrenceOf, resolveTypeName } from '../symbols/typeResolution.js';
 import { escapedName, scanFeaturePaths, splitQualifiedName } from '../utils/identUtils.js';
 import { SYSML_RESERVED_KEYWORDS } from '../utils/sysmlKeywords.js';
+import { THEN_WITHOUT_SOURCE_CODE, THEN_WITHOUT_SOURCE_MESSAGE } from '../parser/thenShorthand.js';
 import { VERIFY_OUTSIDE_OBJECTIVE_CODE, VERIFY_OUTSIDE_OBJECTIVE_MESSAGE } from '../parser/verifyPlacement.js';
 
 const CONSTRAINT_KEYWORDS = new Set([
@@ -145,6 +146,7 @@ export class SemanticValidator {
         diagnostics.push(...this.checkUnverifiedRequirements(symbols, indexes));
         diagnostics.push(...this.checkSatisfyWithoutAssert(symbols));
         diagnostics.push(...this.checkVerifyPlacement(symbols));
+        diagnostics.push(...this.checkSuccessionSources(symbols));
         diagnostics.push(...this.checkUnresolvedRequirements(symbols, symbolTable));
         diagnostics.push(...this.checkViewpointSatisfaction(symbols, indexes));
 
@@ -447,6 +449,7 @@ export class SemanticValidator {
         diagnostics.push(...instance.checkUnverifiedRequirements(allSymbols, indexes, staticContext));
         diagnostics.push(...instance.checkSatisfyWithoutAssert(symbolsInUri));
         diagnostics.push(...instance.checkVerifyPlacement(symbolsInUri));
+        diagnostics.push(...instance.checkSuccessionSources(symbolsInUri));
         diagnostics.push(...instance.checkUnresolvedRequirements(symbolsInUri, opts?.symbolTable));
 
         if (opts?.text && opts.uri) {
@@ -661,6 +664,23 @@ export class SemanticValidator {
                 source: 'sysml',
                 code: VERIFY_OUTSIDE_OBJECTIVE_CODE,
                 data: { uri: s.uri },
+            }));
+    }
+
+    /**
+     * The source of a `then` is the nearest occurrence usage before it in its body (SysML 7.13.5, 7.17.4): one with
+     * none before it is reported as an error.
+     */
+    private checkSuccessionSources(symbolsInUri: SysMLSymbol[]): Diagnostic[] {
+        return symbolsInUri
+            .filter(s => s.lacksSource)
+            .map(s => ({
+                severity: DiagnosticSeverity.Error,
+                range: s.selectionRange,
+                message: THEN_WITHOUT_SOURCE_MESSAGE,
+                source: 'sysml',
+                code: THEN_WITHOUT_SOURCE_CODE,
+                data: { uri: s.uri, symbolId: s.symbolId },
             }));
     }
 

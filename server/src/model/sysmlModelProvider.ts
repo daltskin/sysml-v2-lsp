@@ -178,6 +178,8 @@ interface ModelContext {
     portDefinitionIdOf(specialization: OwnedSpecialization): string | undefined;
     /** For a relationship declared on its own, the `symbolId` of the element its specific resolves to, if any. */
     specificIdOf(specialization: OwnedSpecialization): string | undefined;
+    /** The `symbolId`s of the ends of a `then` before a declaration (`SymbolTable.shorthandEndIdsOf`), where they have one. */
+    shorthandEndIdsOf(symbol: SysMLSymbol): { sourceId?: string; targetId?: string } | undefined;
     /** The `symbolId` of the element a satisfy usage's `by` subject names (`SymbolTable.satisfyingFeatureIdOf`), if any. */
     subjectIdOf(symbol: SysMLSymbol): string | undefined;
     /** The `symbolId` of the requirement a satisfy requirement usage satisfies (`SymbolTable.satisfiedRequirementIdOf`). */
@@ -567,6 +569,7 @@ export class SysMLModelProvider {
                 const relationship = registry.relationshipOf(specialization);
                 return relationship && resolver.resolveSpecific(relationship, indexes).targetId;
             },
+            shorthandEndIdsOf: symbol => symbolTable.shorthandEndIdsOf(symbol),
             subjectIdOf: symbol => symbolTable.satisfyingFeatureIdOf(symbol),
             satisfiedRequirementIdOf: symbol => symbolTable.satisfiedRequirementIdOf(symbol),
             verifiedRequirementIdOf: symbol => symbolTable.verifiedRequirementIdOf(symbol),
@@ -607,6 +610,7 @@ export class SysMLModelProvider {
                 : symbol.kind === KerMLElementKind.Succession || symbol.kind === SysMLElementKind.SuccessionAsUsage ? 'succession'
                     : undefined;
         if (!type || symbol.ends?.length !== 2) return undefined;
+        const endIds = context.shorthandEndIdsOf(symbol);
         return {
             type,
             language: symbol.language,
@@ -614,6 +618,8 @@ export class SysMLModelProvider {
             target: symbol.ends[1],
             ...(type === 'connection' ? { name: symbol.name } : {}),
             symbolId: symbol.symbolId,
+            ...(endIds?.sourceId !== undefined ? { sourceId: endIds.sourceId } : {}),
+            ...(endIds?.targetId !== undefined ? { targetId: endIds.targetId } : {}),
             ...this.endPathsOf(symbol, context),
         };
     }
@@ -1291,14 +1297,18 @@ export class SysMLModelProvider {
             const succession = this.successionFlowUsageFlows(children);
             for (const { from, to } of succession) addParsedFlow(from, to);
             // Named merge nodes: the decision branches flow to them, and they flow on (SysML 7.17.3, 7.17.4).
-            const mergeFlows = this.mergeFlows(children, symbol, succession);
+            // A `then` to or from a usage that is no node still leaves or enters the action at its other end.
+            const outside = children.flatMap(c => symbolTable.shorthandOutsideFlow(c) ?? []);
+            const left = new Set(outside.map(ends => ends.source));
+            const mergeFlows = this.mergeFlows(children, symbol, succession).filter(flow => !left.has(flow.from));
             for (const { from, to } of mergeFlows) addParsedFlow(from, to);
             // A chain of shorthands gets the start and done flows its text gets over several lines (SysML 7.17.4).
             // A succession usage `first a then b;` is the same chain as its shorthand (SysML 7.17.4), so it gets
             // the start and done flows too. A succession flow (`succession flow from a to b;`) is an item flow, not one.
             const successionUsageChain = children.flatMap(c => {
                 const ends = c.kind === SysMLElementKind.SuccessionAsUsage ? (c.endHeads ?? c.ends) : undefined;
-                if (ends?.length !== 2) return [];
+                // A `then` with an end that is no action node is no flow of the diagram.
+                if (ends?.length !== 2 || symbolTable.shorthandOutsideFlow(c)) return [];
                 const chains = c.endChains ?? [];
                 return [{ source: endNode(ends[0], chains[0]).name, target: endNode(ends[1], chains[1]).name }];
             });
@@ -1310,7 +1320,13 @@ export class SysMLModelProvider {
                 ...succession.map(flow => ({ source: flow.from, target: flow.to })),
             ];
             const declaredNames = new Set(children.map(c => nameText(c)));
-            for (const { from, to } of this.startAndDoneFlows(chain, declaredNames)) addParsedFlow(from, to);
+            const entered = new Set(outside.map(ends => {
+                const action = symbolTable.actionAtEnd(symbol, ends.targetChain);
+                return action ? nameText(action) : ends.target;
+            }));
+            for (const { from, to } of this.startAndDoneFlows(chain, declaredNames)) {
+                if (!(from === 'start' && entered.has(to)) && !(to === 'done' && left.has(from))) addParsedFlow(from, to);
+            }
 
             // The branches of an anonymous `decide;`, from the parse tree (SysML 7.17.3, 7.17.5).
             const decideBranches = this.decisionBranches('decide', symbol);

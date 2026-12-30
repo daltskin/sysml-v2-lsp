@@ -199,6 +199,8 @@ export interface SysMLSymbol {
      * element whose ends are not written as end members (a succession shorthand, a bare `then`).
      */
     endPaths?: WrittenReferenceChain[];
+    /** Whether this is the succession of a `then` with no occurrence usage before it in its body (SysML 7.13.5, 7.17.4). */
+    lacksSource?: boolean;
     /**
      * The symbol's ID: a version 5 UUID derived from the project ID and the
      * element's name, or, without one, its declaration (see `RegistryIds`). The

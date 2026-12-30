@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+### Added
+
+- Error `then-without-occurrence-usage` for a `then` before a usage that is no occurrence usage, in place of the parser's generic syntax message (SysML 7.13.5).
+- Error `succession-without-source` for a `then` with no source before it in its body (SysML 7.13.5, 7.17.4).
+
+### Fixed
+
+- A `then` before an occurrence usage outside an action body, or before a part, event or other structure usage in one, gets a `succession` symbol and relationship (SysML 7.13.5).
+- The `succession` relationship of a `then` before a declaration has the `sourceId` and `targetId` of its ends, in action bodies too.
+- The source of a `then` in an action body is the nearest occurrence usage before it, also when that is no action (SysML 7.17.4). Departure: parameters, transitions, and flows with a source and a target, are skipped.
+- `activityDiagrams` has no flow for a `then` with an end that is no action or control node.
+- The general Mermaid diagram no longer draws a succession as a class.
+- A succession shorthand in the body of a private or protected action no longer reports that action's `visibility` as its own.
+
 ## [0.53.1]
 
 ### Fixed

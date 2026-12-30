@@ -7,7 +7,7 @@
  */
 
 import type { SysMLSymbol } from '../symbols/sysmlElements.js';
-import { KerMLElementKind, displayName, isAnonymous, isDefinition, memberNamesOf, nameText, SysMLElementKind } from '../symbols/sysmlElements.js';
+import { KerMLElementKind, displayName, isAnonymous, isDefinition, isSuccession, memberNamesOf, nameText, SysMLElementKind } from '../symbols/sysmlElements.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -380,6 +380,8 @@ function generateGeneralView(symbols: SysMLSymbol[], lookup: SymbolLookup): Merm
         && s.kind !== SysMLElementKind.AttributeUsage
         && s.kind !== SysMLElementKind.AttributeDef
         && s.kind !== SysMLElementKind.PortUsage
+        // A succession orders two usages and is no class of its own (SysML 7.13.5).
+        && !isSuccession(s.kind)
     );
 
     const displayIds = buildDisplayIds(meaningful, lookup);
