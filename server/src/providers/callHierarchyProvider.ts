@@ -10,11 +10,10 @@ import {
     Position,
 } from 'vscode-languageserver/node';
 import { DocumentManager } from '../documentManager.js';
-import { displayName, getKind, isActionNode, isAnonymous, isControlNode, isSuccession, SysMLSymbol, SysMLElementKind, KerMLElementKind } from '../symbols/sysmlElements.js';
+import { displayName, getKind, isActionNode, isAnonymous, isControlNode, isState, isSuccession, SysMLSymbol, SysMLElementKind, KerMLElementKind } from '../symbols/sysmlElements.js';
 
-/** The kinds whose keyword names an action, a state or a calculation (SysML 8.3.16, 8.3.18, 8.3.23). */
+/** The kinds whose keyword names an action or a calculation (SysML 8.3.16, 8.3.23). */
 const ACTION_KINDS: ReadonlySet<SysMLElementKind | KerMLElementKind> = new Set([SysMLElementKind.ActionDef, SysMLElementKind.ActionUsage, SysMLElementKind.PerformActionUsage]);
-const STATE_KINDS: ReadonlySet<SysMLElementKind | KerMLElementKind> = new Set([SysMLElementKind.StateDef, SysMLElementKind.StateUsage, SysMLElementKind.ExhibitStateUsage]);
 const CALC_KINDS: ReadonlySet<SysMLElementKind | KerMLElementKind> = new Set([SysMLElementKind.CalcDef, SysMLElementKind.CalcUsage]);
 import { scanQualifiedNames, splitQualifiedName } from '../utils/identUtils.js';
 import { NameReferences } from '../symbols/nameReferences.js';
@@ -275,7 +274,7 @@ export class CallHierarchyProvider {
         return {
             name: displayName(sym),
             kind: ACTION_KINDS.has(sym.kind) || isKeywordAction(sym.kind) ? SymbolKind.Method
-                : STATE_KINDS.has(sym.kind) ? SymbolKind.Enum
+                : isState(sym.kind) ? SymbolKind.Enum
                     : CALC_KINDS.has(sym.kind) ? SymbolKind.Function
                         : SymbolKind.Event,
             uri: sym.uri,

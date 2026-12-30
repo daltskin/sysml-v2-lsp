@@ -21,7 +21,7 @@
 - An end of a flow in `activityDiagrams` that is written as an alias is the action it is for (SysML 7.5.2).
 - An inherited action in `activityDiagrams` gets no start or done flow when an inherited succession reaches or leaves it (SysML 7.17.2).
 - An unnamed decision in `activityDiagrams` has its `symbolId` and its own range, and each one its own node and branches.
-- The MCP activity diagram draws each action that a succession relates once, told apart by its ID: also one without a name, named by an alias, or inside another action.
+- The MCP activity diagram draws each action that a succession relates once, told apart by its ID: also one without a name, named by an alias, or inside another action. A step of two usages of one type is drawn for each.
 - What an accept or send action declares, such as its payload, belongs to that action, no longer to the action around it.
 - The general Mermaid diagram no longer draws a succession as a class.
 - The MCP `preview` tool counts the new action nodes when it picks a diagram type, but not the entry, do and exit actions of a state that have no steps of their own.

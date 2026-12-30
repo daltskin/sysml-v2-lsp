@@ -443,6 +443,14 @@ describe('then next to an action node with its own keyword (SysML 7.17.3, 7.17.4
         expect(diagramOf(`package P { action def B { action i; then action r; } ${extension} }`, 'E')!.flows.map(f => `${f.from}->${f.to}`)).toEqual(expected);
     });
 
+    it.each([
+        'package',
+        'library package',
+    ])('gets no done flow when a succession inherited from an action of the same %s leaves it', keyword => {
+        const text = `${keyword} P { action def B { action i; then action r; } action def E :> B { action c; then i; } }`;
+        expect(diagramOf(text, 'E')!.flows.map(f => `${f.from}->${f.to}`)).toEqual(['c->i', 'start->c']);
+    });
+
     it('keeps its done flow when the inherited succession leads to done', () => {
         const text = 'package P { action def B { action i; then done; } action def E :> B { action c; then i; } }';
         expect(diagramOf(text, 'E')!.flows.map(f => `${f.from}->${f.to}`)).toEqual(['c->i', 'start->c', 'i->done']);

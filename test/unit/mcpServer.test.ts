@@ -1024,6 +1024,7 @@ requirement def Safety { stakeholder : Owner; stakeholder regulator; }`;
             ['activity', 'package P { state def D { state s { do action d { action a; then action b; then action c; } } } }'],
             ['activity', 'package P { part def V { perform action x; perform action y; perform action z; } }'],
             ['state', 'package P { state def D { entry action initial; then off; state off; } }'],
+            ['state', 'package P { state def D { state off { do action sense { out temp; } } state on { do action heat { out temp; } } } }'],
             ['sequence', 'occurrence def O { part a; then part b; }'],
             ['activity', 'package P { item def G; part p; action def A { send 1 to p; accept G; } }'],
         ])('should not count the entry, do and exit actions and the successions of a state as steps of an action, for the %s view of %s', (diagramType, code) => {
@@ -1067,8 +1068,25 @@ requirement def Safety { stakeholder : Owner; stakeholder regulator; }`;
         it('should draw an inherited step in the diagram of each action that has it', () => {
             const code = 'action def B { action x; } action def A :> B { action a; then x; }';
             const lines = handlePreview(ctx, { code, diagramType: 'activity' }).diagram.split('\n').map(line => line.trim());
-            expect(lines.filter(line => line.endsWith('["▶ x"]'))).toEqual(['B__x["▶ x"]', 'A__B__x["▶ x"]']);
-            expect(lines.filter(line => line.includes('-->'))).toEqual(['A__a --> A__B__x']);
+            const nodes = lines.filter(line => line.endsWith('["▶ x"]')).map(line => line.split('[')[0]);
+            expect(nodes).toHaveLength(2);
+            expect(nodes[0]).toBe('B__x');
+            expect(nodes[1]).not.toBe('B__x');
+            expect(lines.filter(line => line.includes('-->'))).toEqual([`A__a --> ${nodes[1]}`]);
+        });
+
+        it.each([
+            ['one step of two parts of one type', 'part def W { action run; } action def A { part l : W; part r : W; first l.run then r.run; }', ['l.run', 'r.run']],
+            ['one step of two actions of one type', 'action def C { action n; } action def A { action a1 : C; action a2 : C; first a1.n then a2.n; }', ['a1.n', 'a2.n']],
+            ['one step of an action and of one that subsets it', 'action def A { action a1 { action n; } action a2 :> a1; first a1.n then a2.n; }', ['n', 'a2.n']],
+            ['an inherited step and a nested one with the same path of names', 'package P { action def B { action x; } action def A :> B { action P { action B { action x; } } first x then P.B.x; } }', ['x', 'x']],
+        ])('should draw %s as two nodes, with the edge between them', (_, code, labels) => {
+            const lines = handlePreview(ctx, { code, diagramType: 'activity' }).diagram.split('\n').map(line => line.trim());
+            const edges = lines.filter(line => line.includes('-->'));
+            expect(edges).toHaveLength(1);
+            const ends = edges[0].split(' --> ');
+            expect(ends[0]).not.toBe(ends[1]);
+            expect(ends.map(end => lines.filter(line => line.startsWith(`${end}[`)))).toEqual(ends.map((end, i) => [`${end}["▶ ${labels[i]}"]`]));
         });
 
         it('should draw each unnamed action node of an activity once, with its own edges (SysML 7.17.3, 7.17.8)', () => {

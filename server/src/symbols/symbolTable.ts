@@ -916,11 +916,14 @@ export class SymbolTable {
         return ambiguous ? undefined : subject;
     }
 
-    /** Whether `symbol` is, or is owned by, a library package (`library package`, `standard library package`). */
-    private isInLibraryPackage(symbol: SysMLSymbol): boolean {
+    /**
+     * Whether `symbol` is, or is owned by, a library package (`library package`, `standard library package`), or, with
+     * `isStandard`, one of the standard library.
+     */
+    private isInLibraryPackage(symbol: SysMLSymbol, isStandard = false): boolean {
         const seen = new Set<SysMLSymbol>();
         for (let current: SysMLSymbol | undefined = symbol; current && !seen.has(current); current = current.parentId ? this.getSymbolById(current.parentId) : undefined) {
-            if (current.isLibraryPackage) return true;
+            if (isStandard ? current.isStandardLibraryPackage : current.isLibraryPackage) return true;
             seen.add(current);
         }
         return false;
@@ -1036,22 +1039,32 @@ export class SymbolTable {
 
     /**
      * The action a succession end reaches, from its owning action `owner` by ID (SysML 7.6.1): the element a
-     * qualified name or feature chain such as `p.q` resolves to, when that element is an action usage of any kind. A single
-     * name, an unresolved chain, or a chain to another kind of feature (a port, say) gives none.
+     * qualified name or feature chain such as `p.q` resolves to, when that element is an action usage of any kind.
+     * A single name, an unresolved chain, or a chain to another kind of feature (a port, say) gives none.
      */
     actionAtEnd(owner: SysMLSymbol, chain: ReferenceChain | undefined): SysMLSymbol | undefined {
+        return this.actionPathAtEnd(owner, chain)?.at(-1);
+    }
+
+    /**
+     * The features a succession end passes through to the action it reaches (`actionAtEnd`), that action last. Two paths
+     * to one declared action are two actions: `n` of `p` and `n` of `q`, typed by one definition (SysML 7.6.1).
+     */
+    private actionPathAtEnd(owner: SysMLSymbol, chain: ReferenceChain | undefined): SysMLSymbol[] | undefined {
         if (!chain || chain.length < 2) return undefined;
         const [first, ...rest] = chain;
         if (first.global || first.names.length !== 1) return undefined;
         const indexes = this.getIndexes();
         // The first segment is a member of the owner, each later one a feature of the one before (SysML 7.6.1).
         let node = this.memberAtEnd(owner, [first]);
+        const path = node ? [node] : [];
         for (const link of rest) {
             if (!node || link.global || link.names.length !== 1) return undefined;
             const feature = this.resolver.resolveFeatureReference(node, link.names[0], indexes).symbol;
             node = feature && this.resolver.aliasedElementOf(feature, indexes).symbol;
+            if (node) path.push(node);
         }
-        return node && isActionStep(node.kind) ? node : undefined;
+        return node && isActionStep(node.kind) ? path : undefined;
     }
 
     /**
@@ -1516,12 +1529,15 @@ export class SymbolTable {
     /**
      * The elements a control flow of `owner` relates, however its succession writes them: next to it, or by a name, an
      * alias or a feature chain, which gives the action it reaches, else the member it starts with (SysML 7.5.2, 7.6.1).
-     * None for an end that resolves to no element.
+     * Each as a path: the features the end passes through, the element last. None for an end that resolves to no element.
      */
-    elementsAtFlowEnds(owner: SysMLSymbol, flow: ControlFlow): Pick<ShorthandEnds, 'source' | 'target'> {
+    elementPathsAtFlowEnds(owner: SysMLSymbol, flow: ControlFlow): { source?: SysMLSymbol[]; target?: SysMLSymbol[] } {
         const { source, target } = this.flowEndsOf(flow);
-        const elementAt = (chain: ReferenceChain | undefined) => this.actionAtEnd(owner, chain) ?? this.memberAtEnd(owner, chain);
-        return { source: source ?? elementAt(flow.sourceChain), target: target ?? elementAt(flow.targetChain) };
+        const pathAt = (declared: SysMLSymbol | undefined, chain: ReferenceChain | undefined): SysMLSymbol[] | undefined => {
+            const element = declared ?? this.memberAtEnd(owner, chain);
+            return (declared ? undefined : this.actionPathAtEnd(owner, chain)) ?? (element && [element]);
+        };
+        return { source: pathAt(source, flow.sourceChain), target: pathAt(target, flow.targetChain) };
     }
 
     /** Whether a succession orders the steps of the action that lists it, not those of a loop or an if action in it (SysML 7.17.11, 7.17.12). */
@@ -1538,13 +1554,13 @@ export class SymbolTable {
         return member && this.resolver.aliasedElementOf(member, indexes).symbol;
     }
 
-    /** The types `type` inherits from, directly or indirectly, each once (SysML 7.6.1); none of a library package. */
+    /** The types `type` inherits from, directly or indirectly, each once (SysML 7.6.1); none of the standard library. */
     inheritedTypesOf(type: SysMLSymbol): SysMLSymbol[] {
         const indexes = this.getIndexes();
         const reached = new Set<SysMLSymbol>([type]);
         for (const current of reached) {
             for (const general of this.resolver.generalsOf(current, indexes)) {
-                if (!this.isInLibraryPackage(general)) reached.add(general);
+                if (!this.isInLibraryPackage(general, true)) reached.add(general);
             }
         }
         reached.delete(type);
@@ -1862,6 +1878,7 @@ export class SymbolTable {
         const connectorEndParts = this.extractConnectorEnds(ctx, kind);
         const connectorEnds = connectorEndParts?.ends;
 
+        const isLibraryPackage = ctx.ruleIndex === this.language.grammar.kermlRule(KerMLParser.RULE_libraryPackage);
         return {
             name,
             declaration,
@@ -1876,7 +1893,8 @@ export class SymbolTable {
             shortName,
             kind,
             language: kindLanguage(kind),
-            isLibraryPackage: ctx.ruleIndex === this.language.grammar.kermlRule(KerMLParser.RULE_libraryPackage) || undefined,
+            isLibraryPackage: isLibraryPackage || undefined,
+            isStandardLibraryPackage: (isLibraryPackage && ctx.getChild(0)?.getText() === 'standard') || undefined,
             qualifiedName,
             range,
             selectionRange,

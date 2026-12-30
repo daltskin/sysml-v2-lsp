@@ -241,6 +241,8 @@ export interface SysMLSymbol {
      * 8.3.4.13.3), though reported with the kind `Package`.
      */
     isLibraryPackage?: boolean;
+    /** For a library package: whether it is one of the standard library, `standard library package` (SysML 8.2.2.5). */
+    isStandardLibraryPackage?: boolean;
     /**
      * The fully qualified name (e.g., "VehicleModel::Chassis::wheel"); undefined
      * for an element without one (KerML): an anonymous element, or any member of one.
@@ -717,6 +719,15 @@ const ACTION_NODES: ReadonlySet<SysMLElementKind | KerMLElementKind> = new Set([
 /** Whether a kind is an action node with a keyword of its own (SysML 8.2.2.17.2 `ActionNode`): a control, send, accept, ... node. */
 export function isActionNode(kind: SysMLElementKind | KerMLElementKind): boolean {
     return ACTION_NODES.has(kind);
+}
+
+const STATES: ReadonlySet<SysMLElementKind | KerMLElementKind> = new Set([
+    SysMLElementKind.StateDef, SysMLElementKind.StateUsage, SysMLElementKind.ExhibitStateUsage,
+]);
+
+/** Whether a kind is a state definition or a state usage, exhibited ones included (SysML 7.18.2, 7.18.4). */
+export function isState(kind: SysMLElementKind | KerMLElementKind): boolean {
+    return STATES.has(kind);
 }
 
 /**

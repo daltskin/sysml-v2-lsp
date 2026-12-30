@@ -691,8 +691,8 @@ export class SysMLModelProvider {
 
     /**
      * The flows of the succession flows among an action's children, `succession flow from a to b;` (SysML 8.3.16.4).
-     * Their ends are the elements' head names, as the flow of a port is its part's flow. The successions themselves
-     * are the owner's control flows.
+     * Their ends are given by their head names: for a parameter of an action, that action. The successions themselves are
+     * the owner's control flows.
      */
     private successionFlowUsageFlows(children: SysMLSymbol[]): { from: string; to: string }[] {
         const flows: { from: string; to: string }[] = [];
@@ -772,7 +772,8 @@ export class SysMLModelProvider {
      * The flows of an action's activity diagram from `start` and to `done`, which every action inherits (SysML 7.17.4):
      * to each node of a drawn succession that no succession reaches, and from each that none leaves. All successions
      * count, also one with an end that is no node, and the `inherited` ones: a node counts as the ones it redefines
-     * (SysML 7.6.1, 7.17.2). An inherited one from start or to done is no reason to leave that flow out. A terminate action that ends its owner leads nowhere (SysML 7.17.10).
+     * (SysML 7.6.1, 7.17.2). An inherited one from start or to done is no reason to leave that flow out. A terminate
+     * action that ends its owner leads nowhere (SysML 7.17.10).
      */
     private startAndDoneFlows(symbolTable: SymbolTable, successions: StepSuccession[], inherited: StepSuccession[], children: SysMLSymbol[]): StepSuccession[] {
         // `start` and `done` name the initial and final nodes, unless the owner declares an action of that
@@ -1747,8 +1748,8 @@ export class SysMLModelProvider {
     }
 
     /**
-     * The branches of a decision (SysML 7.17.3, 7.17.5), one for each control flow out of it. A guarded succession gives its
-     * guard, an `else` succession gives `else`, and an unguarded one gives no condition.
+     * The branch of a decision that a control flow out of it is (SysML 7.17.3, 7.17.5). A guarded succession gives its
+     * guard as the condition, an `else` succession gives `else`, and an unguarded one gives none.
      */
     private decisionBranch(flow: ControlFlow, target = flow.target): { condition: string; target: string } {
         return { condition: flow.guard?.trim() || (flow.branch ? 'else' : ''), target };
