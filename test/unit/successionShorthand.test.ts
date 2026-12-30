@@ -42,6 +42,17 @@ function sourceErrors(text: string) {
     return new SemanticValidator(dm).validate(uri).filter(d => d.code === 'succession-without-source');
 }
 
+/** The flows of the first activity diagram. */
+function flowElementsOf(text: string) {
+    const { dm, uri } = parse(text);
+    return new SysMLModelProvider(dm).getModel(uri, 1, ['activityDiagrams']).activityDiagrams?.[0].flows;
+}
+
+/** The flows of the first activity diagram as `from->to`. */
+function flowsOf(text: string) {
+    return flowElementsOf(text)?.map(f => `${f.from}->${f.to}`);
+}
+
 describe('then before an occurrence usage outside an action body (SysML 7.13.5)', () => {
     it('gives consecutive shorthands the successions of the explicit form', () => {
         const { successions, ends } = modelOf(`package P { occurrence def Flight {
@@ -182,20 +193,12 @@ describe('then before an occurrence usage outside an action body (SysML 7.13.5)'
     });
 
     it('leaves the activity diagram as it is', () => {
-        const flowsOf = (then: string) => {
-            const { dm, uri } = parse(`package P { action def A { action a; then action b; part p; ${then} part q; } }`);
-            return new SysMLModelProvider(dm).getModel(uri, 1, ['activityDiagrams']).activityDiagrams?.[0].flows.map(f => `${f.from}->${f.to}`);
-        };
-        expect(flowsOf('then')).toEqual(flowsOf(''));
+        const withThen = (then: string) => `package P { action def A { action a; then action b; part p; ${then} part q; } }`;
+        expect(flowsOf(withThen('then'))).toEqual(flowsOf(withThen('')));
     });
 });
 
 describe('the source of a then in an action body (SysML 7.17.4)', () => {
-    const flowsOf = (text: string) => {
-        const { dm, uri } = parse(text);
-        return new SysMLModelProvider(dm).getModel(uri, 1, ['activityDiagrams']).activityDiagrams?.[0].flows.map(f => `${f.from}->${f.to}`);
-    };
-
     it.each([
         ['a part', 'action a; part p; then action b;', 'p->b'],
         ['a message', 'action a; message m from a.x to a.y; then action b;', 'm->b'],
@@ -234,11 +237,14 @@ describe('the source of a then in an action body (SysML 7.17.4)', () => {
     });
 
     it.each([
-        ['an accept', 'first start; then merge m; then accept S; then action b; then done;', ['start->m', 'b->done']],
-        ['an accept before a named target', 'action a; then accept S; then b; action b; then action c;', ['b->c', 'c->done']],
-        ['a terminate', 'action a; then action b; then terminate;', ['a->b', 'start->a']],
-        ['a part', 'action a; part p; then action b; then action c;', ['b->c', 'c->done']],
-    ])('gives an action next to %s no start or done flow of its own', (_, body, flows) => {
+        ['an accept', 'first start; then merge m; then accept S; then action b; then done;', ['start->m', 'm->accept', 'accept->b', 'b->done']],
+        ['an accept before a named target', 'action a; then accept S; then b; action b; then action c;', ['start->a', 'a->accept', 'accept->b', 'b->c', 'c->done']],
+        ['a terminate of the action itself, which ends it', 'action a; then action b; then terminate;', ['start->a', 'a->b', 'b->terminate']],
+        ['a terminate of another action', 'action a; then terminate a;', ['start->a', 'a->terminate', 'terminate->done']],
+        ['a part, which is no step', 'action a; part p; then action b; then action c;', ['b->c', 'c->done']],
+        ['a part named as the target', 'action a; then p; part p;', []],
+        ['an unguarded and a conditional succession', 'attribute g; action b; decide d; if g then t; else b; action t accept S;', ['start->d', 'd->t', 'd->b', 't->done', 'b->done']],
+    ])('gives the flows of a chain with %s', (_, body, flows) => {
         expect(flowsOf(`package P { item def S; action def A { ${body} } }`)?.sort()).toEqual([...flows].sort());
     });
 
@@ -252,14 +258,149 @@ describe('the source of a then in an action body (SysML 7.17.4)', () => {
         });
     });
 
+    it('takes an action reached by its path as the target, and the member after the then as the next source', () => {
+        const text = 'package P { action def A { action a; then b.c; action b { action c; } then action d; } }';
+        expect(modelOf(text).ends).toEqual(['a->b.c', 'b->d']);
+    });
+});
+
+describe('then next to an action node with its own keyword (SysML 7.17.3, 7.17.4, 7.17.6 to 7.17.9)', () => {
+    const inAction = (body: string) => `package P { item def S; part p; action def X; action def A { attribute g : Boolean; attribute v : Integer; ${body} } }`;
+
     it.each([
-        ['a loop', 'action a; while g { action w; } then action b;'],
-        ['a terminate action', 'action a; terminate; then action b;'],
-        ['an accept action', 'action a; accept s; then action b;'],
-    ])('is not an earlier or nested action when %s, which has no symbol, is nearer', (_, body) => {
-        const text = `package P { action def A { ${body} } }`;
+        ['accept s : S;', 'accept'],
+        ['accept S via p;', 'accept'],
+        ['action t accept s : S;', 't'],
+        ['action t : X accept s : S;', 't'],
+        ['private ref accept S;', 'accept'],
+        ['send S() to p;', 'send'],
+        ['action t send S() to p;', 't'],
+        ['assign v := 1;', 'assign'],
+        ['action t assign v := 1;', 't'],
+        ['terminate;', 'terminate'],
+        ['terminate a;', 'terminate'],
+        ['if g { action w; }', 'if'],
+        ['if g { action w; } else { action x; }', 'if'],
+        ['if g { action w; } else if g { action x; } else { action y; }', 'if'],
+        ['while g { action w; }', 'while'],
+        ['while g { action w; } until g;', 'while'],
+        ['loop { action w; }', 'loop'],
+        ['action t loop { action w; }', 't'],
+        ['for i in (1,2) { action w; }', 'for'],
+        ['fork;', 'fork'],
+        ['merge m;', 'm'],
+        ['decide;', 'decide'],
+        ['join;', 'join'],
+        ['perform action q;', 'q'],
+        ['include use case u;', 'u'],
+        ['use case u;', 'u'],
+        ['calc c;', 'c'],
+        ['state c;', 'c'],
+    ])('is its target, and its source for the next then: %s', (node, name) => {
+        const text = inAction(`action a; then ${node} then action b;`);
+        const { ends, relationships } = modelOf(text);
+        expect(ends).toEqual([`a->${name}`, `${name}->b`]);
+        expect(relationships[0].targetId).toBeDefined();
+        expect(relationships[1].sourceId).toBe(relationships[0].targetId);
+        expect(syntaxErrors(text)).toEqual([]);
+        expect(sourceErrors(text)).toEqual([]);
+        // The node is an action of the diagram, as the actions around it are.
+        expect(flowsOf(text)).toEqual(expect.arrayContaining([`a->${name}`, `${name}->b`]));
+    });
+
+    it.each([
+        ['accept S;', SysMLElementKind.AcceptActionUsage], ['send S() to p;', SysMLElementKind.SendActionUsage],
+        ['assign v := 1;', SysMLElementKind.AssignmentActionUsage], ['terminate;', SysMLElementKind.TerminateActionUsage],
+        ['if g { action w; }', SysMLElementKind.IfActionUsage], ['while g { action w; }', SysMLElementKind.WhileLoopActionUsage],
+        ['loop { action w; }', SysMLElementKind.WhileLoopActionUsage], ['for i in (1,2) { action w; }', SysMLElementKind.ForLoopActionUsage],
+    ])('has a symbol of its own kind, a member of the action: %s', (node, kind) => {
+        const { symbols } = modelOf(inAction(node));
+        const nodes = symbols.filter(s => s.kind === kind);
+        expect(nodes).toHaveLength(1);
+        expect(nodes[0].parentId).toBe(named(symbols, 'A').symbolId);
+    });
+
+    it('is told apart by ID from another one without a name', () => {
+        const text = inAction('accept S; then accept S; then accept S;');
+        const { symbols, relationships } = modelOf(text);
+        const [first, second, third] = symbols.filter(s => s.kind === SysMLElementKind.AcceptActionUsage).map(s => s.symbolId);
+        expect(new Set([first, second, third]).size).toBe(3);
+        expect(relationships).toMatchObject([{ sourceId: first, targetId: second }, { sourceId: second, targetId: third }]);
+        const flows = flowElementsOf(text)!;
+        expect(flows).toContainEqual(expect.objectContaining({ fromId: first, toId: second }));
+        expect(flows).toContainEqual(expect.objectContaining({ fromId: second, toId: third }));
+    });
+
+    it('does not take the name or type of what it accepts', () => {
+        const { symbols } = modelOf(inAction('accept s : S;'));
+        const accept = symbols.find(s => s.kind === SysMLElementKind.AcceptActionUsage)!;
+        expect(accept.name).toBe('');
+        expect(accept.typeName).toBeUndefined();
+    });
+
+    it('orders the actions in its own body', () => {
+        expect(modelOf(inAction('action a; then while g { action w; then action x; } then action b;')).ends).toEqual(['a->while', 'w->x', 'while->b']);
+    });
+
+    it.each([['assign v := 0;', 'assign'], ['send S() to p;', 'send'], ['action t accept x : S;', 't']])('is the source as the entry action of a state: %s', (entry, name) => {
+        expect(modelOf(`package P { item def S; part p; state def D { attribute v : Integer; entry ${entry} then state w; } }`).ends).toEqual([`${name}->w`]);
+    });
+});
+
+describe('then after an item with a syntax error', () => {
+    it.each([
+        ['an action without its semicolon', 'action def A { action a; action c then action d; }'],
+        ['an action without its type', 'action def A { action a; action c : ; then action d; }'],
+        ['a part without its type', 'part def D { part a; part c : ; then part b; }'],
+    ])('has an unknown source, not an earlier usage, and no error of its own: %s', (_, body) => {
+        const text = `package P { ${body} }`;
         expect(modelOf(text).ends).toEqual([]);
         expect(sourceErrors(text)).toEqual([]);
+        expect(syntaxErrors(text)).toHaveLength(1);
+    });
+
+    it.each(['attribute x : ;', 'attribute x = ;'])('skips an item that is an attribute, whatever its error: %s', attribute => {
+        const text = `package P { part def D { part a; ${attribute} then part b; } }`;
+        expect(modelOf(text).ends).toEqual(['a->b']);
+        expect(syntaxErrors(text)).toHaveLength(1);
+    });
+
+    it('keeps a usage as the source when the error is inside its own body', () => {
+        expect(modelOf('package P { action def A { action a; then action b { action } then action c; } }').ends).toEqual(['a->b', 'b->c']);
+    });
+
+    it.each(['then ref r;', 'then attribute r;', 'then succession s first p then q;'])('skips a then before a usage that is no occurrence usage: %s', invalid => {
+        const text = `package P { action def A { action a; ${invalid} then action c; } }`;
+        expect(modelOf(text).ends).toContain('a->c');
+        expect(syntaxErrors(text).map(d => d.code)).toEqual(['then-without-occurrence-usage']);
+    });
+
+    it.each(['action', 'part'])('reports both errors when the only item before it is an invalid then: %s', kind => {
+        const text = `package P { ${kind} def A { then attribute m; then ${kind} c; } }`;
+        expect(syntaxErrors(text).map(d => d.code)).toEqual(['then-without-occurrence-usage']);
+        expect(sourceErrors(text)).toHaveLength(1);
+    });
+});
+
+describe('a variant outside a variation (SysML 7.6.7, 8.3.6.5)', () => {
+    const variantErrors = (text: string) => {
+        const { dm, uri } = parse(text);
+        return new SemanticValidator(dm).validate(uri).filter(d => d.code === 'variant-outside-variation');
+    };
+
+    it.each([
+        'action def A { action a; variant action v; then action c; }', 'part def V { variant part a; }', 'part def V { variant q; part q; }',
+        'variation part def V { variant part a { variant attribute s; } }',
+    ])('reports an error: %s', text => {
+        const errors = variantErrors(`package P { ${text} }`);
+        expect(errors).toHaveLength(1);
+    });
+
+    it.each([
+        'variation part def V { variant part a; variant q; } part q;', 'part def W { variation part c { variant part d; } }',
+        'variation action def A { variant action v; }', 'enum def E { enum a; b; }',
+    ])('reports none: %s', text => {
+        expect(variantErrors(`package P { ${text} }`)).toEqual([]);
     });
 });
 

@@ -147,6 +147,7 @@ export class SemanticValidator {
         diagnostics.push(...this.checkSatisfyWithoutAssert(symbols));
         diagnostics.push(...this.checkVerifyPlacement(symbols));
         diagnostics.push(...this.checkSuccessionSources(symbols));
+        diagnostics.push(...this.checkVariantOwners(symbols));
         diagnostics.push(...this.checkUnresolvedRequirements(symbols, symbolTable));
         diagnostics.push(...this.checkViewpointSatisfaction(symbols, indexes));
 
@@ -450,6 +451,7 @@ export class SemanticValidator {
         diagnostics.push(...instance.checkSatisfyWithoutAssert(symbolsInUri));
         diagnostics.push(...instance.checkVerifyPlacement(symbolsInUri));
         diagnostics.push(...instance.checkSuccessionSources(symbolsInUri));
+        diagnostics.push(...instance.checkVariantOwners(symbolsInUri));
         diagnostics.push(...instance.checkUnresolvedRequirements(symbolsInUri, opts?.symbolTable));
 
         if (opts?.text && opts.uri) {
@@ -680,6 +682,27 @@ export class SemanticValidator {
                 message: THEN_WITHOUT_SOURCE_MESSAGE,
                 source: 'sysml',
                 code: THEN_WITHOUT_SOURCE_CODE,
+                data: { uri: s.uri, symbolId: s.symbolId },
+            }));
+    }
+
+    /**
+     * A variant must be a member of a variation (SysML 7.6.7, 8.3.6.5 `validateVariantMembershipOwningNamespace`): a
+     * definition or usage declared with `variation`.
+     */
+    private checkVariantOwners(symbolsInUri: SysMLSymbol[]): Diagnostic[] {
+        const byId = new Map(symbolsInUri.map(s => [s.symbolId, s]));
+        return symbolsInUri
+            .filter(s => {
+                const owner = s.isVariant && s.parentId !== undefined ? byId.get(s.parentId) : undefined;
+                return owner !== undefined && !owner.prefixKeywords?.includes('variation');
+            })
+            .map(s => ({
+                severity: DiagnosticSeverity.Error,
+                range: s.selectionRange,
+                message: "A variant must be a member of a variation: declare its owner with 'variation' (SysML 7.6.7, 8.3.6.5)",
+                source: 'sysml',
+                code: 'variant-outside-variation',
                 data: { uri: s.uri, symbolId: s.symbolId },
             }));
     }

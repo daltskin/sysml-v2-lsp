@@ -6,13 +6,17 @@
 
 - Error `then-without-occurrence-usage` for a `then` before a usage that is no occurrence usage, in place of the parser's generic syntax message (SysML 7.13.5).
 - Error `succession-without-source` for a `then` with no source before it in its body (SysML 7.13.5, 7.17.4).
+- Error `variant-outside-variation` for a `variant` whose owner is no variation (SysML 7.6.7, 8.3.6.5).
+- Symbols, and elements in `sysml/model`, for send, accept, assignment, terminate, if, while, loop and for actions, of types `send`, `accept`, `assign`, `terminate`, `if`, `while` and `for` (SysML 7.17.6 to 7.17.9). They are action nodes in `activityDiagrams`; one without a name is shown by its keyword.
 
 ### Fixed
 
 - A `then` before an occurrence usage outside an action body, or before a part, event or other structure usage in one, gets a `succession` symbol and relationship (SysML 7.13.5).
 - The `succession` relationship of a `then` before a declaration has the `sourceId` and `targetId` of its ends, in action bodies too.
 - The source of a `then` in an action body is the nearest occurrence usage before it, also when that is no action (SysML 7.17.4). Departure: parameters, transitions, and flows with a source and a target, are skipped.
-- `activityDiagrams` has no flow for a `then` with an end that is no action or control node.
+- A `then` after an item with a syntax error that may declare its source gets no relationship, instead of one from an earlier usage.
+- `activityDiagrams` has flows only between action and control nodes; an action whose succession leads to another usage gets no start or done flow in its place.
+- What an accept or send action declares, such as its payload, belongs to that action, no longer to the action around it.
 - The general Mermaid diagram no longer draws a succession as a class.
 - A succession shorthand in the body of a private or protected action no longer reports that action's `visibility` as its own.
 

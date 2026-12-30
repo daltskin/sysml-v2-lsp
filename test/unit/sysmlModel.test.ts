@@ -5281,7 +5281,7 @@ package M {
                 ]);
             });
 
-            it('shows a shorthand that declares its target by its ends, else by its header without the body (SysML 7.17.4, KerML 8.3.2.1.2)', async () => {
+            it('shows a shorthand that declares its target by its ends, also an action node with its own keyword (SysML 7.17.4, KerML 8.3.2.1.2)', async () => {
                 const model = await getModelForText(`
 package M {
     action def A {
@@ -5295,9 +5295,9 @@ package M {
 `, ['elements']);
                 const owner = model.elements![0].children.find((e: any) => e.name === 'A')!;
                 const successions = owner.children.filter((e: any) => e.type === 'succession');
-                // An anonymous succession has no name; its display name is its ends, or its header when an end is no element.
+                // An anonymous succession has no name; its display name is its ends.
                 expect(successions.map((e: any) => e.name)).toEqual(['', '', '']);
-                expect(successions.map((e: any) => e.displayName)).toEqual(['init→x', 'then private action whileLoop while v <= 3', 'then terminate']);
+                expect(successions.map((e: any) => e.displayName)).toEqual(['init→x', 'loopy→whileLoop', 'whileLoop→terminate']);
             });
 
             it('gives a named then decide shorthand a succession element and relationship from the action before it to the decision, and on to each branch (SysML 7.17.3, 7.17.4, 7.17.5)', async () => {

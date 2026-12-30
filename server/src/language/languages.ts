@@ -205,6 +205,18 @@ const SYSML_RULE_KINDS: RuleKinds = {
         [SysMLv2Parser.RULE_decisionNode, SysMLElementKind.DecisionNode],           // 297
         [SysMLv2Parser.RULE_joinNode, SysMLElementKind.JoinNode],                   // 298
         [SysMLv2Parser.RULE_forkNode, SysMLElementKind.ForkNode],                   // 299
+        // The other action nodes (SysML 8.2.2.17.4 to 8.2.2.17.7).
+        [SysMLv2Parser.RULE_sendNode, SysMLElementKind.SendActionUsage],            // 308
+        [SysMLv2Parser.RULE_acceptNode, SysMLElementKind.AcceptActionUsage],        // 300
+        [SysMLv2Parser.RULE_assignmentNode, SysMLElementKind.AssignmentActionUsage], // 315
+        [SysMLv2Parser.RULE_terminateNode, SysMLElementKind.TerminateActionUsage],  // 320
+        [SysMLv2Parser.RULE_ifNode, SysMLElementKind.IfActionUsage],                // 321
+        [SysMLv2Parser.RULE_whileLoopNode, SysMLElementKind.WhileLoopActionUsage],  // 326
+        [SysMLv2Parser.RULE_forLoopNode, SysMLElementKind.ForLoopActionUsage],      // 327
+        // A state's `entry`, `do` or `exit` action written as one of them (SysML 8.2.2.18.1).
+        [SysMLv2Parser.RULE_stateSendActionUsage, SysMLElementKind.SendActionUsage], // 344
+        [SysMLv2Parser.RULE_stateAcceptActionUsage, SysMLElementKind.AcceptActionUsage], // 343
+        [SysMLv2Parser.RULE_stateAssignmentActionUsage, SysMLElementKind.AssignmentActionUsage], // 345
         [SysMLv2Parser.RULE_stateUsage, SysMLElementKind.StateUsage],               // 348
         [SysMLv2Parser.RULE_requirementUsage, SysMLElementKind.RequirementUsage],   // 389
         [SysMLv2Parser.RULE_constraintUsage, SysMLElementKind.ConstraintUsage],     // 372

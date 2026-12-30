@@ -1,8 +1,18 @@
-import { ParserRuleContext, ParseTree, TerminalNode } from 'antlr4ng';
+import { ErrorNode, ParserRuleContext, ParseTree, TerminalNode, Token } from 'antlr4ng';
 import { KerMLLexer } from '../generated/KerMLLexer.js';
 import { KerMLParser } from '../generated/KerMLParser.js';
 import { SysMLv2Parser } from '../generated/SysMLv2Parser.js';
 import { type GrammarBinding, RuleSet } from '../language/grammarBinding.js';
+import { nonOccurrenceUsageIn } from '../parser/thenShorthand.js';
+
+/*
+ * How a succession shorthand gets its source (SysML 7.13.5, 7.17.4). One search serves every shorthand (`then` before
+ * a declaration, `then`, `if ... then` and `else` before a name) in every body. It goes back over the items of the body
+ * and stops at the first that is one of these:
+ *   - an occurrence usage, or the action a `first` item names: the source;
+ *   - an item the parser could not read, which may declare one: the source is unknown (`UNREAD`).
+ * It skips every other item. Without a stop, the shorthand has no source.
+ */
 
 /** The body items that may start with a `then` without a written source (SysML 8.2.2 `SourceSuccessionMember`). */
 const THEN_ITEM_RULES = new RuleSet({
@@ -49,8 +59,14 @@ const OCCURRENCE_USAGE_RULES = RuleSet.matching(ruleName => [
     'ifNode', 'whileLoopNode', 'forLoopNode',
 ].includes(ruleName));
 
+/** The bodies of a usage, whose items and syntax errors are not those of its declaration. */
+const USAGE_BODY_RULES = RuleSet.matching(ruleName => ruleName.endsWith('Body') || ruleName === 'actionBodyParameterMember');
+
 /** The source of a `then` shorthand: the usage declared before it, or the name an action body's `first` item gives. */
 export type ShorthandSource = { usage: ParserRuleContext } | { reference: ParserRuleContext };
+
+/** The source is unknown: the parser could not read the item that may declare it. */
+export const UNREAD = 'unread';
 
 /**
  * Whether a body item starts with a `then` without a written source, by its parse tree alone
@@ -75,23 +91,33 @@ export function occurrenceUsageOf(grammar: GrammarBinding, item: ParserRuleConte
 }
 
 /**
- * Whether the parser read `usage` to its end: every usage ends with its body, or a loop with a semicolon. One it
- * gave up on after a keyword is not the usage written, but another kind that starts with the same keyword.
+ * Whether the parser read the declaration of `usage` as it is written, up to its body: every usage ends with its body,
+ * or a loop with a semicolon. One it gave up on, or added a keyword to, may be another kind that starts alike.
+ * A syntax error in its body leaves the usage what it is.
  */
-export function isCompleteUsage(grammar: GrammarBinding, usage: ParserRuleContext): boolean {
+export function isReadUsage(grammar: GrammarBinding, usage: ParserRuleContext): boolean {
     const last = usage.children.at(-1);
-    return last instanceof ParserRuleContext
+    const isComplete = last instanceof ParserRuleContext
         || (last instanceof TerminalNode && last.symbol.type === grammar.kermlToken(KerMLLexer.SEMI));
+    return isComplete && !hasDeclarationError(grammar, usage);
 }
 
-/**
- * The source of the `then` a body item starts with (SysML 7.13.5, 7.17.4): the nearest occurrence usage
- * written before it in the same body. Members that are no occurrence usage, conditional successions,
- * parameters and flows between two ends (`itemSourceOf`) are skipped: a connection and a message are occurrence
- * usages, by their general classes (SysML 8.3.13.4, 8.3.16.3). Undefined when there is none.
- */
-export function shorthandSourceOf(grammar: GrammarBinding, item: ParserRuleContext): ShorthandSource | undefined {
+/** Whether the parser's error recovery left an error in `node`, other than in the body of a usage. */
+export function hasDeclarationError(grammar: GrammarBinding, node: ParserRuleContext): boolean {
+    const pending = [node];
+    for (const current of pending) {
+        for (const child of current.children) {
+            if (child instanceof ErrorNode) return true;
+            if (child instanceof ParserRuleContext && !USAGE_BODY_RULES.has(grammar, child.ruleIndex)) pending.push(child);
+        }
+    }
+    return false;
+}
+
+/** The source of the shorthand a body item starts with: what the search described above finds. */
+export function shorthandSourceOf(grammar: GrammarBinding, item: ParserRuleContext): ShorthandSource | typeof UNREAD | undefined {
     for (const sibling of siblingsBefore(grammar, item)) {
+        if (sibling instanceof ErrorNode && !isLoneThen(grammar, sibling)) return UNREAD;
         if (!(sibling instanceof ParserRuleContext) || !BODY_ITEM_RULES.has(grammar, sibling.ruleIndex)) continue;
         const source = itemSourceOf(grammar, sibling);
         if (source) return source;
@@ -100,12 +126,23 @@ export function shorthandSourceOf(grammar: GrammarBinding, item: ParserRuleConte
 }
 
 /** What is written before `item` in the body that lists it, the nearest first. */
-export function siblingsBefore(grammar: GrammarBinding, item: ParserRuleContext): ParseTree[] {
-    // The item as its body lists it: a case, calculation, requirement, view or state body wraps the items of another body.
-    let listed = item;
-    while (listed.parent instanceof ParserRuleContext && BODY_ITEM_RULES.has(grammar, listed.parent.ruleIndex)) listed = listed.parent;
+function siblingsBefore(grammar: GrammarBinding, item: ParserRuleContext): ParseTree[] {
+    const listed = listedItem(grammar, item);
     const body = listed.parent;
     return body instanceof ParserRuleContext ? body.children.slice(0, body.children.indexOf(listed)).reverse() : [];
+}
+
+/** The body that lists `item`. */
+export function bodyOf(grammar: GrammarBinding, item: ParserRuleContext): ParserRuleContext | undefined {
+    const body = listedItem(grammar, item).parent;
+    return body instanceof ParserRuleContext ? body : undefined;
+}
+
+/** `item` as its body lists it: a case, calculation, requirement, view or state body wraps the items of another body. */
+function listedItem(grammar: GrammarBinding, item: ParserRuleContext): ParserRuleContext {
+    let listed = item;
+    while (listed.parent instanceof ParserRuleContext && BODY_ITEM_RULES.has(grammar, listed.parent.ruleIndex)) listed = listed.parent;
+    return listed;
 }
 
 /**
@@ -114,12 +151,47 @@ export function siblingsBefore(grammar: GrammarBinding, item: ParserRuleContext)
  * ends, also after a `then`, as it can be ongoing while its target is performed (SysML 7.17.1), and a parameter
  * (SysML 7.17.2), unless a `then` before it puts it in that order.
  */
-export function itemSourceOf(grammar: GrammarBinding, item: ParserRuleContext): ShorthandSource | undefined {
+export function itemSourceOf(grammar: GrammarBinding, item: ParserRuleContext): ShorthandSource | typeof UNREAD | undefined {
+    if (isUnreadItem(grammar, item)) return UNREAD;
     const reference = initialNodeReference(grammar, item);
     if (reference) return { reference };
     const usage = occurrenceUsageOf(grammar, item);
-    if (!usage || isFlowBetweenEnds(grammar, usage)) return undefined;
+    if (!usage) return undefined;
+    if (!isReadUsage(grammar, usage)) {
+        // A `then` before another usage is read as an occurrence usage with a keyword added: its tokens tell what it is.
+        return holdsBareThen(grammar, item) && nonOccurrenceUsageIn(grammar, writtenTokens(item).slice(1)) ? undefined : UNREAD;
+    }
+    if (isFlowBetweenEnds(grammar, usage)) return undefined;
     return isParameter(grammar, usage) && !holdsBareThen(grammar, item) ? undefined : { usage };
+}
+
+/** Whether the parser left tokens of a body item unread before it recognized a usage or another member in it. */
+function isUnreadItem(grammar: GrammarBinding, item: ParserRuleContext): boolean {
+    const pending = [item];
+    for (const node of pending) {
+        for (const child of node.children) {
+            if (child instanceof ErrorNode && !isLoneThen(grammar, child)) return true;
+            if (child instanceof ParserRuleContext && USAGE_WRAPPER_RULES.has(grammar, child.ruleIndex)) pending.push(child);
+        }
+    }
+    return false;
+}
+
+/** Whether an unread token is a `then`: the usage it was written before is read as an item of its own. */
+function isLoneThen(grammar: GrammarBinding, node: ErrorNode): boolean {
+    return node.symbol.type === grammar.kermlToken(KerMLLexer.THEN);
+}
+
+/** The tokens of `node` that the document holds, in order: not one the parser added to recover from an error. */
+function writtenTokens(node: ParserRuleContext): Token[] {
+    const tokens: Token[] = [];
+    const pending: ParseTree[] = [node];
+    for (let next = pending.pop(); next; next = pending.pop()) {
+        if (next instanceof TerminalNode) {
+            if (next.symbol.tokenIndex >= 0) tokens.push(next.symbol);
+        } else if (next instanceof ParserRuleContext) pending.push(...[...next.children].reverse());
+    }
+    return tokens;
 }
 
 /** Whether a body item, or an item it wraps, starts with a bare `then`: an action body wraps the items of its structure usages. */

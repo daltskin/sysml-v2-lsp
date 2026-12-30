@@ -14,7 +14,7 @@ import { getLibraryPackageNames } from '../library/libraryIndex.js';
 import type { Declaration, RegistryElement } from '../symbols/elementRegistry.js';
 import { clashNamesOf, describeConflictingDeclarations, findConflicts, otherDeclarations } from '../symbols/namespaceResolver.js';
 import { describeNamingIssue, SymbolTable } from '../symbols/symbolTable.js';
-import { OwnedSpecialization, KerMLElementKind, SysMLSymbol, ambiguityLabel, clashRange, declaredNamesOf, isDefinition, displayName, ReferenceChain, WrittenReferenceChain, isAnonymous, isFlow, isUsage, nameText, toMetaclassName, SysMLElementKind, getKind, specializationLanguage, referenceSubsettingOf, verifyingCaseOf } from '../symbols/sysmlElements.js';
+import { OwnedSpecialization, KerMLElementKind, SysMLSymbol, ambiguityLabel, clashRange, declaredNamesOf, isActionNode, isActionStep, isDefinition, displayName, ReferenceChain, WrittenReferenceChain, isAnonymous, isFlow, isUsage, nameText, toMetaclassName, SysMLElementKind, getKind, specializationLanguage, referenceSubsettingOf, verifyingCaseOf } from '../symbols/sysmlElements.js';
 import { occurrenceOf, resolveTypeName } from '../symbols/typeResolution.js';
 
 import type {
@@ -161,6 +161,23 @@ function readWordAfterKeyword(text: string, afterPos: number, allowDots = false)
 /** Whether a kind is an action an activity diagram shows as a node: an action definition or usage, or a perform action (SysML 7.17.2). */
 function isActionNodeKind(kind: SysMLElementKind | KerMLElementKind): boolean {
     return kind === SysMLElementKind.ActionDef || kind === SysMLElementKind.ActionUsage || kind === SysMLElementKind.PerformActionUsage;
+}
+
+/** An end of a succession in an activity diagram. */
+interface FlowEnd {
+    /** The name its flows show, where it has one. */
+    name?: string;
+    /** The element it is, where its name resolves to one. */
+    element?: SysMLSymbol;
+    /** The member of the diagram's action it is or, for an action reached inside another one, is in. */
+    member?: SysMLSymbol;
+    /** Whether it is a node of the diagram: an action, or a name that resolves to no element. */
+    isNode: boolean;
+}
+
+/** What tells one end from another: the diagram's member it is in by its ID, else its name. */
+function endKey(end: FlowEnd): string {
+    return end.member ? `#${end.member.symbolId}` : `:${end.name ?? ''}`;
 }
 
 /** An element's name and, when it has one, its short name, as DTO fields (KerML 8.3.2.1.2). */
@@ -668,44 +685,50 @@ export class SysMLModelProvider {
     }
 
     /**
-     * The `done` flow of each named merge node (`merge m;`) that no succession leaves (SysML 7.17.3,
-     * 7.17.4). The flows into a merge node are its successions', not a decision's branches' as a whole.
+     * An end of a succession of `owner`, as a node of its activity diagram. Only an action is a node (SysML 7.17.1,
+     * 7.17.4). A feature chain ends at the action it reaches, or, for any other feature, such as a port, at the member
+     * it starts with, as the flow of a port is its part's (SysML 7.6.1, 8.2.2.13.3).
      */
-    private mergeFlows(
-        children: SysMLSymbol[],
-        owner: SysMLSymbol,
-        succession: { from: string; to: string }[],
-    ): { from: string; to: string }[] {
-        const flows: { from: string; to: string }[] = [];
-        for (const child of children) {
-            if (child.kind !== SysMLElementKind.MergeNode || isAnonymous(child)) continue;
-            const name = nameText(child);
-            // A merge with an outgoing succession flow (SysML 8.3.13.6) does not fall through to done.
-            const leaves = (owner.controlFlows ?? []).some(flow => flow.source === name)
-                || succession.some(flow => flow.from === name);
-            if (!leaves) flows.push({ from: name, to: 'done' });
+    private flowEnd(symbolTable: SymbolTable, owner: SysMLSymbol, end: { name?: string; chain?: ReferenceChain; declared?: SysMLSymbol }): FlowEnd {
+        const { declared, chain } = end;
+        if (declared) return { name: nameText(declared) || declared.nodeName, element: declared, member: declared, isNode: isActionStep(declared.kind) };
+        const member = symbolTable.memberAtEnd(owner, chain);
+        const reached = symbolTable.actionAtEnd(owner, chain);
+        if (reached) {
+            // Reaching an action inside another action is reaching that one; inside a part, it is a step by itself.
+            return { name: nameText(reached), element: reached, member: member && isActionStep(member.kind) ? member : reached, isNode: true };
         }
-        return flows;
+        const isChain = (chain?.length ?? 0) > 1;
+        // The initial and final snapshots every action inherits are nodes by their names.
+        const own = member?.parentId === owner.symbolId ? member : undefined;
+        const name = isChain && own ? nameText(own) : end.name;
+        return { name, element: own, member: own, isNode: name !== undefined && (!member || isChain || isActionStep(member.kind)) };
     }
 
     /**
-     * The `start` flow to each action no shorthand targets, and the flow from each target no shorthand
-     * leaves to `done` (SysML 7.17.4: every action inherits `start` and `done`).
+     * The flows of an action's activity diagram from `start` and to `done`, which every action inherits (SysML 7.17.4):
+     * to each node of a drawn succession that no succession reaches, and from each that none leaves. All successions
+     * count, also one with an end that is no node. A terminate action that ends its owner leads nowhere (SysML 7.17.10).
      */
-    private startAndDoneFlows(chain: { source: string; target: string }[], declared: ReadonlySet<string>): { from: string; to: string }[] {
-        if (chain.length === 0) return [];
-        const targeted = new Set(chain.map(flow => flow.target));
-        const sourced = new Set(chain.map(flow => flow.source));
+    private startAndDoneFlows(successions: { from: FlowEnd; to: FlowEnd }[], children: SysMLSymbol[]): { from: FlowEnd; to: FlowEnd }[] {
         // `start` and `done` name the initial and final nodes, unless the owner declares an action of that
         // name: then it is that action, which gets its own start or done flow like any other.
-        const isInitial = (name: string): boolean => name === 'start' && !declared.has(name);
-        const isFinal = (name: string): boolean => name === 'done' && !declared.has(name);
-        const entries = [...new Set(chain.map(flow => flow.source).filter(name => !isInitial(name) && !targeted.has(name)))];
-        const exits = [...new Set(chain.map(flow => flow.target).filter(name => !isFinal(name) && !sourced.has(name)))];
-        const flows: { from: string; to: string }[] = [];
-        for (const entry of entries) flows.push({ from: 'start', to: entry });
-        for (const exit of exits) flows.push({ from: exit, to: 'done' });
-        return flows;
+        const reached = new Set(successions.map(({ to }) => endKey(to)));
+        const left = new Set(successions.map(({ from }) => endKey(from)));
+        const drawn = successions.filter(({ from, to }) => from.isNode && to.isNode);
+        // A node inside another action is a step of that one.
+        const step = (end: FlowEnd): FlowEnd => end.member && end.member !== end.element ? { ...end, name: nameText(end.member), element: end.member } : end;
+        // A named merge node that nothing leaves leads to done, also when nothing reaches it (SysML 7.17.3).
+        const merges = children.filter(child => child.kind === SysMLElementKind.MergeNode && !isAnonymous(child))
+            .map((child): FlowEnd => ({ name: nameText(child), element: child, member: child, isNode: true }));
+        const entries = drawn.map(({ from }) => step(from))
+            .filter(end => !(end.name === 'start' && !end.member) && !reached.has(endKey(end)));
+        const exits = [...merges, ...drawn.map(({ to }) => step(to))]
+            .filter(end => !(end.name === 'done' && !end.member) && !left.has(endKey(end)) && !end.element?.terminatesOwner);
+        return [
+            ...entries.map(to => ({ from: { name: 'start', isNode: true }, to })),
+            ...exits.map(from => ({ from, to: { name: 'done', isNode: true } })),
+        ];
     }
 
     private flowRelationship(symbol: SysMLSymbol, context: ModelContext): RelationshipDTO | undefined {
@@ -1180,7 +1203,7 @@ export class SysMLModelProvider {
             const children = this.getChildSymbols(symbol, symbolTable);
             const hasChildActions = children.some(c =>
                 isActionNodeKind(c.kind) || CONTROL_NODE_TYPE.has(c.kind),
-            );
+            ) || symbol.controlFlows !== undefined;
 
             // For action usages, only include if they have child actions
             // (simple leaf actions like `action mount;` are not diagrams)
@@ -1209,8 +1232,7 @@ export class SysMLModelProvider {
                 // with the same name would make a flow to it ambiguous. A perform action with successions of its own keeps its node.
                 const performedId = child.controlFlows?.length ? undefined : symbolTable.performedActionIdOf(child);
                 if (performedId !== undefined && children.some(c => c.symbolId === performedId && isActionNodeKind(c.kind))) continue;
-                if (isActionNodeKind(child.kind) ||
-                    controlType !== undefined) {
+                if (isActionNodeKind(child.kind) || isActionNode(child.kind)) {
                     // The node type is the element kind: fork, join, merge and decision nodes are their own
                     // kinds (SysML 7.17.3), and any other action is an action, whatever words its text holds.
                     const actionType = controlType ?? 'action';
@@ -1221,8 +1243,8 @@ export class SysMLModelProvider {
 
                     actions.push({
                         ...nameFields(child),
-                        // An unnamed fork, join or merge is named by its keyword, as its flows refer to it.
-                        ...(controlType !== undefined && isAnonymous(child) ? { name: controlType } : {}),
+                        // An unnamed node is named by its keyword, as its flows refer to it.
+                        ...(child.nodeName !== undefined && isAnonymous(child) ? { name: child.nodeName } : {}),
                         type: actionType,
                         kind: actionType,
                         isDefinition: child.kind === SysMLElementKind.ActionDef,
@@ -1263,70 +1285,50 @@ export class SysMLModelProvider {
                 }
             }
 
-            // Prefer grammar-derived explicit successions. Retain text
-            // extraction for shorthand forms that do not have a standalone
-            // succession parse node.
-            // A succession end is the action its feature chain reaches, by ID, else its head name: a port's flow is its part's
-            // (SysML 7.6.1, 8.2.2.13.3). An action outside the diagram's children becomes a node of its own.
-            // Nodes are told apart by `symbolId`: a reached action outside the children is added once, by its ID.
-            const outsideNodes = new Map<string, SysMLSymbol>();
-            const endNode = (fallback: string, chain: ReferenceChain | undefined): { name: string; id?: string } => {
-                const node = symbolTable.actionAtEnd(symbol, chain);
-                if (node === undefined) return { name: fallback };
-                if (node.parentId !== symbol.symbolId) outsideNodes.set(node.symbolId, node);
-                return { name: nameText(node), id: node.symbolId };
-            };
-            const parsedFlows: ControlFlowDTO[] = (symbol.controlFlows ?? []).map(flow => {
-                const from = endNode(flow.source, flow.sourceChain);
-                const to = endNode(flow.target, flow.targetChain);
-                return {
+            // The flows are the successions between two nodes, whatever notation they are written in: `flowEnd` tells what an
+            // end is. Nodes are told apart by `symbolId`. An action a succession reaches that is not listed above
+            // becomes a node of its own, added once.
+            const reachedNodes = new Map<string, SysMLSymbol>();
+            const keys = new Set<string>();
+            const addFlow = ({ from, to, guard, always }: { from: FlowEnd; to: FlowEnd; guard?: string; always?: boolean }): void => {
+                if (!from.isNode || !to.isNode || from.name === undefined || to.name === undefined) return;
+                const key = `${endKey(from)}/${from.name}>${endKey(to)}/${to.name}`;
+                // Each control flow is a succession of its own, also next to a guarded one between the same nodes.
+                if (!always && keys.has(key)) return;
+                keys.add(key);
+                for (const { element } of [from, to]) if (element) reachedNodes.set(element.symbolId, element);
+                flows.push({
                     from: from.name,
                     to: to.name,
-                    ...(from.id ? { fromId: from.id } : {}),
-                    ...(to.id ? { toId: to.id } : {}),
+                    ...(from.element ? { fromId: from.element.symbolId } : {}),
+                    ...(to.element ? { toId: to.element.symbolId } : {}),
                     range: this.rangeToDTO(symbol.range),
-                    ...(flow.guard ? { guard: flow.guard } : {}),
-                };
-            });
-            const addParsedFlow = (from: string, to: string, guard?: string): void => {
-                if (flows.some(f => f.from === from && f.to === to)) return;
-                flows.push({ from, to, range: this.rangeToDTO(symbol.range), ...(guard ? { guard } : {}) });
+                    ...(guard ? { guard } : {}),
+                });
             };
-            flows.push(...parsedFlows);
-            // Succession flows among the action's children (SysML 8.3.13.6). Successions are the owner's control flows.
-            const succession = this.successionFlowUsageFlows(children);
-            for (const { from, to } of succession) addParsedFlow(from, to);
-            // Named merge nodes: the decision branches flow to them, and they flow on (SysML 7.17.3, 7.17.4).
-            // A `then` to or from a usage that is no node still leaves or enters the action at its other end.
-            const outside = children.flatMap(c => symbolTable.shorthandOutsideFlow(c) ?? []);
-            const left = new Set(outside.map(ends => ends.source));
-            const mergeFlows = this.mergeFlows(children, symbol, succession).filter(flow => !left.has(flow.from));
-            for (const { from, to } of mergeFlows) addParsedFlow(from, to);
-            // A chain of shorthands gets the start and done flows its text gets over several lines (SysML 7.17.4).
-            // A succession usage `first a then b;` is the same chain as its shorthand (SysML 7.17.4), so it gets
-            // the start and done flows too. A succession flow (`succession flow from a to b;`) is an item flow, not one.
-            const successionUsageChain = children.flatMap(c => {
-                const ends = c.kind === SysMLElementKind.SuccessionAsUsage ? (c.endHeads ?? c.ends) : undefined;
-                // A `then` with an end that is no action node is no flow of the diagram.
-                if (ends?.length !== 2 || symbolTable.shorthandOutsideFlow(c)) return [];
-                const chains = c.endChains ?? [];
-                return [{ source: endNode(ends[0], chains[0]).name, target: endNode(ends[1], chains[1]).name }];
-            });
-            // The complete control graph for entry and exit: shorthand chains and succession usages, and succession flows,
-            // which are successions too (SysML 7.17.4, 8.3.13.6), so an action one of them leaves or enters is not an exit or entry.
-            const chain = [
-                ...(symbol.chainedFlows ?? []).map(flow => ({ source: flow.source, target: endNode(flow.target, flow.targetChain).name })),
-                ...successionUsageChain,
-                ...succession.map(flow => ({ source: flow.from, target: flow.to })),
-            ];
-            const declaredNames = new Set(children.map(c => nameText(c)));
-            const entered = new Set(outside.map(ends => {
-                const action = symbolTable.actionAtEnd(symbol, ends.targetChain);
-                return action ? nameText(action) : ends.target;
-            }));
-            for (const { from, to } of this.startAndDoneFlows(chain, declaredNames)) {
-                if (!(from === 'start' && entered.has(to)) && !(to === 'done' && left.has(from))) addParsedFlow(from, to);
+            const endOf = (name: string | undefined, chain: ReferenceChain | undefined, declared?: SysMLSymbol): FlowEnd =>
+                this.flowEnd(symbolTable, symbol, { name, chain: chain ?? (name === undefined ? undefined : [{ global: false, names: [name] }]), declared });
+            for (const flow of symbol.controlFlows ?? []) {
+                const ends = symbolTable.flowEndsOf(flow);
+                addFlow({ from: endOf(flow.source, flow.sourceChain, ends.source), to: endOf(flow.target, flow.targetChain, ends.target), guard: flow.guard, always: true });
             }
+            // A succession flow is a succession too (SysML 8.3.13.6).
+            const successionFlows = this.successionFlowUsageFlows(children)
+                .map(({ from, to }) => ({ from: endOf(from, undefined), to: endOf(to, undefined) }));
+            successionFlows.forEach(addFlow);
+            // Every succession among the steps of this action (SysML 7.13.5, 7.17.4, 7.17.5), also one that is no flow.
+            const successions = children.flatMap(child => {
+                if (child.kind !== SysMLElementKind.SuccessionAsUsage || !symbolTable.isStepOfOwner(child)) return [];
+                const shorthand = symbolTable.shorthandEndsOf(child);
+                const [source, target] = child.endHeads ?? child.ends ?? [];
+                const [sourceChain, targetChain] = child.endChains ?? [];
+                if (!shorthand && (source === undefined || target === undefined)) return [];
+                return [{
+                    from: endOf(source, shorthand?.sourceChain ?? sourceChain, shorthand?.source),
+                    to: endOf(target, shorthand?.targetChain ?? targetChain, shorthand?.target),
+                }];
+            });
+            this.startAndDoneFlows([...successions, ...successionFlows], children).forEach(addFlow);
 
             // The branches of an anonymous `decide;`, from the parse tree (SysML 7.17.3, 7.17.5).
             const decideBranches = this.decisionBranches('decide', symbol);
@@ -1339,9 +1341,10 @@ export class SysMLModelProvider {
                 });
             }
 
-            // The actions a succession reaches outside this action's children, each as a node of its own (SysML 7.6.1).
-            for (const node of outsideNodes.values()) {
-                if (actions.some(a => a.symbolId === node.symbolId)) continue;
+            // The other actions a succession reaches, inside a member of this action or of another kind (SysML 7.6.1, 7.17.1).
+            for (const node of reachedNodes.values()) {
+                // An unnamed decision is added below.
+                if (actions.some(a => a.symbolId === node.symbolId) || (node.kind === SysMLElementKind.DecisionNode && isAnonymous(node))) continue;
                 actions.push({
                     ...nameFields(node),
                     symbolId: node.symbolId,

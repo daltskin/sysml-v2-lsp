@@ -109,6 +109,13 @@ export const SysMLElementKind = {
     JoinNode: kindOf('join', 'JoinNode', 'usage', ['ControlNode']),
     MergeNode: kindOf('merge', 'MergeNode', 'usage', ['ControlNode']),
     DecisionNode: kindOf('decide', 'DecisionNode', 'usage', ['ControlNode']),
+    AcceptActionUsage: kindOf('accept', 'AcceptActionUsage', 'usage', ['ActionUsage']),
+    SendActionUsage: kindOf('send', 'SendActionUsage', 'usage', ['ActionUsage']),
+    AssignmentActionUsage: kindOf('assign', 'AssignmentActionUsage', 'usage', ['ActionUsage']),
+    TerminateActionUsage: kindOf('terminate', 'TerminateActionUsage', 'usage', ['ActionUsage']),
+    IfActionUsage: kindOf('if', 'IfActionUsage', 'usage', ['ActionUsage']),
+    WhileLoopActionUsage: kindOf('while', 'WhileLoopActionUsage', 'usage', ['LoopActionUsage']),
+    ForLoopActionUsage: kindOf('for', 'ForLoopActionUsage', 'usage', ['LoopActionUsage']),
     StateDef: kindOf('state def', 'StateDefinition', 'definition', ['ActionDefinition']),
     StateUsage: kindOf('state', 'StateUsage', 'usage', ['ActionUsage']),
     ExhibitStateUsage: kindOf('exhibit state', 'ExhibitStateUsage', 'usage', ['PerformActionUsage', 'StateUsage']),
@@ -159,6 +166,16 @@ export const SysMLElementKind = {
 
 /** A SysML element kind. */
 export type SysMLElementKind = (typeof SysMLElementKind)[keyof typeof SysMLElementKind];
+
+/** A succession among an action's body items, by the names of its ends (`SysMLSymbol.controlFlows`). */
+export interface ControlFlow {
+    source: string;
+    target: string;
+    guard?: string;
+    branch?: boolean;
+    sourceChain?: ReferenceChain;
+    targetChain?: ReferenceChain;
+}
 
 /**
  * A symbol entry in the symbol table: an element of a KerML or a SysML
@@ -327,9 +344,13 @@ export interface SysMLSymbol {
     /** Accepter text used to trigger a transition usage. */
     transitionTrigger?: string;
     /** The successions among an action's body items; `branch` is a guarded or an `else` one, a branch of a decision. */
-    controlFlows?: { source: string; target: string; guard?: string; branch?: boolean; sourceChain?: ReferenceChain; targetChain?: ReferenceChain }[];
-    /** The shorthand successions among an action's own body items, as source and target, for its start and done flows (SysML 7.17.4). */
-    chainedFlows?: { source: string; target: string; targetChain?: ReferenceChain }[];
+    controlFlows?: ControlFlow[];
+    /** For an action node, the name its flows refer to it by: its own, else its keyword (`accept`, `merge`, SysML 7.17.3). */
+    nodeName?: string;
+    /** Whether a terminate action names no occurrence to end, so it ends the action that holds it (SysML 7.17.10, 8.3.17.16). */
+    terminatesOwner?: boolean;
+    /** Whether a usage is declared with `variant` (SysML 7.6.7, 8.3.6.5). */
+    isVariant?: boolean;
     /** Owner's `symbolId`; unset for an element owned by no other (a root package). */
     parentId?: string;
     /** Child symbol qualified names */
@@ -631,6 +652,7 @@ const ABSTRACT_GENERALS: ReadonlyMap<string, readonly string[]> = new Map([
     ['Usage', ['Feature']],                       // SysML 8.3.6.4
     ['ConnectorAsUsage', ['Connector', 'Usage']], // SysML 8.3.13.5
     ['ControlNode', ['ActionUsage']],             // SysML 8.3.17.6
+    ['LoopActionUsage', ['ActionUsage']],         // SysML 8.3.17.12
     // KerML 8.3.4.4.3. A connection definition lists it as a general class (SysML 8.3.13.3), so the walk
     // from it reaches `Association`. Its `Structure` general is also reached through `PartDefinition`, so
     // for the clashes checked today it changes no answer; it is kept so the table matches the spec's generals.
@@ -666,6 +688,26 @@ function metaclassesOf(metaclass: string): ReadonlySet<string> {
 /** Whether a kind conforms to another: its metaclass is that metaclass or one of its specializations (SysML 8.3, KerML 8.3). */
 export function conformsTo(kind: SysMLElementKind | KerMLElementKind, general: SysMLElementKind | KerMLElementKind): boolean {
     return metaclassesOf(kind.metaclass).has(general.metaclass);
+}
+
+/**
+ * Whether a usage of a kind is a step of an action (SysML 7.17.1): an action usage of any kind, but not a transition, a
+ * flow or a message, which order or relate steps (SysML 7.16.1, 7.18.3).
+ */
+export function isActionStep(kind: SysMLElementKind | KerMLElementKind): boolean {
+    return conformsTo(kind, SysMLElementKind.ActionUsage) && kind !== SysMLElementKind.TransitionUsage && !conformsTo(kind, SysMLElementKind.FlowUsage);
+}
+
+const ACTION_NODES: ReadonlySet<SysMLElementKind | KerMLElementKind> = new Set([
+    SysMLElementKind.MergeNode, SysMLElementKind.DecisionNode, SysMLElementKind.JoinNode, SysMLElementKind.ForkNode,
+    SysMLElementKind.SendActionUsage, SysMLElementKind.AcceptActionUsage, SysMLElementKind.AssignmentActionUsage,
+    SysMLElementKind.TerminateActionUsage, SysMLElementKind.IfActionUsage, SysMLElementKind.WhileLoopActionUsage,
+    SysMLElementKind.ForLoopActionUsage,
+]);
+
+/** Whether a kind is an action node with a keyword of its own (SysML 8.2.2.17.2 `ActionNode`): a control, send, accept, ... node. */
+export function isActionNode(kind: SysMLElementKind | KerMLElementKind): boolean {
+    return ACTION_NODES.has(kind);
 }
 
 /**

@@ -57,18 +57,22 @@ export function rejectedThen(grammar: GrammarBinding, tokenStream: CommonTokenSt
     }
     const item = tokens[start];
     if (item.type !== grammar.kermlToken(KerMLLexer.THEN)) return undefined;
-    const usage = nonOccurrenceUsageAfter(grammar, tokens, start, index);
+    const usage = nonOccurrenceUsageIn(grammar, tokens.slice(start + 1), index);
     return usage === undefined ? undefined : { then: item, message: `'then' must be followed by an occurrence usage, which ${usage} is not (SysML 7.13.5)` };
 }
 
-/** What the usage declared after the `then` at `start` is, with an article, when it is no occurrence usage. */
-function nonOccurrenceUsageAfter(grammar: GrammarBinding, tokens: Token[], start: number, rejected: number): string | undefined {
+/**
+ * What the usage declared by the tokens after a `then` is, with an article, when it is no occurrence usage
+ * (SysML 8.2.2.6.4 `NonOccurrenceUsageElement`). `rejected` is the index of the token the parser rejected, if known.
+ */
+export function nonOccurrenceUsageIn(grammar: GrammarBinding, tokens: Token[], rejected?: number): string | undefined {
     const following: Token[] = [];
     // Only the start of the declaration is read: the source end's multiplicity, the prefixes and what follows them.
     let depth = 0;
     let prefixed = false;
-    for (let i = start + 1; i < tokens.length && following.length < 2; i++) {
-        const { channel, type } = tokens[i];
+    for (const token of tokens) {
+        if (following.length === 2) break;
+        const { channel, type } = token;
         if (channel !== Token.DEFAULT_CHANNEL) continue;
         if (type === Token.EOF) break;
         if (following.length === 0) {
@@ -83,7 +87,7 @@ function nonOccurrenceUsageAfter(grammar: GrammarBinding, tokens: Token[], start
                 continue;
             }
         }
-        following.push(tokens[i]);
+        following.push(token);
     }
     const [first, second] = following;
     // A definition is no usage: it keeps the parser's message.

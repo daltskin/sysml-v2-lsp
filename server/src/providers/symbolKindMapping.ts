@@ -44,6 +44,13 @@ export function toSysMLSymbolKind(kind: SysMLElementKind | KerMLElementKind): Sy
         case SysMLElementKind.ActionDef:
         case SysMLElementKind.ActionUsage:
         case SysMLElementKind.PerformActionUsage:
+        case SysMLElementKind.AcceptActionUsage:
+        case SysMLElementKind.SendActionUsage:
+        case SysMLElementKind.AssignmentActionUsage:
+        case SysMLElementKind.TerminateActionUsage:
+        case SysMLElementKind.IfActionUsage:
+        case SysMLElementKind.WhileLoopActionUsage:
+        case SysMLElementKind.ForLoopActionUsage:
             return SymbolKind.Method;
 
         // Control-flow nodes (fork/join/merge/decide) → Event
