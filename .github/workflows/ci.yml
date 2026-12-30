@@ -30,7 +30,7 @@ jobs:
         run: npm run compile
 
       - name: Type-check benchmarks
-        run: npx tsc -p benchmarks/tsconfig.json --noEmit
+        run: npm run typecheck:benchmarks
 
       - name: Lint
         run: npm run lint

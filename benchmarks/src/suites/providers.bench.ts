@@ -70,10 +70,12 @@ export function runProviderSuite(opts: BenchmarkOptions = {}): SuiteReport {
     const definitionPosition = typeDefinition.selectionRange.start;
 
     const invalidUri = 'file:///benchmark-invalid.sysml';
-    dm.parse(TextDocument.create(invalidUri, 'sysml', 1, `${text}\npackage BenchmarkBroken { @@@ }\n`));
+    // The duplicate fixture must not make references in the valid workspace ambiguous.
+    const diagnosticDm = new DocumentManager();
+    diagnosticDm.parse(TextDocument.create(invalidUri, 'sysml', 1, `${text}\npackage BenchmarkBroken { @@@ }\n`));
 
     // ── Diagnostics ──
-    const diagProvider = new DiagnosticsProvider(dm);
+    const diagProvider = new DiagnosticsProvider(diagnosticDm);
     requireResult(diagProvider.getDiagnostics(invalidUri).length > 0, 'diagnostics');
     results.push(benchmarkFn('diagnostics', () => {
         const diags = diagProvider.getDiagnostics(invalidUri);

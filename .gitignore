@@ -17,6 +17,7 @@ __pycache__/
 # Generated standard-library bundle (rebuilt by scripts/bundle-library.mjs)
 server/src/library/bundledLibrary.generated.ts
 .sysml-cache/
+.sysml-library-cache/
 examples/temp/
 /docs/
 test/fixtures/conformance/

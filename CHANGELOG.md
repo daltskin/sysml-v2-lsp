@@ -4,7 +4,31 @@
 
 ### Added
 
+- A metadata usage (`metadata m : MD { ... }`, `@MD { ... }`) is an element of its own kind, `metadata`, named or anonymous, typed by its metadata definition, in `sysml/model` and the outline. It has a `typing` relationship to its metadata definition, and owns the features its body redefines, each with a `redefinition` relationship to the feature it redefines, with their values, and the imports of its body (SysML 7.27.2, 8.2.2.27). The conjugated port definition of a port definition copies its metadata usages with their body features, like its other features (SysML 7.12.3, 8.3.12.2): a copy annotates the conjugate, or the elements its `about` list names. Prefix metadata (`#MD`) is unchanged.
+- A metadata usage typed by an element that is no metadata definition is an error, diagnostic `invalid-metadata-type` (SysML 8.3.27.3).
+- A metadata usage has an `annotation` relationship in `sysml/model` to each element it annotates, by `sourceId` and `targetId`: the elements of its `about` list, else its owner (SysML 7.27.2, KerML 8.3.2.3). An `about` name that resolves to no element gives none, and so does a malformed `about` list.
+
+## [0.53.1]
+
+### Fixed
+
+- Limit scheduled standard-library proposals to the approved formal-compatible release (`2026-04`), rather than selecting newer development libraries. Keep `RELEASE_TOKEN` authentication and report its required repository permissions when PR creation fails.
+- Use the TypeScript 7 native compiler for builds and benchmark type checks while retaining the TypeScript 6 API required by ESLint, without bypassing dependency peer checks.
+- Isolate the invalid provider benchmark fixture in its own document manager so its duplicate definitions do not make the valid model's hover and definition targets ambiguous during `make bench`.
+
+## [0.53.0]
+
+### Fixed
+
+- Ship the SysML 2.0 and KerML 1.0 libraries from the SysML v2 2026-04 release, with the XMI-derived element ID list missing from the 0.52.0 package. Run `make update-library TAG=2026-04` to reproduce this copy; without `TAG`, the update selects the latest release, which may contain development libraries.
+
+## [0.52.0]
+
+### Added
+
+- `sysml/model` relationships of connections, bindings, successions and flows give each end's feature chain, hop by hop, as `sourcePath` and `targetPath` (SysML 7.6.6): one hop per feature, with its text and range as written, its `status` (`resolved`, `unresolved` or `ambiguous`) and, resolved, the `targetId` of the declaration it resolves to. A hop that is unresolved or ambiguous never has a `targetId`, and every hop after it is unresolved; a hop resolving to a standard library element has none, as it has no `symbolId`. A flow end's flow feature is its last hop (`a.b.out`), resolved to the feature it redefines (KerML 8.2.5.9.2); a message end's is the event it references (SysML 8.2.2.16). A hop naming an alias resolves to the element the alias is for (KerML 7.2.5.2), and one naming an element that is not a feature, such as a definition, is unresolved (KerML 7.3.4.6). The paths are absent where an end is not written as a reference (a succession shorthand), and where the ends a connection's text gives are not those parsed. The fields are additive: `source`, `target` and every other field are unchanged.
 - The `ambiguous-namespace-name` diagnostic, and its `sysml/model` counterpart, carry `clashNames` in their data: the names the element clashes on, its name, its short name or both (KerML 8.3.2.4.5).
+- `sysml/model` reports each element's `qualifiedName` (KerML 8.3.2.1.2 `Element::qualifiedName`), escaped as the textual notation writes it, as `resolvedTypes` and `sysml/elementLookup` already report it: `P::A::'frame'` in SysML, where `frame` is a keyword, and `P::frame` in KerML. An element declared with only a short name is named by it (`P::'X-1'`). It is `null` for an element without one: an anonymous element, a later owned member with the name of an earlier member of its namespace, whatever its kind (`package P { part def X; attribute def X; }`'s `attribute def`), or any member of one of these. The declarations of a reopened package are one element and keep its name, and their members are compared across them: a departure from KerML, where each declaration is a namespace of its own, as the element registry already treats them. The field is additive: existing fields keep their names, types and order.
 - An assert constraint usage, a requirement's assumed or required constraint, and a satisfy requirement usage are elements of their own kinds in `sysml/model` (`assert constraint`, `constraint`, `satisfy requirement`), with their names, typings and body members (SysML 7.20.3, 7.21.2, 7.21.4).
 - An assumed or required constraint of a requirement has a `requirementKind` attribute in `sysml/model`: `assumption` (`assume`) or `requirement` (`require`) (SysML 8.3.21.6, 8.3.21.7).
 - The objective of a verification case and its verify usages are bound to a subject: a `binding` relationship from each to the subject it declares, else (a verify usage) its objective's subject, else the case's subject (SysML 7.22.2, 7.24.2). A verification usage with no subject of its own is bound to the subject its verification definition declares, else the subject of a type that definition or the usage specializes (typing, `:>`, subsetting), in the same document or in another one. The search stops at the elements of a library package, so a subject the standard library declares is not bound. A specialization that names more than one element (a name two imports share) gives no binding, as it is not known which type is inherited from. A verification case with no subject has none.
@@ -20,18 +44,20 @@
 - Each port definition has its conjugated port definition `~P`, named `~` plus its name, owned by it (SysML 7.12.3, 8.3.12.2). It is reported in `sysml/model` as an element of kind `conjugated`, at the original's source range, and is no outline entry.
 - The conjugated port definition has the original's features with directions conjugated (`in` and `out` reversed, `inout` unchanged), with their types and specializations, nested features included (SysML 8.3.12.2, 8.3.12.4). It inherits the features of the original's general port definitions, conjugated too, so a feature reference to such a feature resolves.
 - A conjugated port typing in `sysml/model` has `isConjugatedPort: true`, and `portDefinitionId`, the `symbolId` of the port definition it is conjugated from, when its target resolves (SysML 7.12.3, 8.3.12.3).
-- A metadata usage (`metadata m : MD { ... }`, `@MD { ... }`) is an element of its own kind, `metadata`, named or anonymous, typed by its metadata definition, in `sysml/model` and the outline. It has a `typing` relationship to its metadata definition, and owns the features its body redefines, each with a `redefinition` relationship to the feature it redefines, with their values, and the imports of its body (SysML 7.27.2, 8.2.2.27). The conjugated port definition of a port definition copies its metadata usages with their body features, like its other features (SysML 7.12.3, 8.3.12.2): a copy annotates the conjugate, or the elements its `about` list names. Prefix metadata (`#MD`) is unchanged.
-- A metadata usage typed by an element that is no metadata definition is an error, diagnostic `invalid-metadata-type` (SysML 8.3.27.3).
-- A metadata usage has an `annotation` relationship in `sysml/model` to each element it annotates, by `sourceId` and `targetId`: the elements of its `about` list, else its owner (SysML 7.27.2, KerML 8.3.2.3). An `about` name that resolves to no element gives none, and so does a malformed `about` list.
+- `sysml.library/.element-ids.json` lists the `elementId` of each library element that has a qualified name, as the release's XMI files give it, with the name space identifier and name it is constructed from (KerML 9.1, SysML 9.1), and the library's aliases. A reserved word is not quoted in these names, as in the release's IDs (`BaseFunctions::all`). `make update-library` extracts it, with the library.
+- A scheduled workflow opens a pull request when a newer SysML v2 library release exists; merging it releases the next minor version.
 
 ### Changed
 
+- The standard library is that of SysML v2 release 2026-10, recorded in `sysml.library/.element-ids.json`; `make update-library` takes a release tag (`TAG=`, default the latest), never a branch.
 - Two members of a namespace with a common name, or short name, are a name clash when one's kind conforms to the other's (KerML 8.3.2.4.3, 8.3.2.4.5): a part and an item, a definition and a definition of a conforming kind, a state and an action. Each clashing declaration gets one `ambiguous-namespace-name` error per name it clashes on.
 - Two definitions or usages of one kind sharing a name are reported as `ambiguous-namespace-name`, as a clash of conforming kinds now is (KerML 8.3.2.4.3, 8.3.2.4.5).
 - The `duplicate-definition` warning is limited to two or more distinguishable declarations sharing a name in one namespace, such as a `part def X` and an `attribute def X` (KerML 8.3.2.4.3). It is not reported for a declaration that is itself an `ambiguous-namespace-name` on that name; a declaration of another kind sharing the name still is.
 
 ### Fixed
 
+- `sysml/model` reads the ends of a `connection` relationship from the parse tree, not from the text (SysML 8.2.2.13.1). `connect a.p to b . p` gave the target `b`, and a connection with a quoted name (`'CSC-05'.p`), a global name, a named end or an end multiplicity gave no relationship. `allocate a to b` now gives its `allocation` relationship (SysML 8.2.2.15), and a `connect` in a body's documentation gives none.
+- A metadata-prefixed usage's declared name, such as `end #cause cause1 : A;`, is no longer mistaken for a misspelled keyword in worker or main-thread diagnostics (SysML 8.2.2.27).
 - An `import` in the body of an interface, action, state, calculation, constraint, requirement, concern, viewpoint, use case, analysis, verification or view (definition or usage), or of a KerML function, predicate, expression, boolean expression or invariant, makes the imported names visible to that element's members: they are no longer reported as `unresolved-type` (SysML 7.5.1, 8.2.2; KerML 8.2.5.7.1).
 - The body members of an assert constraint, an assumed or required constraint and a satisfy requirement are members of that element, not of the element around it: a redefinition there no longer makes its owner ambiguous (SysML 7.20.3, 7.21.2).
 - A satisfy requirement usage is a `satisfy` relationship from its parse tree: its requirement is the typing of its declaration (`satisfy requirement x : R`) or its shorthand reference, its source the `by` subject, else its owner (SysML 7.21.4, 7.26.2). It is reported once, and never for a usage without a requirement.
@@ -58,6 +84,7 @@
 - A name resolving to indistinguishable members of conforming kinds (a part and an item of one name, for example) is unresolved, without a `targetId`, as it is for members of one kind.
 - A usage and a feature of one name in one namespace, in one document or in two, are indistinguishable and clash, as a usage is a feature (SysML 8.3.6.4). Usages, connector usages and control nodes conform to the kinds they specialize through the abstract general classes of usages, connector usages and control nodes, which were missing.
 - A part usage's type is narrowed to the part definitions among the types of its name (SysML 8.3.11.3), so `part y : E` with a part definition and an attribute definition `E` is typed by the part definition.
+- A `satisfy`, `verify`, subsetting, redefinition or reference subsetting that names an alias targets the element the alias is for, as a typing does (KerML 7.2.5.2, 8.2.3.5.1). `sysml/model` gave the alias's own `symbolId`, the requirement did not count as satisfied or verified, and nothing was inherited through the alias. An alias that leads to no element gives no target.
 
 ### Changed
 

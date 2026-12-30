@@ -78,8 +78,9 @@ test-package: package-server ## Test npm package in a simulated consumer project
 	"
 	@rm -rf /tmp/sysml-test-pkg
 
-clean: ## Clean build artifacts
+clean: ## Clean build artifacts and the standard library work folder
 	npm run clean
+	rm -rf .sysml-library-cache
 
 GRAMMAR_REPO := daltskin/sysml-v2-grammar
 GRAMMAR_BRANCH := v2026.10.0
@@ -104,30 +105,9 @@ dfa: build ## Regenerate the DFA snapshot (run after any grammar change)
 	npm run compile
 	@echo "✅ DFA snapshot regenerated"
 
-LIBRARY_REPO := Systems-Modeling/SysML-v2-Release
-LIBRARY_BRANCH := master
-LIBRARY_ARCHIVE_URL := https://github.com/$(LIBRARY_REPO)/archive/refs/heads/$(LIBRARY_BRANCH).tar.gz
-LIBRARY_DIR := sysml.library
-
-update-library: ## Pull latest SysML v2 standard library from OMG release repo
-	@echo "📥 Fetching SysML v2 standard library from $(LIBRARY_REPO)..."
-	@RELEASE_TAG=$$(curl -fsSL https://api.github.com/repos/$(LIBRARY_REPO)/releases/latest 2>/dev/null \
-		| grep '"tag_name"' | head -1 | sed 's/.*"tag_name": *"\([^"]*\)".*/\1/') ; \
-	COMMIT_SHA=$$(curl -fsSL https://api.github.com/repos/$(LIBRARY_REPO)/commits/$(LIBRARY_BRANCH) 2>/dev/null \
-		| grep '"sha"' | head -1 | sed 's/.*"sha": *"\([^"]*\)".*/\1/' | cut -c1-7) ; \
-	echo "  Release: $${RELEASE_TAG:-unknown}  ($(LIBRARY_BRANCH) @ $${COMMIT_SHA:-unknown})"
-	@rm -rf /tmp/sysml-v2-library-update
-	@mkdir -p /tmp/sysml-v2-library-update
-	curl -fsSL $(LIBRARY_ARCHIVE_URL) | tar xz -C /tmp/sysml-v2-library-update --strip-components=1 --wildcards '*/$(LIBRARY_DIR)/*'
-	@rm -rf $(LIBRARY_DIR)/Domain\ Libraries $(LIBRARY_DIR)/Kernel\ Libraries $(LIBRARY_DIR)/Systems\ Library
-	@cp -R /tmp/sysml-v2-library-update/$(LIBRARY_DIR)/* $(LIBRARY_DIR)/
-	@rm -rf /tmp/sysml-v2-library-update
-	@echo ""
-	@echo "📊 Library stats:"
-	@echo "  $$(find $(LIBRARY_DIR) -name '*.sysml' | wc -l) .sysml files"
-	@echo "  $$(find $(LIBRARY_DIR) -name '*.kerml' | wc -l) .kerml files"
-	@echo ""
-	@echo "✅ SysML v2 standard library updated from $(LIBRARY_REPO)"
+update-library: ## Replace the standard library with a SysML v2 release (TAG=2026-10; default: the latest; KEEP_CACHE=1 keeps the download), extract its element IDs and regenerate the DFA snapshots
+	npx tsx scripts/update-library.ts $(TAG) $(if $(KEEP_CACHE),--keep-cache)
+	$(MAKE) dfa
 
 ci: lint build test ## Full CI pipeline
 

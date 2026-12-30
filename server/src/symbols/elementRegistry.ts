@@ -177,6 +177,30 @@ export class ElementRegistry {
         return this.nodeOf.get(symbol)?.element;
     }
 
+    /**
+     * Whether a member of `element`'s namespace declared before it has its
+     * name, so that it has no qualified name of its own (KerML 8.3.2.1.2
+     * `deriveElementQualifiedName`: null unless it is the first `ownedMember`
+     * with its name), whatever the kinds of the two. Its namespace is its
+     * owner, one element however many declarations it has; for a top-level
+     * element, the root namespace of the document declaring it. False for an
+     * element without a name: one with only a short name is not compared.
+     * Departs from KerML, as the registry does, for a package declared more
+     * than once: its declarations are one namespace, so their members are
+     * compared across them, not each declaration's alone.
+     */
+    hasEarlierSameNamedMember(element: RegistryElement): boolean {
+        const node = this.nodes.get(element.symbolId);
+        const name = element.name;
+        if (!node || !name) return false;
+        if (node.owner) {
+            return node.owner.members.some(other => other !== node && other.element.name === name && byFirstDeclaration(other, node) < 0);
+        }
+        const [first] = node.symbols;
+        return this.roots.some(other => other !== node && other.element.name === name
+            && other.symbols.some(symbol => symbol.uri === first.uri && compareSites(symbol, first) < 0));
+    }
+
     /** The declarations of `element`, in its order of declarations. */
     symbolsOf(element: RegistryElement): readonly SysMLSymbol[] {
         return this.nodes.get(element.symbolId)?.symbols ?? [];
