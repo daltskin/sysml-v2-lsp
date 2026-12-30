@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- A result parameter with a direction other than `out` (`return in r : Mass;`) is reported as an error, `invalid-parameter-direction`, in SysML and KerML (KerML 8.3.4.6.4, 8.3.4.7.8).
+- `sysml/model` reports a KerML result parameter, also one in an expression body in a SysML model, with `isReturn: true` and `direction: 'out'`, as in SysML (KerML 8.2.5.7.1, 8.3.4.7.8).
+
 ## [0.53.1]
 
 ### Fixed

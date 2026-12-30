@@ -11,7 +11,7 @@ import { contextToRange, tokenToRange } from '../parser/positionUtils.js';
 import { conjugatePrefixKeywords, escapedName, joinQualifiedName, joinReference, scanQualifiedNames, splitFeatureChain, splitQualifiedName, unquoteName as decodeName } from '../utils/identUtils.js';
 import { ElementRegistry, type RegistryElement, type RegistryRelationship } from './elementRegistry.js';
 import { buildSymbolIndexes, NamespaceResolver, type SymbolIndexes } from './namespaceResolver.js';
-import { FilterExpr, ImportTarget, OwnedSpecialization, ReferenceChain, WrittenReferenceChain, KerMLElementKind, SysMLSymbol, displayName, isAnonymous, isDefinition, isFlow, isPayloadFeature, isUsage as isUsageKind, memberNamesOf, SysMLElementKind, isKerMLClassifier, isKerMLFeature, isType, kindLanguage, referenceSubsettingOf, verifyingCaseOf } from './sysmlElements.js';
+import { FilterExpr, ImportTarget, OwnedSpecialization, ReferenceChain, WrittenReferenceChain, KerMLElementKind, SysMLSymbol, displayName, isAnonymous, isDefinition, isFlow, isPayloadFeature, isUsage as isUsageKind, memberNamesOf, nameText, SysMLElementKind, isKerMLClassifier, isKerMLFeature, isType, kindLanguage, referenceSubsettingOf, verifyingCaseOf } from './sysmlElements.js';
 
 // ── ruleIndex-based lookup tables ───────────────────────────────────
 // These replace the toLowerCase() + string-comparison chains with O(1)
@@ -223,6 +223,38 @@ export function describeNamingIssue(issue: NamingIssue): { code: string; message
     }
 }
 
+/**
+ * A result parameter as its direction diagnostic shows it, never with its direction or type: its name; else its
+ * short name; else its value's expression (`a` for `return in : T = a;`); else its declaration (`assert x` for
+ * `return in assert x;`).
+ * Undefined if it has only a type (`return in : T;`), the keyword of its kind (`return in calc {...}`) or a direction.
+ */
+function resultParameterLabel(symbol: SysMLSymbol, direction: string): string | undefined {
+    if (!isAnonymous(symbol)) return nameText(symbol);
+    if (symbol.featureValue) return symbol.featureValue.expression;
+    if (symbol.specialization) return undefined;
+    // The direction is the first word of a declaration that has one (SysML 8.2.2.6.2 `RefPrefix`, KerML 8.2.4.3.1).
+    const shown = displayName(symbol);
+    const label = shown === symbol.declaration ? shown.slice(direction.length).trimStart() : shown;
+    return label === symbol.kind.keyword ? undefined : label;
+}
+
+/**
+ * The code, message and range of the diagnostic for a result parameter whose written direction is not
+ * `out` (KerML 8.3.4.6.4 `validateParameterMembershipParameterDirection`, 8.3.4.7.8), for the editor's
+ * diagnostics and those of `sysml/model`. Undefined for any other element.
+ */
+export function describeResultDirectionIssue(symbol: SysMLSymbol): { code: string; message: string; range: Range } | undefined {
+    const written = symbol.resultDirection;
+    if (!written || written.keyword === 'out') return undefined;
+    const label = resultParameterLabel(symbol, written.keyword);
+    return {
+        code: 'invalid-parameter-direction',
+        message: `The result parameter ${label ? `'${label}' ` : ''}must have direction out`,
+        range: written.range,
+    };
+}
+
 /** By document, its effective names keyed by `rangeKey`. */
 type EffectiveNamesByUri = Map<string, Map<string, EffectiveName>>;
 
@@ -321,6 +353,11 @@ const PREFIX_EXTENSION_RULES = new RuleSet({
     ],
 });
 
+/** The direction keywords (SysML 8.2.2.6.2 `FeatureDirection`, KerML 8.2.4.3.1). */
+const DIRECTION_TOKENS = new TokenSet({
+    kerml: [KerMLLexer.IN, KerMLLexer.OUT, KerMLLexer.INOUT],
+});
+
 /**
  * Keywords of an element's own prefix and multiplicity part (SysML 8.2.2.6.1
  * `BasicDefinitionPrefix`, 8.2.2.6.2 `RefPrefix`/`BasicUsagePrefix`/`EndUsagePrefix`,
@@ -410,11 +447,12 @@ const OCCURRENCE_USAGE_ELEMENT_RULES = new RuleSet({
 });
 
 /**
- * The rules a `usageElement` (SysML 8.2.2.5.2, 8.2.2.6.4) resolves through to the usage it
- * declares: each is a choice between alternatives, owning no element itself.
+ * The rules a `usageElement` (SysML 8.2.2.5.2, 8.2.2.6.4) or `featureElement` (KerML 8.2.3.4.3)
+ * resolves through to the usage or feature it declares: each is a choice between alternatives, owning no element itself.
  */
 const USAGE_ELEMENT_RULES = new RuleSet({
     kerml: [
+        KerMLParser.RULE_featureElement,
         ...OCCURRENCE_USAGE_ELEMENT_RULES.kerml,
     ],
     sysml: [
@@ -422,6 +460,12 @@ const USAGE_ELEMENT_RULES = new RuleSet({
         SysMLv2Parser.RULE_nonOccurrenceUsageElement, // 208
         ...OCCURRENCE_USAGE_ELEMENT_RULES.sysml,
     ],
+});
+
+/** The rules of a member declared with `return`, a result parameter (KerML 8.2.5.7.1, SysML 8.2.2.19). */
+const RESULT_PARAMETER_MEMBER_RULES = new RuleSet({
+    kerml: [KerMLParser.RULE_returnFeatureMember],
+    sysml: [SysMLv2Parser.RULE_returnParameterMember],
 });
 
 /** Rules that represent :> subsetting / specializes / subclassification */
@@ -1617,7 +1661,9 @@ export class SymbolTable {
         const documentation = declaresFeatures ? this.extractDocumentation(ctx) : undefined;
         const visibility = this.extractVisibility(ctx);
         const featureValue = declaresFeatures ? this.extractFeatureValue(ctx) : undefined;
-        const prefixKeywords = declaresFeatures ? this.extractPrefixKeywords(ctx) : [];
+        const prefixTokens = declaresFeatures ? this.extractPrefixTokens(ctx) : [];
+        const prefixKeywords = prefixTokens.map(token => token.getText());
+        const isReturn = this.isReturnParameter(ctx);
         const ownedSpecializations = declaresFeatures ? this.extractOwnedSpecializations(ctx) : [];
         // Only extract multiplicity for usages
         const { multiplicity, multiplicityRange } = (isUsageKind(kind) || isKerMLFeature(kind)) && !bareThen ? this.extractMultiplicity(ctx) : {};
@@ -1674,7 +1720,8 @@ export class SymbolTable {
             visibility,
             featureValue,
             prefixKeywords: prefixKeywords.length > 0 ? prefixKeywords : undefined,
-            isReturn: this.isReturnParameter(ctx) || undefined,
+            isReturn: isReturn || undefined,
+            resultDirection: isReturn ? this.writtenDirection(prefixTokens) : undefined,
             ownedSpecializations: ownedSpecializations.length > 0 ? ownedSpecializations : undefined,
             source: transition?.source,
             target: transition?.target,
@@ -3097,30 +3144,37 @@ export class SymbolTable {
     }
 
     /**
-     * The keywords of `ctx`'s own prefix and multiplicity part, in written
+     * The keyword tokens of `ctx`'s own prefix and multiplicity part, in written
      * order (`in`, `abstract`, `constant`, `ref`, `end`, `ordered`, ...),
      * read only from the rules in `PREFIX_PATH_RULES`.
      */
-    private extractPrefixKeywords(ctx: ParserRuleContext): string[] {
-        const keywords: string[] = [];
+    private extractPrefixTokens(ctx: ParserRuleContext): TerminalNode[] {
+        const tokens: TerminalNode[] = [];
         const visit = (node: ParserRuleContext): void => {
             for (let i = 0; i < node.getChildCount(); i++) {
                 const child = node.getChild(i);
                 if (child instanceof TerminalNode) {
-                    if (PREFIX_KEYWORD_TOKENS.in(this.language.grammar).has(child.symbol.type)) keywords.push(child.getText());
+                    if (PREFIX_KEYWORD_TOKENS.in(this.language.grammar).has(child.symbol.type)) tokens.push(child);
                     continue;
                 }
                 if (child instanceof ParserRuleContext && PREFIX_PATH_RULES.has(this.language.grammar, child.ruleIndex)) visit(child);
             }
         };
         visit(ctx);
-        return keywords;
+        return tokens;
+    }
+
+    /** The direction among an element's prefix tokens (SysML 8.2.2.6.2 `RefPrefix`), and where it is written. */
+    private writtenDirection(prefixTokens: readonly TerminalNode[]): SysMLSymbol['resultDirection'] {
+        const direction = prefixTokens.find(token => DIRECTION_TOKENS.in(this.language.grammar).has(token.symbol.type));
+        return direction && { keyword: direction.getText(), range: tokenToRange(direction.symbol) };
     }
 
     /**
      * Whether `ctx` is the usage a `ReturnParameterMember` owns (`return : R;`,
-     * SysML 8.2.2.19; in a case body as in the examples of 7.23.2 and 7.24.2):
-     * the rule its `usageElement` resolves to, reached only through that rule's
+     * SysML 8.2.2.19; in a case body as in the examples of 7.23.2 and 7.24.2),
+     * or the feature a KerML `ReturnFeatureMember` owns (KerML 8.2.5.7.1):
+     * the rule its `usageElement` or `featureElement` resolves to, reached only through that rule's
      * alternatives, never a member of its body.
      */
     private isReturnParameter(ctx: ParserRuleContext): boolean {
@@ -3128,7 +3182,7 @@ export class SymbolTable {
         while (current instanceof ParserRuleContext && USAGE_ELEMENT_RULES.has(this.language.grammar, current.ruleIndex)) {
             current = current.parent;
         }
-        return current !== ctx.parent && this.language.grammar.is(current, this.language.grammar.sysmlRule(SysMLv2Parser.RULE_returnParameterMember));
+        return current instanceof ParserRuleContext && current !== ctx.parent && RESULT_PARAMETER_MEMBER_RULES.has(this.language.grammar, current.ruleIndex);
     }
 
     /**

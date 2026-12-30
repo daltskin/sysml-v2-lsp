@@ -13,7 +13,7 @@ import { DocumentManager } from '../documentManager.js';
 import { getLibraryPackageNames } from '../library/libraryIndex.js';
 import type { Declaration, RegistryElement } from '../symbols/elementRegistry.js';
 import { clashNamesOf, describeConflictingDeclarations, findConflicts, otherDeclarations } from '../symbols/namespaceResolver.js';
-import { describeNamingIssue, SymbolTable } from '../symbols/symbolTable.js';
+import { describeNamingIssue, describeResultDirectionIssue, SymbolTable } from '../symbols/symbolTable.js';
 import { OwnedSpecialization, KerMLElementKind, SysMLSymbol, ambiguityLabel, clashRange, declaredNamesOf, isDefinition, displayName, ReferenceChain, WrittenReferenceChain, isAnonymous, isFlow, isUsage, nameText, toMetaclassName, SysMLElementKind, getKind, specializationLanguage, referenceSubsettingOf, verifyingCaseOf } from '../symbols/sysmlElements.js';
 import { occurrenceOf, resolveTypeName } from '../symbols/typeResolution.js';
 
@@ -1534,6 +1534,18 @@ export class SysMLModelProvider {
                         id: symbol.symbolId,
                     });
                 }
+            }
+
+            // A result parameter written with a direction other than `out`, as `SemanticValidator.checkResultDirection` reports it.
+            const directionIssue = describeResultDirectionIssue(symbol);
+            if (directionIssue) {
+                diagnostics.push({
+                    ...directionIssue,
+                    severity: 'error',
+                    range: this.rangeToDTO(directionIssue.range),
+                    elementName: nameText(symbol),
+                    id: symbol.symbolId,
+                });
             }
 
             // Enum definitions without any enum values
