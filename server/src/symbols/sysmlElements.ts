@@ -527,6 +527,8 @@ export function clashLabel(symbol: SysMLSymbol, name: string): string {
  * workspace symbols, hierarchies, messages): its short name and name as
  * declared, as the graphical name compartment shows them (8.2.3, Table 4:
  * `<PD2> PartDef2`, `<PD3>`); for an anonymous
+ * metadata usage `@` and its metadata definition, however it is written and
+ * without its `about` list (SysML 8.2.2.27); for another anonymous
  * element its declaration without a name, as the standard's graphical
  * notation shows it (8.2.3.6) -- its specialization part (`: Engine`); else
  * what it connects: a transition's states, a flow's source and target, or a
@@ -536,6 +538,10 @@ export function clashLabel(symbol: SysMLSymbol, name: string): string {
 export function displayName(symbol: SysMLSymbol): string {
     if (symbol.shortName) return symbol.name ? `<${symbol.shortName}> ${symbol.name}` : `<${symbol.shortName}>`;
     if (symbol.name) return symbol.name;
+    if (symbol.kind === SysMLElementKind.MetadataUsage) {
+        const typing = symbol.ownedSpecializations?.find(specialization => specialization.kind === 'typing');
+        if (typing) return `@${typing.target}`;
+    }
     if (symbol.specialization) return symbol.specialization;
     if (symbol.source && symbol.target) return `${symbol.source}→${symbol.target}`;
     const flow = symbol.flowDetails;

@@ -2,6 +2,7 @@ import { Diagnostic, DiagnosticSeverity, Position, Range } from 'vscode-language
 import { DocumentManager } from '../documentManager.js';
 import { languageOf } from '../language/languages.js';
 import { getLibraryPackageNames, resolveLibraryType } from '../library/libraryIndex.js';
+import type { RegistryRelationship } from '../symbols/elementRegistry.js';
 import { NamespaceResolver, SymbolIndexes, buildSymbolIndexes, clashNamesOf, describeConflictingDeclarations, findConflicts, otherDeclarations, ownerOf } from '../symbols/namespaceResolver.js';
 import { conformsTo, KerMLElementKind, SysMLSymbol, ambiguityLabel, clashRange, displayName, isAnonymous, isDefinition, isKerMLClassifier, isKerMLFeature, isUsage, memberNamesOf, nameText, SysMLElementKind, verifyingCaseOf } from '../symbols/sysmlElements.js';
 import { describeNamingIssue, NamingIssue, SymbolTable } from '../symbols/symbolTable.js';
@@ -202,8 +203,8 @@ export class SemanticValidator {
 
     /**
      * Rule: A metadata usage is typed by a metadata definition (SysML 8.3.27.3 MetadataUsage: its type is a
-     * Metaclass, which a metadata definition is). A name that resolves to another kind of element is an error; one that
-     * does not resolve is `unresolved-type`'s.
+     * Metaclass, which a metadata definition is). A name that resolves to another kind of element, a package included,
+     * is an error; one that does not resolve is `unresolved-type`'s.
      */
     private checkMetadataUsageType(symbol: SysMLSymbol, indexes: SymbolIndexes): Diagnostic[] {
         if (symbol.kind !== SysMLElementKind.MetadataUsage) return [];
@@ -211,10 +212,13 @@ export class SemanticValidator {
         for (const specialization of symbol.ownedSpecializations ?? []) {
             if (specialization.kind !== 'typing') continue;
             const relationship = indexes.registry.relationshipOf(specialization);
-            const targetId = relationship ? this.namespaceResolver.resolveTarget(relationship, indexes).targetId : undefined;
-            const target = targetId === undefined ? undefined : indexes.registry.getElement(targetId);
+            if (!relationship) continue;
+            const { targetId } = this.namespaceResolver.resolveTarget(relationship, indexes);
+            const target = targetId === undefined
+                ? this.packageTypeOf(relationship, symbol, indexes)
+                : indexes.registry.getElement(targetId);
             if (!target || conformsTo(target.kind, KerMLElementKind.Metaclass)) continue;
-            const typeName = relationship!.target;
+            const typeName = relationship.target;
             diagnostics.push({
                 severity: DiagnosticSeverity.Error,
                 range: symbol.selectionRange,
@@ -225,6 +229,17 @@ export class SemanticValidator {
             });
         }
         return diagnostics;
+    }
+
+    /**
+     * The package a typing of `symbol` names in place of a type. None for the unqualified name of a standard library
+     * type: library elements are not in the registry, so an import that makes the type visible before the package
+     * (KerML 8.2.3.5.4) can't be seen here.
+     */
+    private packageTypeOf(relationship: RegistryRelationship, symbol: SysMLSymbol, indexes: SymbolIndexes): SysMLSymbol | undefined {
+        const names = relationship.chain?.[0]?.names;
+        if (names?.length === 1 && resolveLibraryType(names[0]) !== undefined) return undefined;
+        return this.namespaceResolver.packageNamedAsType(relationship, symbol, indexes);
     }
 
     /**

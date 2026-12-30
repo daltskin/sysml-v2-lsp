@@ -345,6 +345,13 @@ export interface RelationshipDTO {
     targetId?: string;
 
     /**
+     * True for a relationship that is not in the text, KerML's `isImplied` (KerML 8.3.2.1.3): so far only the
+     * `annotation` of a metadata usage without an `about` list to its owner (SysML 7.27.2). Absent otherwise, which
+     * doesn't mean that the relationship is in the text.
+     */
+    isImplied?: boolean;
+
+    /**
      * For a conjugated port typing (`~P`, `P::'~P'`, SysML 8.3.12.3): true. Its target is then the
      * conjugate of the port definition below.
      */

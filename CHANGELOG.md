@@ -4,9 +4,13 @@
 
 ### Added
 
-- A metadata usage (`metadata m : MD { ... }`, `@MD { ... }`) is an element of its own kind, `metadata`, named or anonymous, typed by its metadata definition, in `sysml/model` and the outline. It has a `typing` relationship to its metadata definition, and owns the features its body redefines, each with a `redefinition` relationship to the feature it redefines, with their values, and the imports of its body (SysML 7.27.2, 8.2.2.27). The conjugated port definition of a port definition copies its metadata usages with their body features, like its other features (SysML 7.12.3, 8.3.12.2): a copy annotates the conjugate, or the elements its `about` list names. Prefix metadata (`#MD`) is unchanged.
+- A metadata usage (`metadata m : MD { ... }`, `@MD { ... }`) is an element of the new kind `metadata`, in `sysml/model` and the outline, with its typing, the features its body redefines and the imports of its body (SysML 7.27.2, 8.2.2.27). An anonymous one is shown as `@MD`.
 - A metadata usage typed by an element that is no metadata definition is an error, diagnostic `invalid-metadata-type` (SysML 8.3.27.3).
-- A metadata usage has an `annotation` relationship in `sysml/model` to each element it annotates, by `sourceId` and `targetId`: the elements of its `about` list, else its owner (SysML 7.27.2, KerML 8.3.2.3). An `about` name that resolves to no element gives none, and so does a malformed `about` list.
+- A metadata usage has an `annotation` relationship in `sysml/model` to each element it annotates, by `sourceId` and `targetId`: the elements of its `about` list, else its owner (SysML 7.27.2, KerML 8.3.2.3). The one to the owner is not in the text and has the new field `isImplied: true` (KerML 8.3.2.1.3). An `about` name that resolves to no element gives none, and so does a malformed `about` list.
+
+### Fixed
+
+- SysML's `metadata def MD`, with or without a body, in a KerML document, a syntax error there, no longer gives a metadata feature typed by `def`, nor elements from its body. A metadata feature typed by or named `def`, which is a name in KerML, is unchanged (KerML 8.2.5.12).
 
 ## [0.53.1]
 

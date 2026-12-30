@@ -1,3 +1,5 @@
+import { dirname, resolve } from 'path';
+import { fileURLToPath } from 'url';
 import { describe, expect, it } from 'vitest';
 import { TextDocument } from 'vscode-languageserver-textdocument';
 import { DocumentManager } from '../../server/src/documentManager.js';
@@ -6,7 +8,7 @@ import { SysMLModelProvider } from '../../server/src/model/sysmlModelProvider.js
 import { HoverProvider } from '../../server/src/providers/hoverProvider.js';
 import { DefinitionProvider } from '../../server/src/providers/definitionProvider.js';
 import { DocumentSymbolProvider } from '../../server/src/providers/documentSymbolProvider.js';
-import { SysMLElementKind, type SysMLSymbol } from '../../server/src/symbols/sysmlElements.js';
+import { displayName, SysMLElementKind, type SysMLSymbol } from '../../server/src/symbols/sysmlElements.js';
 
 async function buildST(text: string, uri = 'test://test.sysml') {
     const { parseDocument } = await import('../../server/src/parser/parseDocument.js');
@@ -267,12 +269,66 @@ describe('metadata usage symbols (SysML 7.27.2, 8.2.2.27)', () => {
         expect(usages).toHaveLength(1);
     });
 
+    it('names an annotated element of another document, as one of its own', () => {
+        const dm = new DocumentManager();
+        const open = (uri: string, version: number, text: string) => dm.parse(TextDocument.create(uri, 'sysml', version, text));
+        const targets = () => (new SysMLModelProvider(dm).getModel('test://a.sysml', 1, ['relationships']).relationships ?? [])
+            .filter(r => r.type === 'annotation').map(r => [r.target, r.targetId]);
+        const idOf = (name: string) => dm.getSymbolTable('test://b.sysml')!.getSymbolsForUri('test://b.sysml').find(s => s.name === name || s.shortName === name)?.symbolId;
+        open('test://b.sysml', 1, "package Other { part far; part <sh>; part 'far away'; }");
+        open('test://a.sysml', 1, "package Demo { metadata def MD; part near; @MD about Other::far, near, Other::sh, Other::'far away', Other; }");
+        expect(targets().map(([target]) => target)).toEqual(['far', 'near', 'sh', 'far away', 'Other']);
+        expect(targets()[0][1]).toBe(idOf('far'));
+        // The other document changes: a renamed element is no longer found, the others keep their names.
+        open('test://b.sysml', 2, "package Other { part distant; part <sh>; part 'far away'; }");
+        expect(targets().map(([target]) => target)).toEqual(['near', 'sh', 'far away', 'Other']);
+    });
+
+    it('marks the annotation of the owner as implied (KerML 8.3.2.1.3), and none of an `about` list, the owner in it included', () => {
+        const { annotations } = analyse(`package Demo {
+    metadata def MD;
+    part a {
+        metadata m1 : MD;
+        metadata m2 : MD about a;
+        metadata m3 : MD { @MD; }
+    }
+    port def P { metadata m4 : MD; metadata m5 : MD about a; }
+}`);
+        expect(annotations.map(r => [r.source, r.target, r.isImplied])).toEqual([
+            ['m1', 'a', true], ['m2', 'a', undefined], ['m3', 'a', true], ['@MD', 'm3', true],
+            ['m4', 'P', true], ['m5', 'a', undefined], ['m4', '~P', true], ['m5', 'a', undefined],
+        ]);
+        expect(annotations.filter(r => 'isImplied' in r)).toHaveLength(5);
+    });
+
     it('annotates no element for a malformed `about` list, and not the owner', () => {
         for (const about of ['about ;', 'about 1x;', 'about , ;']) {
             const { annotations, usages } = analyse(`package Demo {\n    metadata def MD;\n    part p { @MD ${about} }\n}`);
             expect(usages, about).toHaveLength(1);
             expect(annotations, about).toEqual([]);
         }
+    });
+
+    it.each([
+        'about a, ;', 'about a,, b;', 'about , a;', 'about a b;', 'about a b, c;', 'about a about b;', 'about a, 1;', 'about a:: ;', 'about a.b;',
+    ])('annotates none of the valid names in a malformed list: `%s`', about => {
+        const { annotations, usages } = analyse(`package Demo {
+    metadata def MD;
+    part a; part b; part c;
+    part p { metadata m : MD ${about} }
+}`);
+        expect(usages).toHaveLength(1);
+        expect(annotations).toEqual([]);
+    });
+
+    it('keeps a complete `about` list when only the end of the usage is missing', () => {
+        const { annotations, named } = analyse(`package Demo {
+    metadata def MD;
+    part a; part b;
+    metadata m : MD about a, b
+    part z;
+}`);
+        expect(annotations.map(a => a.targetId)).toEqual([named('a').symbolId, named('b').symbolId]);
     });
 
     it('resolves an `about` name from the namespace that owns the usage, not from inside it', () => {
@@ -521,12 +577,58 @@ describe('type of a metadata usage (SysML 8.3.27.3)', () => {
         expect(invalidTypes(text)).toHaveLength(4);
     });
 
+    it('reports a package as type, by its name, qualified name, short name, global name and alias', () => {
+        const messages = invalidTypes(`package Demo {
+    package <sp> Inner { package Deep; metadata def MD; }
+    alias A for Inner;
+    metadata a : Inner; @Inner::Deep; metadata c typed by sp; @$::Demo; @A;
+    metadata ok : Inner::MD;
+}`);
+        expect(messages).toHaveLength(5);
+        expect(messages[0]).toContain("'Inner' is not a metadata definition");
+    });
+
+    it('accepts a metadata definition that is nearer than a package of the same name', () => {
+        expect(invalidTypes('package Tag { metadata def Tag; part p { @Tag; } }')).toEqual([]);
+    });
+
+    it('accepts an imported library metadata definition inside a package of the same name', async () => {
+        const { initLibraryIndex } = await import('../../server/src/library/libraryIndex.js');
+        const testDir = dirname(fileURLToPath(import.meta.url));
+        expect(initLibraryIndex(resolve(testDir, '..', '..', 'dist', 'server'))).toBeGreaterThan(0);
+        expect(invalidTypes('package Risk { private import RiskMetadata::*; part p { @Risk; } }')).toEqual([]);
+    });
+
     it('leaves an unresolved type to `unresolved-type`', () => {
         expect(invalidTypes('package Demo { @Missing; }')).toEqual([]);
     });
 
     it('accepts a library metadata definition', () => {
         expect(invalidTypes('package Demo { metadata def Tag :> SemanticMetadata; @Tag; metadata t : Tag; }')).toEqual([]);
+    });
+});
+
+describe('SysML\'s `metadata def` in a KerML document (SysML 8.2.2.27)', () => {
+    const uri = 'test://names.kerml';
+    function elements(member: string): string[] {
+        const dm = new DocumentManager();
+        dm.parse(TextDocument.create(uri, 'kerml', 1, `namespace K { ${member} feature z; }`));
+        return dm.getSymbolTable(uri)!.getSymbolsForUri(uri).map(s => `${s.kind.keyword} ${displayName(s)}`);
+    }
+
+    it.each([
+        'metadata def MD;', 'metadata def MD { feature level; }', 'metadata def MD { class C; }', 'metadata def MD about z;',
+        "metadata def 'my md';", '#T metadata def MD;', 'private metadata def MD;', 'metadata def',
+    ])('creates no metadata feature, and no element from its body: `%s`', member => {
+        expect(elements(member)).toEqual(['namespace K', 'feature z']);
+    });
+
+    it.each([
+        ['metadata def;', 'metadata metadata def'], ['metadata def about z;', 'metadata metadata def about z'],
+        ['metadata def { }', 'metadata metadata def'], ['metadata def : M;', 'metadata def'], ['@def;', 'metadata @def'],
+        ['metadata def; <s> f;', 'metadata metadata def', 'feature <s> f'],
+    ])('keeps a metadata feature typed by, or named, `def`, which is a name in KerML: `%s`', (member, ...expected) => {
+        expect(elements(member)).toEqual(['namespace K', ...expected, 'feature z']);
     });
 });
 
@@ -569,5 +671,14 @@ describe('editor features of a metadata usage (SysML 7.27.2)', () => {
             ['MD', 'MetadataDefinition'], ['a', 'PartUsage'], ['m', 'MetadataUsage'], ['@MD', 'MetadataUsage'],
         ]);
         expect(members[2].children!.map(c => c.name)).toEqual(['level']);
+    });
+
+    it.each([
+        ['@MD about a;', '@MD'], ['@MD about a, b { }', '@MD'], ['metadata MD about a;', '@MD'], ['metadata : MD;', '@MD'],
+        ['metadata typed by MD about a;', '@MD'], ['#Tag @MD about a;', '@MD'], ['@Lib::MD about a;', '@Lib::MD'], ["@'my md' about a;", "@'my md'"],
+        ['metadata m : MD about a;', 'm'], ['metadata <s> : MD about a;', '<s>'],
+    ])('shows a metadata usage without its `about` list, an anonymous one by its definition: `%s`', (usage, expected) => {
+        const { usages } = analyse(`package Demo { ${usage} }`);
+        expect(usages.map(displayName)).toEqual([expected]);
     });
 });

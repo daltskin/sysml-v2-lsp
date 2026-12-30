@@ -1339,6 +1339,7 @@ export class SymbolTable {
         uri: string,
         owner: SysMLSymbol | undefined,
     ): void {
+        if (this.isMetadataDefinitionInKerML(ctx)) return;
         const ruleName = this.getRuleName(ctx);
 
         // Try to extract a symbol from this context
@@ -1738,6 +1739,22 @@ export class SymbolTable {
     }
 
     /**
+     * Whether `ctx` is SysML's metadata definition (SysML 8.2.2.27) written in a KerML document, a syntax error
+     * there. `def` is a name in KerML, so the parser reads a metadata feature typed by `def` and stops at what
+     * follows. Neither that feature nor its body was declared. A metadata feature typed by a metaclass that is
+     * named `def` has its `about` list or body right after the type (KerML 8.2.5.12 MetadataFeature).
+     */
+    private isMetadataDefinitionInKerML(ctx: ParserRuleContext): boolean {
+        const g = this.language.grammar;
+        if (this.language.id !== 'kerml' || ctx.ruleIndex !== g.kermlRule(KerMLParser.RULE_metadataFeature)) return false;
+        if (g.token(ctx, g.kermlToken(KerMLLexer.METADATA)) === null) return false;
+        const declaration = g.child(ctx, g.kermlRule(KerMLParser.RULE_metadataFeatureDeclaration));
+        if (declaration?.getText() !== 'def') return false;
+        const next = ctx.children[ctx.children.indexOf(declaration) + 1];
+        return next === undefined || next instanceof ErrorNode || next.getText() === '';
+    }
+
+    /**
      * Whether `ctx`, a `MetadataBodyUsage` (SysML 8.2.2.27), is no declaration of its own: it follows tokens the
      * parser skipped, or its redefinition (the feature it is named after, KerML 8.3.3.3.4) is missing or broken.
      * Only its own redefinition is read: an error in its body or value leaves the declaration valid.
@@ -1878,15 +1895,19 @@ export class SymbolTable {
     /**
      * The references of a metadata usage's `about` list, in order (SysML 8.2.2.27 MetadataUsage), read
      * from its own declaration, never from its body. Undefined without an `about` clause: the usage then
-     * annotates its owner. An entry with a syntax error is left out, the clause staying: a usage whose
-     * `about` list is malformed annotates no owner (`annotatedElementIdsOf`).
+     * annotates its owner. Empty for a malformed list, whose valid entries are not known to be what was meant:
+     * the usage then annotates no element, nor its owner (`annotatedElementIdsOf`).
      */
     private extractAnnotatedElements(ctx: ParserRuleContext): ReferenceChain[] | undefined {
         const g = this.language.grammar;
-        if (g.token(ctx, g.kermlToken(KerMLLexer.ABOUT)) === null && !this.hasSkippedAbout(ctx)) return undefined;
+        const about = g.token(ctx, g.kermlToken(KerMLLexer.ABOUT));
+        if (about === null) return this.hasSkippedAbout(ctx) ? [] : undefined;
+        // Tokens skipped after `about` belong to the list: a missing end of the usage skips none.
+        if (ctx.children.slice(ctx.children.indexOf(about) + 1).some(child => child instanceof ErrorNode)) return [];
         const annotations: ParserRuleContext[] = [];
         this.findOwnHeaderRules(ctx, g.kermlRule(KerMLParser.RULE_annotation), annotations);
-        return annotations.filter(annotation => !this.hasErrorNode(annotation)).map(annotation => this.referenceChainOf(annotation.getText()));
+        if (annotations.some(annotation => annotation.getText() === '' || this.hasErrorNode(annotation))) return [];
+        return annotations.map(annotation => this.referenceChainOf(annotation.getText()));
     }
 
     /**

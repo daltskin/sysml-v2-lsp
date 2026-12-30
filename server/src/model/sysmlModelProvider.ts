@@ -184,6 +184,8 @@ interface ModelContext {
     satisfiedRequirementIdOf(symbol: SysMLSymbol): string | undefined;
     /** The `symbolId`s of the elements a metadata usage annotates (`SymbolTable.annotatedElementIdsOf`). */
     annotatedElementIdsOf(symbol: SysMLSymbol): string[];
+    /** The symbol of the element with `symbolId`, in any document (`SymbolTable.getSymbolById`). */
+    symbolById(symbolId: string): SysMLSymbol | undefined;
     /** The `symbolId` of the requirement a verify requirement usage verifies (`SymbolTable.verifiedRequirementIdOf`). */
     verifiedRequirementIdOf(symbol: SysMLSymbol): string | undefined;
     /** The subject a case inherits from the types it specializes, in any document (`SymbolTable.inheritedSubjectOf`). */
@@ -572,6 +574,7 @@ export class SysMLModelProvider {
             subjectIdOf: symbol => symbolTable.satisfyingFeatureIdOf(symbol),
             satisfiedRequirementIdOf: symbol => symbolTable.satisfiedRequirementIdOf(symbol),
             annotatedElementIdsOf: symbol => symbolTable.annotatedElementIdsOf(symbol),
+            symbolById: symbolId => symbolTable.getSymbolById(symbolId),
             verifiedRequirementIdOf: symbol => symbolTable.verifiedRequirementIdOf(symbol),
             inheritedSubjectOf: symbol => symbolTable.inheritedSubjectOf(symbol),
             declarationsOf: symbol => {
@@ -823,7 +826,7 @@ export class SysMLModelProvider {
             if (satisfy) relationships.push(satisfy);
 
             // A metadata usage annotates the elements of its `about` list, else its owner (SysML 7.27.2).
-            relationships.push(...this.annotationRelationships(symbol, symbolsById, context));
+            relationships.push(...this.annotationRelationships(symbol, context));
 
             // A verify requirement usage (SysML 7.24.2): its requirement, from its parse tree.
             const verify = this.verifyRelationship(symbol, symbolsById, context);
@@ -1689,16 +1692,19 @@ export class SysMLModelProvider {
     /**
      * The annotation relationships of a metadata usage (SysML 7.27.2, KerML 8.3.2.3): one from the usage to
      * each element it annotates, by ID, in the order of its `about` list.
-     * The relationship is KerML's `Annotation`, which SysML reuses as it is, so it is tagged `kerml`.
+     * The relationship is KerML's `Annotation`, which SysML reuses as it is, so it is tagged `kerml`. Without an
+     * `about` list the usage annotates its owner, which the text doesn't say: that one is implied.
      */
-    private annotationRelationships(symbol: SysMLSymbol, symbolsById: Map<string, SysMLSymbol>, context: ModelContext): RelationshipDTO[] {
-        return context.annotatedElementIdsOf(symbol).flatMap(targetId => {
-            const target = symbolsById.get(targetId);
-            return [{
+    private annotationRelationships(symbol: SysMLSymbol, context: ModelContext): RelationshipDTO[] {
+        const implied = symbol.annotatedElements === undefined;
+        return context.annotatedElementIdsOf(symbol).map(targetId => {
+            const target = context.symbolById(targetId);
+            return {
                 type: 'annotation', language: 'kerml' as const,
                 source: nameText(symbol) || displayName(symbol), sourceId: symbol.symbolId,
                 target: target ? nameText(target) || displayName(target) : targetId, targetId,
-            }];
+                ...(implied ? { isImplied: true } : {}),
+            };
         });
     }
 
