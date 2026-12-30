@@ -45,18 +45,18 @@ function sourceErrors(text: string) {
     return new SemanticValidator(dm).validate(uri).filter(d => d.code === 'succession-without-source');
 }
 
-/** The activity diagram of the action `name`, the first one without it. */
+/** The action flow view of the action `name`, the first one without it. */
 function diagramOf(text: string, name?: string) {
     const { dm, uri } = parse(text);
     return new SysMLModelProvider(dm).getModel(uri, 1, ['activityDiagrams']).activityDiagrams?.find(d => name === undefined || d.name === name);
 }
 
-/** The flows of the first activity diagram. */
+/** The flows of the first action flow view. */
 function flowElementsOf(text: string) {
     return diagramOf(text)?.flows;
 }
 
-/** The flows of the first activity diagram as `from->to`. */
+/** The flows of the first action flow view as `from->to`. */
 function flowsOf(text: string) {
     return flowElementsOf(text)?.map(f => `${f.from}->${f.to}`);
 }
@@ -225,7 +225,7 @@ describe('then before an occurrence usage outside an action body (SysML 7.13.5)'
         expect(successions).toEqual([]);
     });
 
-    it('leaves the activity diagram as it is', () => {
+    it('leaves the action flow view as it is', () => {
         const withThen = (then: string) => `package P { action def A { action a; then action b; part p; ${then} part q; } }`;
         expect(flowsOf(withThen('then'))).toEqual(flowsOf(withThen('')));
     });
@@ -237,7 +237,7 @@ describe('the source of a then in an action body (SysML 7.17.4)', () => {
         ['a message', 'action a; message m from a.x to a.y; then action b;', 'm->b'],
         ['a connection', 'part p; part q; connection k connect p to q; then action b;', 'k->b'],
         ['a part with a parameter in its body', 'action a; part p { in item i; } then action b;', 'p->b'],
-    ])('is %s when that is the nearest occurrence usage, which gives no flow in the activity diagram', (_, body, end) => {
+    ])('is %s when that is the nearest occurrence usage, which gives no flow in the action flow view', (_, body, end) => {
         const text = `package P { action def A { ${body} } }`;
         const { ends, relationships } = modelOf(text);
         expect(ends).toEqual([end]);

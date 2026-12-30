@@ -303,7 +303,7 @@ describe('elements with a short name and no name', () => {
             expect(diagrams.find(d => d.name === 'N')!.actions.map((a: any) => a.shortName)).toContain('fk');
         });
 
-        it('reports each activity node with its own name and short name, so flows by either one match it', () => {
+        it('reports each action flow view node with its own name and short name, so flows by either one match it', () => {
             const text = `package Ac {
     action def <AD> Flow1 {
         action <a1> first1;

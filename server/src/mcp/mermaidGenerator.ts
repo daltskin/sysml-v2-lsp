@@ -321,7 +321,7 @@ export function inferDiagramType(shown: SysMLSymbol[]): DiagramType {
     }
     // Also detect sequence from occurrence defs
     if (sequenceCount > 0 && sequenceCount / total > 0.3) return 'sequence';
-    // If >40% are actions, use activity diagram
+    // If >40% are actions, use action flow view
     if (actionCount > 0 && actionCount / total > 0.4) return 'activity';
     // If >40% are states, use state diagram
     if (stateCount > 0 && stateCount / total > 0.4) return 'state';
@@ -475,13 +475,13 @@ function generateGeneralView(symbols: SysMLSymbol[], lookup: SymbolLookup): Merm
 }
 
 // ---------------------------------------------------------------------------
-// Activity → Mermaid flowchart
+// Action Flow View → Mermaid flowchart
 // ---------------------------------------------------------------------------
 
 /** The elements a control flow of an action relates, where they resolve: each as the path of features to it, itself last. */
 export type FlowEndLookup = (owner: SysMLSymbol, flow: ControlFlow) => { source?: SysMLSymbol[]; target?: SysMLSymbol[] };
 
-/** Whether a symbol kind is an action or an action node with a keyword of its own (both flow in the activity view). */
+/** Whether a symbol kind is an action or an action node with a keyword of its own (both flow in the action flow view). */
 function isActionLike(kind: SysMLElementKind | KerMLElementKind): boolean {
     return kind === SysMLElementKind.ActionUsage
         || kind === SysMLElementKind.PerformActionUsage

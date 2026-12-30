@@ -2797,7 +2797,7 @@ export class SymbolTable {
     }
 
     /**
-     * The name of a node of an activity diagram (SysML 7.17.2, 7.17.3), by which its flows refer to it: an action's own,
+     * The name of a node of an action flow view (SysML 7.17.2, 7.17.3), by which its flows refer to it: an action's own,
      * else its keyword. Undefined for a usage that is no step of an action (`isActionStep`).
      */
     private actionNodeName(usage: ParserRuleContext): string | undefined {

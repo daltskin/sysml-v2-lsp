@@ -976,7 +976,7 @@ requirement def Safety { stakeholder : Owner; stakeholder regulator; }`;
             expect(result.errors.length).toBeGreaterThan(0);
         });
 
-        it('should auto-detect activity diagram for action-heavy code', () => {
+        it('should auto-detect action flow view for action-heavy code', () => {
             const actionModel = `action def ProcessOrder {
     action receiveOrder;
     action validatePayment;
@@ -987,7 +987,7 @@ requirement def Safety { stakeholder : Owner; stakeholder regulator; }`;
             expect(result.diagram).toContain('flowchart');
         });
 
-        it('should render fork/join as bars and decide/merge as diamonds in the activity view (issue #62)', () => {
+        it('should render fork/join as bars and decide/merge as diamonds in the action flow view (issue #62)', () => {
             const controlModel = `action testParallelFlow {
     action startStep;
     fork myFork;
@@ -1089,7 +1089,7 @@ requirement def Safety { stakeholder : Owner; stakeholder regulator; }`;
             expect(ends.map(end => lines.filter(line => line.startsWith(`${end}[`)))).toEqual(ends.map((end, i) => [`${end}["▶ ${labels[i]}"]`]));
         });
 
-        it('should draw each unnamed action node of an activity once, with its own edges (SysML 7.17.3, 7.17.8)', () => {
+        it('should draw each unnamed action node of an action flow view once, with its own edges (SysML 7.17.3, 7.17.8)', () => {
             const code = 'package P { item def S; action def A { attribute g; action a; then accept S; then accept S; then decide; if g then b; action b; } }';
             const result = handlePreview(ctx, { code, diagramType: 'activity' });
             const lines = result.diagram.split('\n').map(l => l.trim());
@@ -1103,12 +1103,12 @@ requirement def Safety { stakeholder : Owner; stakeholder regulator; }`;
             expect(lines.filter(l => /^\w+[[{]/.test(l))).toHaveLength(5);
         });
 
-        it('should auto-detect an activity diagram for an action of accept and send actions', () => {
+        it('should auto-detect an action flow view for an action of accept and send actions', () => {
             const code = 'package P { item def S; action u { action a; then accept S; then action b; } }';
             expect(handlePreview(ctx, { code }).diagramType).toBe('activity');
         });
 
-        it('should render declared activity branches without declaration-order edges (issue #85)', () => {
+        it('should render declared action flow branches without declaration-order edges (issue #85)', () => {
             const activityModel = `package Demo {
     action def RoutePower {
         action senseFlows;

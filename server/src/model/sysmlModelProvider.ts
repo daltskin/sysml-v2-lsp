@@ -40,9 +40,9 @@ import type {
 import { escapedQualifiedName, isIdentPart as isWordChar } from '../utils/identUtils.js';
 
 /**
- * Maps SysML v2 control-node element kinds to their activity-diagram node type.
+ * Maps SysML v2 control-node element kinds to their action-flow-view node type.
  * These kinds are emitted authoritatively by the symbol extractor, so the
- * activity builder no longer needs to guess control-node types from text.
+ * action flow view no longer needs to guess control-node types from text.
  */
 const CONTROL_NODE_TYPE: ReadonlyMap<SysMLElementKind | KerMLElementKind, string> = new Map<SysMLElementKind | KerMLElementKind, string>([
     [SysMLElementKind.ForkNode, 'fork'],
@@ -158,22 +158,22 @@ function readWordAfterKeyword(text: string, afterPos: number, allowDots = false)
 }
 
 
-/** Whether a kind is an action an activity diagram shows as a node: an action definition or usage, or a perform action (SysML 7.17.2). */
+/** Whether a kind is an action an action flow view shows as a node: an action definition or usage, or a perform action (SysML 7.17.2). */
 function isActionNodeKind(kind: SysMLElementKind | KerMLElementKind): boolean {
     return kind === SysMLElementKind.ActionDef || kind === SysMLElementKind.ActionUsage || kind === SysMLElementKind.PerformActionUsage;
 }
 
-/** Whether a kind is a node of an activity diagram: an action, or an action node with a keyword of its own (SysML 7.17.3, 7.17.7 to 7.17.12). */
+/** Whether a kind is a node of an action flow view: an action, or an action node with a keyword of its own (SysML 7.17.3, 7.17.7 to 7.17.12). */
 function isDiagramNodeKind(kind: SysMLElementKind | KerMLElementKind): boolean {
     return isActionNodeKind(kind) || isActionNode(kind);
 }
 
-/** The name a node of an activity diagram shows, by which its flows refer to it, as DTO fields: an unnamed one has its keyword. */
+/** The name a node of an action flow view shows, by which its flows refer to it, as DTO fields: an unnamed one has its keyword. */
 function nodeNameFields(symbol: SysMLSymbol): { name: string; shortName?: string } {
     return symbol.nodeName !== undefined && isAnonymous(symbol) ? { name: symbol.nodeName } : nameFields(symbol);
 }
 
-/** An end of a succession in an activity diagram. */
+/** An end of a succession in an action flow view. */
 interface FlowEnd {
     /** The name its flows show, where it has one. */
     name?: string;
@@ -299,7 +299,7 @@ export class SysMLModelProvider {
             result.sequenceDiagrams = this.extractSequenceDiagrams(symbolTable, uri, lines);
         }
 
-        // --- Activity Diagrams ---
+        // --- Action Flow Views ---
         if (scopeSet.has('activityDiagrams')) {
             result.activityDiagrams = this.extractActivityDiagrams(symbolTable, uri, lines);
         }
@@ -708,7 +708,7 @@ export class SysMLModelProvider {
     }
 
     /**
-     * An end of a succession of `owner`, as a node of its activity diagram. Only an action is a node (SysML 7.17.1,
+     * An end of a succession of `owner`, as a node of its action flow view. Only an action is a node (SysML 7.17.1,
      * 7.17.4). A feature chain ends at the action it reaches, or, for any other feature, such as a port, at the action
      * it starts with, if that is one (SysML 7.6.1, 8.2.2.13.3). An end that names an alias is its element (SysML 7.5.2).
      */
@@ -769,7 +769,7 @@ export class SysMLModelProvider {
     }
 
     /**
-     * The flows of an action's activity diagram from `start` and to `done`, which every action inherits (SysML 7.17.4):
+     * The flows of an action's action flow view from `start` and to `done`, which every action inherits (SysML 7.17.4):
      * to each node of a drawn succession that no succession reaches, and from each that none leaves. All successions
      * count, also one with an end that is no node, and the `inherited` ones: a node counts as the ones it redefines
      * (SysML 7.6.1, 7.17.2). An inherited one from start or to done is no reason to leave that flow out. A terminate
@@ -1245,14 +1245,14 @@ export class SysMLModelProvider {
     }
 
     // -----------------------------------------------------------------------
-    // Activity Diagram Extraction
+    // Action Flow View Extraction
     // -----------------------------------------------------------------------
 
     /**
-     * Extract activity diagram data from action definitions and usages.
+     * Extract action flow view data from action definitions and usages.
      *
      * D2: Now also includes ActionUsage elements that have child actions
-     * (not just ActionDef), to capture perform actions and inline activities.
+     * (not just ActionDef), to capture perform actions and inline actions.
      */
     private extractActivityDiagrams(
         symbolTable: SymbolTable,
