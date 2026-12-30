@@ -25,6 +25,14 @@ const THEN_ITEM_RULES = new RuleSet({
     ],
 });
 
+/**
+ * The successions that write only their target: in an action body (SysML 8.2.2.17.8 `ActionTargetSuccession`), and
+ * after a state's entry action (SysML 8.2.2.18.1 `EntryTransitionMember`).
+ */
+const TARGET_SUCCESSION_RULES = new RuleSet({
+    sysml: [SysMLv2Parser.RULE_actionTargetSuccession, SysMLv2Parser.RULE_entryTransitionMember],
+});
+
 /** The items of a body, and the items they are wrapped in. */
 const BODY_ITEM_RULES = RuleSet.matching(ruleName => ruleName.endsWith('BodyItem'));
 
@@ -80,6 +88,11 @@ export function startsWithBareThen(grammar: GrammarBinding, item: ParserRuleCont
     return first instanceof TerminalNode && first.symbol.type === grammar.kermlToken(KerMLLexer.THEN);
 }
 
+/** Whether `node` is a succession that names its target and takes its source from the order of its body (SysML 7.17.4, 7.18.2). */
+export function isTargetSuccession(grammar: GrammarBinding, node: ParserRuleContext): boolean {
+    return TARGET_SUCCESSION_RULES.has(grammar, node.ruleIndex);
+}
+
 /** The occurrence usage a body item declares; undefined for an item that declares none. */
 export function occurrenceUsageOf(grammar: GrammarBinding, item: ParserRuleContext): ParserRuleContext | undefined {
     let node: ParserRuleContext | undefined = item;
@@ -133,6 +146,13 @@ function siblingsBefore(grammar: GrammarBinding, item: ParserRuleContext): Parse
     return body instanceof ParserRuleContext ? body.children.slice(0, body.children.indexOf(listed)).reverse() : [];
 }
 
+/** The body item `node` is in, or is itself: the nearest one. */
+export function bodyItemOf(grammar: GrammarBinding, node: ParserRuleContext): ParserRuleContext | undefined {
+    let item: ParserRuleContext | null = node;
+    while (item && !BODY_ITEM_RULES.has(grammar, item.ruleIndex)) item = item.parent;
+    return item ?? undefined;
+}
+
 /** The body that lists `item`. */
 export function bodyOf(grammar: GrammarBinding, item: ParserRuleContext): ParserRuleContext | undefined {
     const body = listedItem(grammar, item).parent;
@@ -166,13 +186,17 @@ export function itemSourceOf(grammar: GrammarBinding, item: ParserRuleContext): 
     return isParameter(grammar, usage) && !holdsBareThen(grammar, item) ? undefined : { usage };
 }
 
-/** Whether the parser left tokens of a body item unread before it recognized a usage or another member in it. */
+/**
+ * Whether the parser left tokens of a body item unread before it recognized a usage or another member in it. An error
+ * in a target succession written after the usage is not one of the usage.
+ */
 function isUnreadItem(grammar: GrammarBinding, item: ParserRuleContext): boolean {
     const pending = [item];
     for (const node of pending) {
         for (const child of node.children) {
             if (child instanceof ErrorNode && !isLoneThen(grammar, child)) return true;
-            if (child instanceof ParserRuleContext && USAGE_WRAPPER_RULES.has(grammar, child.ruleIndex)) pending.push(child);
+            if (child instanceof ParserRuleContext && USAGE_WRAPPER_RULES.has(grammar, child.ruleIndex)
+                && !isTargetSuccession(grammar, child)) pending.push(child);
         }
     }
     return false;

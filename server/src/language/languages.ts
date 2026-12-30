@@ -198,6 +198,8 @@ const SYSML_RULE_KINDS: RuleKinds = {
         [SysMLv2Parser.RULE_successionAsUsage, SysMLElementKind.SuccessionAsUsage],  // 250
         // A succession shorthand in an action body (`then a2;`, `if g then a2;`, `else a2;`, SysML 7.17.4, 7.17.5).
         [SysMLv2Parser.RULE_actionTargetSuccession, SysMLElementKind.SuccessionAsUsage], // 329
+        // The same shorthand after a state's entry action (`then s;`, `if g then s;`, SysML 7.18.2, 8.2.2.18.1).
+        [SysMLv2Parser.RULE_entryTransitionMember, SysMLElementKind.SuccessionAsUsage], // 340
         // A long conditional succession in an action body (`first a if g then b;`, SysML 7.17.5).
         [SysMLv2Parser.RULE_guardedSuccession, SysMLElementKind.SuccessionAsUsage],  // 333
         [SysMLv2Parser.RULE_actionUsage, SysMLElementKind.ActionUsage],             // 287

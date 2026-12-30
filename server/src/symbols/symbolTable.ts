@@ -10,7 +10,7 @@ import { ParseResult } from '../parser/parseDocument.js';
 import { contextToRange, tokenToRange } from '../parser/positionUtils.js';
 import { conjugatePrefixKeywords, escapedName, joinQualifiedName, joinReference, scanQualifiedNames, splitFeatureChain, splitQualifiedName, unquoteName as decodeName } from '../utils/identUtils.js';
 import { ElementRegistry, type RegistryElement, type RegistryRelationship } from './elementRegistry.js';
-import { bodyOf, hasDeclarationError, isReadUsage, itemSourceOf, occurrenceUsageOf, shorthandSourceOf, startsWithBareThen, UNREAD, type ShorthandSource } from './successionShorthand.js';
+import { bodyItemOf, bodyOf, hasDeclarationError, isReadUsage, isTargetSuccession, itemSourceOf, occurrenceUsageOf, shorthandSourceOf, startsWithBareThen, UNREAD, type ShorthandSource } from './successionShorthand.js';
 import { rejectedThen } from '../parser/thenShorthand.js';
 import { buildSymbolIndexes, NamespaceResolver, type SymbolIndexes } from './namespaceResolver.js';
 import { FilterExpr, ImportTarget, OwnedSpecialization, ReferenceChain, WrittenReferenceChain, KerMLElementKind, SysMLSymbol, type ControlFlow, displayName, isActionNode, isActionStep, isAnonymous, isDefinition, isFlow, isPayloadFeature, isUsage as isUsageKind, memberNamesOf, SysMLElementKind, isKerMLClassifier, isKerMLFeature, isType, kindLanguage, referenceSubsettingOf, verifyingCaseOf } from './sysmlElements.js';
@@ -1425,11 +1425,11 @@ export class SymbolTable {
     }
 
     /**
-     * Give a shorthand that names its target its ends (SysML 7.17.4, 7.17.5). `extractConnectorEnds` reads the names of
+     * Give a shorthand that names its target its ends (SysML 7.17.4, 7.17.5, 7.18.2). `extractConnectorEnds` reads the names of
      * one from an action node.
      */
     private relateNamedTarget(succession: SysMLSymbol, ctx: ParserRuleContext): void {
-        if (ctx.ruleIndex !== this.language.grammar.sysmlRule(SysMLv2Parser.RULE_actionTargetSuccession)) return;
+        if (!isTargetSuccession(this.language.grammar, ctx)) return;
         const found = this.knownSource(succession, ctx, this.targetSuccessionSource(ctx));
         const end = found && this.shorthandSourceEnd(found);
         const target = this.shorthandTarget(ctx);
@@ -1443,7 +1443,7 @@ export class SymbolTable {
      */
     private knownSource(succession: SysMLSymbol, shorthand: ParserRuleContext, found: ShorthandSource | typeof UNREAD | undefined): ShorthandSource | undefined {
         if (found) return found === UNREAD ? undefined : found;
-        const item = this.enclosingRule(shorthand, this.language.grammar.sysmlRule(SysMLv2Parser.RULE_actionBodyItem)) ?? shorthand;
+        const item = bodyItemOf(this.language.grammar, shorthand) ?? shorthand;
         const from = bodyOf(this.language.grammar, item)?.start?.tokenIndex ?? 0;
         const to = shorthand.start?.tokenIndex ?? 0;
         succession.lacksSource = !this.unreadTokens.get(succession.uri)?.some(index => index >= from && index <= to);
@@ -1461,7 +1461,7 @@ export class SymbolTable {
      */
     private targetSuccessionSource(succession: ParserRuleContext): ShorthandSource | typeof UNREAD | undefined {
         const g = this.language.grammar;
-        const item = this.enclosingRule(succession, g.sysmlRule(SysMLv2Parser.RULE_actionBodyItem));
+        const item = bodyItemOf(g, succession);
         if (!item) return undefined;
         const usage = occurrenceUsageOf(g, item);
         return itemSourceOf(g, item) ?? (usage && isReadUsage(g, usage) ? { usage } : shorthandSourceOf(g, item));
@@ -2570,7 +2570,7 @@ export class SymbolTable {
             const target = this.shorthandTarget(ctx);
             return source && target ? { ends: [source, target] } : undefined;
         }
-        if (ctx.ruleIndex === g.sysmlRule(SysMLv2Parser.RULE_actionTargetSuccession)) {
+        if (isTargetSuccession(g, ctx)) {
             const source = this.shorthandSourceNode(ctx);
             const target = this.shorthandTarget(ctx);
             return source && target ? { ends: [source, target] } : undefined;
@@ -2772,8 +2772,7 @@ export class SymbolTable {
     /** What the search of `successionShorthand.ts` finds for a shorthand, a bare `then` item or a target succession. */
     private sourceOfShorthand(shorthand: ParserRuleContext): ShorthandSource | undefined {
         const g = this.language.grammar;
-        const isTarget = shorthand.ruleIndex === g.sysmlRule(SysMLv2Parser.RULE_actionTargetSuccession);
-        const source = isTarget ? this.targetSuccessionSource(shorthand) : shorthandSourceOf(g, shorthand);
+        const source = isTargetSuccession(g, shorthand) ? this.targetSuccessionSource(shorthand) : shorthandSourceOf(g, shorthand);
         return source === UNREAD ? undefined : source;
     }
 
@@ -2877,17 +2876,9 @@ export class SymbolTable {
     private isSuccessionRule(ctx: ParserRuleContext): boolean {
         const g = this.language.grammar;
         return ctx.ruleIndex === g.sysmlRule(SysMLv2Parser.RULE_successionAsUsage)
-            || ctx.ruleIndex === g.sysmlRule(SysMLv2Parser.RULE_actionTargetSuccession)
+            || isTargetSuccession(g, ctx)
             || ctx.ruleIndex === g.sysmlRule(SysMLv2Parser.RULE_guardedSuccession)
             || this.isBareThenItem(ctx);
-    }
-
-    /** The nearest ancestor of `ctx`, itself included, of rule `ruleIndex`. */
-    private enclosingRule(ctx: ParserRuleContext, ruleIndex: number): ParserRuleContext | undefined {
-        for (let node: ParserRuleContext | null = ctx; node; node = node.parent instanceof ParserRuleContext ? node.parent : null) {
-            if (node.ruleIndex === ruleIndex) return node;
-        }
-        return undefined;
     }
 
     /** Whether the parser's error recovery left an error node anywhere below `ctx`. */

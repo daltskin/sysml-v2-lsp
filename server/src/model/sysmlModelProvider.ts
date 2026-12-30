@@ -709,8 +709,9 @@ export class SysMLModelProvider {
             return { name: nameText(reached), element: reached, member: member && isActionStep(member.kind) ? member : reached, isNode: true };
         }
         const isChain = (chain?.length ?? 0) > 1;
-        // The initial and final snapshots every action inherits are nodes by their names.
-        const own = member?.parentId === owner.symbolId ? member : undefined;
+        // An inherited step is a node too (SysML 7.17.2). The initial and final snapshots every action inherits are nodes
+        // by their names.
+        const own = member && (member.parentId === owner.symbolId || isActionStep(member.kind)) ? member : undefined;
         const name = isChain && own ? nameText(own) : end.name;
         return { name, element: own, member: own, isNode: name !== undefined && (!member || isChain || isActionStep(member.kind)) };
     }
@@ -1243,6 +1244,17 @@ export class SysMLModelProvider {
                 return { flow, from: endOf(flow.source, flow.sourceChain, ends.source), to: endOf(flow.target, flow.targetChain, ends.target) };
             });
 
+            // Decision nodes: only a parsed decision node has branches (a plain action is
+            // not a decision, whatever words its text holds).
+            const addDecision = (node: SysMLSymbol): void => {
+                decisions.push({
+                    ...nodeNameFields(node),
+                    condition: '',
+                    branches: this.decisionBranches(controlFlows.filter(({ from }) => from.element === node).map(({ flow }) => flow)),
+                    range: this.rangeToDTO(node.range),
+                });
+            };
+
             for (const child of children) {
                 const childText = this.getElementText(child, lines);
 
@@ -1271,16 +1283,7 @@ export class SysMLModelProvider {
                         subActions: subActions.length > 0 ? subActions : undefined,
                     });
 
-                    // Decision nodes: only a parsed decision node has branches (a plain action is
-                    // not a decision, whatever words its text holds).
-                    if (controlType === 'decision') {
-                        decisions.push({
-                            ...nodeNameFields(child),
-                            condition: '',
-                            branches: this.decisionBranches(controlFlows.filter(({ from }) => from.element === child).map(({ flow }) => flow)),
-                            range: this.rangeToDTO(child.range),
-                        });
-                    }
+                    if (controlType === 'decision') addDecision(child);
                 }
 
                 if (child.kind === SysMLElementKind.StateUsage ||
@@ -1338,14 +1341,17 @@ export class SysMLModelProvider {
             });
             this.startAndDoneFlows([...successions, ...successionFlows], children).forEach(addFlow);
 
-            // The other actions a succession reaches, inside a member of this action or of another kind (SysML 7.6.1, 7.17.1).
+            // The other nodes a succession reaches: inherited (SysML 7.17.2), or inside a member of this action or of another
+            // kind (SysML 7.6.1, 7.17.1).
             for (const node of reachedNodes.values()) {
                 if (actions.some(a => a.symbolId === node.symbolId)) continue;
+                const nodeType = CONTROL_NODE_TYPE.get(node.kind) ?? 'action';
+                if (nodeType === 'decision') addDecision(node);
                 actions.push({
-                    ...nameFields(node),
+                    ...nodeNameFields(node),
                     symbolId: node.symbolId,
-                    type: 'action',
-                    kind: 'action',
+                    type: nodeType,
+                    kind: nodeType,
                     isDefinition: false,
                     range: this.rangeToDTO(node.range),
                     parent: nameText(symbol),

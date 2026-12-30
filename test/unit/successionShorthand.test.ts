@@ -145,6 +145,31 @@ describe('then before an occurrence usage outside an action body (SysML 7.13.5)'
         expect(sourceErrors(text)).toEqual([]);
     });
 
+    it.each([
+        ['entry action i; then off;', ['i->off']],
+        ['entry action i; private then off;', ['i->off']],
+        ['entry action i; then off; then on;', ['i->off', 'i->on']],
+        ['entry action i { out attribute s : Boolean; } if not i.s then off; if i.s then on;', ['i->off', 'i->on']],
+        ['entry send G() to p; then off;', ['send->off']],
+        ['entry assign x := 1; then off;', ['assign->off']],
+        ['entry action i { in y = } then off;', ['i->off']],
+        ['entry action i; then off', ['i->off']],
+    ])('takes the entry action as the source of a then that names a state (SysML 7.18.2): %s', (entry, expected) => {
+        const text = `package P { item def G; part p; state def D { attribute x; ${entry} state off; state on; } }`;
+        const { symbols, relationships, ends } = modelOf(text);
+        expect(ends).toEqual(expected);
+        for (const { source, sourceId, target, targetId } of relationships) {
+            expect(symbols.find(s => s.symbolId === sourceId && (s.name || s.nodeName) === source), source).toBeDefined();
+            expect(targetId).toBe(named(symbols, target).symbolId);
+        }
+        expect(sourceErrors(text)).toEqual([]);
+    });
+
+    it('takes the entry action of its own state, not an action around that state', () => {
+        const text = 'package P { action def A { action a; state s { entry action i; then off; state off; } then action b; } }';
+        expect(modelOf(text).ends).toEqual(['i->off', 's->b']);
+    });
+
     it('is no class in the general Mermaid diagram', () => {
         const withThen = modelOf('package P { part def D { part a; then part b; } }').symbols;
         const { diagram, elementCount } = generateMermaidDiagram(withThen, withThen, 'general');
@@ -365,6 +390,25 @@ describe('then next to an action node with its own keyword (SysML 7.17.3, 7.17.4
         }
         expect(diagram.actions.filter(a => a.type === 'decision')).toHaveLength(2);
         expect(diagram.decisions.map(d => [d.name, d.branches.map(b => b.target)])).toEqual([['decide', ['b', 'c']], ['decide', ['e']]]);
+    });
+
+    it.each([
+        ['action x;', 'action'],
+        ['action x accept G;', 'action'],
+        ['decide x;', 'decision'],
+        ['merge x;', 'merge'],
+    ])('is a listed node of the diagram when it is inherited (SysML 7.17.2): %s', (inherited, type) => {
+        const text = `package P { item def G; action def B { ${inherited} } action def A :> B { action a; then x; } }`;
+        const diagram = diagramOf(text, 'A')!;
+        const { symbolId } = named(modelOf(text).symbols, 'x');
+        expect(diagram.actions.filter(a => a.name === 'x')).toMatchObject([{ type, symbolId }]);
+        expect(diagram.flows.find(f => f.from === 'a')).toMatchObject({ to: 'x', toId: symbolId });
+        expect(diagram.flows.find(f => f.from === 'x')).toMatchObject({ to: 'done', fromId: symbolId });
+    });
+
+    it('has the branches of an inherited decision that this action adds', () => {
+        const diagram = diagramOf('package P { action def B { decide d; } action def A :> B { action a; then d; action c; first d if true then c; } }', 'A')!;
+        expect(diagram.decisions).toMatchObject([{ name: 'd', branches: [{ condition: 'true', target: 'c' }] }]);
     });
 
     it('gives the action it is in a diagram, and has one for the actions in its own body', () => {

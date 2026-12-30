@@ -1016,6 +1016,16 @@ requirement def Safety { stakeholder : Owner; stakeholder regulator; }`;
             expect(result.diagram).toContain('stateDiagram');
         });
 
+        it.each([
+            ['state', 'package P { state def D { state off { entry assign x := 0; exit assign x := 1; } accept S then on; state on { entry assign x := 2; } accept S then off; } }'],
+            ['state', 'package P { state def D { state off { entry assign x := 0; } state on { entry send 1 to p; exit assign x := 2; } } }'],
+            ['state', 'package P { state def D { entry action initial; then off; state off; } }'],
+            ['sequence', 'occurrence def O { part a; then part b; }'],
+            ['activity', 'package P { action def A { send 1 to p; accept S; } }'],
+        ])('should count an action node or a succession as a step of an action only, for the %s view of %s', (diagramType, code) => {
+            expect(handlePreview(ctx, { code }).diagramType).toBe(diagramType);
+        });
+
         it('should render nested states and parsed transition edges (issue #84)', () => {
             const stateModel = `package Demo {
     state def Machine {

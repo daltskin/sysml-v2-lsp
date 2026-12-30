@@ -255,8 +255,17 @@ function emitStyleDirectives(
  * Infer the best diagram type from the symbols present.
  * Priority: if actions dominate → activity; if states dominate → state;
  * otherwise → general view.
+ *
+ * An action node or a succession counts as a step of an action only. Any other one, such as a state's entry action
+ * or the succession to its first state (SysML 7.18.2), belongs to the view of its owner.
  */
-export function inferDiagramType(symbols: SysMLSymbol[]): DiagramType {
+export function inferDiagramType(shown: SysMLSymbol[]): DiagramType {
+    const byId = new Map(shown.map(s => [s.symbolId, s]));
+    const isStepOfAnother = (s: SysMLSymbol): boolean => {
+        const owner = s.parentId === undefined ? undefined : byId.get(s.parentId);
+        return owner !== undefined && owner.kind !== SysMLElementKind.ActionDef && !isActionLike(owner.kind);
+    };
+    const symbols = shown.filter(s => !((isActionNode(s.kind) || isSuccession(s.kind)) && isStepOfAnother(s)));
     const kinds = new Map<SysMLElementKind | KerMLElementKind, number>();
     for (const s of symbols) {
         kinds.set(s.kind, (kinds.get(s.kind) ?? 0) + 1);
