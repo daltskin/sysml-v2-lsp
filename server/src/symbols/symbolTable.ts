@@ -13,7 +13,7 @@ import { ElementRegistry, type RegistryElement, type RegistryRelationship } from
 import { bodyItemOf, bodyOf, hasDeclarationError, isReadUsage, isTargetSuccession, itemSourceOf, occurrenceUsageOf, shorthandSourceOf, startsWithBareThen, UNREAD, type ShorthandSource } from './successionShorthand.js';
 import { rejectedThen } from '../parser/thenShorthand.js';
 import { buildSymbolIndexes, NamespaceResolver, type SymbolIndexes } from './namespaceResolver.js';
-import { FilterExpr, ImportTarget, OwnedSpecialization, ReferenceChain, WrittenReferenceChain, KerMLElementKind, SysMLSymbol, type ControlFlow, displayName, isActionNode, isActionStep, isAnonymous, isDefinition, isFlow, isPayloadFeature, isUsage as isUsageKind, memberNamesOf, SysMLElementKind, isKerMLClassifier, isKerMLFeature, isType, kindLanguage, referenceSubsettingOf, verifyingCaseOf } from './sysmlElements.js';
+import { FilterExpr, ImportTarget, OwnedSpecialization, ReferenceChain, WrittenReferenceChain, KerMLElementKind, SysMLSymbol, type ControlFlow, displayName, isActionStep, isAnonymous, isDefinition, isFlow, isPayloadFeature, isUsage as isUsageKind, memberNamesOf, SysMLElementKind, isKerMLClassifier, isKerMLFeature, isType, kindLanguage, referenceSubsettingOf, verifyingCaseOf } from './sysmlElements.js';
 
 /** The ends of a succession, as the elements declared next to it, or as the names it gives them (`SymbolTable.shorthandEndsOf`). */
 export interface ShorthandEnds {
@@ -1036,7 +1036,7 @@ export class SymbolTable {
 
     /**
      * The action a succession end reaches, from its owning action `owner` by ID (SysML 7.6.1): the element a
-     * qualified name or feature chain such as `p.q` resolves to, when that element is an action usage. A single
+     * qualified name or feature chain such as `p.q` resolves to, when that element is an action usage of any kind. A single
      * name, an unresolved chain, or a chain to another kind of feature (a port, say) gives none.
      */
     actionAtEnd(owner: SysMLSymbol, chain: ReferenceChain | undefined): SysMLSymbol | undefined {
@@ -1045,12 +1045,13 @@ export class SymbolTable {
         if (first.global || first.names.length !== 1) return undefined;
         const indexes = this.getIndexes();
         // The first segment is a member of the owner, each later one a feature of the one before (SysML 7.6.1).
-        let node = this.resolver.resolveNameIn(owner, first.names[0], indexes);
+        let node = this.memberAtEnd(owner, [first]);
         for (const link of rest) {
             if (!node || link.global || link.names.length !== 1) return undefined;
-            node = this.resolver.resolveFeatureReference(node, link.names[0], indexes).symbol;
+            const feature = this.resolver.resolveFeatureReference(node, link.names[0], indexes).symbol;
+            node = feature && this.resolver.aliasedElementOf(feature, indexes).symbol;
         }
-        return node && (node.kind === SysMLElementKind.ActionUsage || node.kind === SysMLElementKind.PerformActionUsage || isActionNode(node.kind)) ? node : undefined;
+        return node && isActionStep(node.kind) ? node : undefined;
     }
 
     /**
@@ -1484,9 +1485,10 @@ export class SymbolTable {
     }
 
     /**
-     * The IDs of the elements the succession of a `then` before a declaration relates (SysML 7.13.5, 7.17.4): its
-     * declared ends, and a source named by a `first` item as that name resolves. An end without an element, or
-     * whose name doesn't resolve to one feature, has none. Undefined for any other succession.
+     * The IDs of the elements a succession shorthand relates, one before a declaration or one that names its target
+     * (SysML 7.13.5, 7.17.4, 7.17.5, 7.18.2): its declared ends, and a target, or the source a `first` item gives, as
+     * its name resolves. An end without an element, or whose name doesn't resolve to one feature, has none. Undefined
+     * for a succession that writes both ends.
      */
     shorthandEndIdsOf(succession: SysMLSymbol): { sourceId?: string; targetId?: string } | undefined {
         const ends = this.shorthandEnds.get(succession);
@@ -1497,7 +1499,7 @@ export class SymbolTable {
         return { sourceId: idOf(ends.sourceChain, ends.source), targetId: idOf(ends.targetChain, ends.target) };
     }
 
-    /** The ends of a succession shorthand (SysML 7.13.5, 7.17.4, 7.17.5); undefined for any other succession. */
+    /** The ends of a succession shorthand (SysML 7.13.5, 7.17.4, 7.17.5, 7.18.2); undefined for any other succession. */
     shorthandEndsOf(succession: SysMLSymbol): ShorthandEnds | undefined {
         return this.shorthandEnds.get(succession);
     }
@@ -1511,16 +1513,47 @@ export class SymbolTable {
         };
     }
 
+    /**
+     * The elements a control flow of `owner` relates, however its succession writes them: next to it, or by a name, an
+     * alias or a feature chain, which gives the action it reaches, else the member it starts with (SysML 7.5.2, 7.6.1).
+     * None for an end that resolves to no element.
+     */
+    elementsAtFlowEnds(owner: SysMLSymbol, flow: ControlFlow): Pick<ShorthandEnds, 'source' | 'target'> {
+        const { source, target } = this.flowEndsOf(flow);
+        const elementAt = (chain: ReferenceChain | undefined) => this.actionAtEnd(owner, chain) ?? this.memberAtEnd(owner, chain);
+        return { source: source ?? elementAt(flow.sourceChain), target: target ?? elementAt(flow.targetChain) };
+    }
+
     /** Whether a succession orders the steps of the action that lists it, not those of a loop or an if action in it (SysML 7.17.11, 7.17.12). */
     isStepOfOwner(succession: SysMLSymbol): boolean {
         return !this.structuredSuccessions.has(succession);
     }
 
-    /** The member of `owner` a succession end names, by the first name of its chain (SysML 7.6.1). */
+    /** The member of `owner` a succession end names, by the first name of its chain (SysML 7.6.1): for an alias, its element (SysML 7.5.2). */
     memberAtEnd(owner: SysMLSymbol, chain: ReferenceChain | undefined): SysMLSymbol | undefined {
         const first = chain?.[0];
-        return first && !first.global && first.names.length === 1
-            ? this.resolver.resolveNameIn(owner, first.names[0], this.getIndexes()) : undefined;
+        if (!first || first.global || first.names.length !== 1) return undefined;
+        const indexes = this.getIndexes();
+        const member = this.resolver.resolveNameIn(owner, first.names[0], indexes);
+        return member && this.resolver.aliasedElementOf(member, indexes).symbol;
+    }
+
+    /** The types `type` inherits from, directly or indirectly, each once (SysML 7.6.1); none of a library package. */
+    inheritedTypesOf(type: SysMLSymbol): SysMLSymbol[] {
+        const indexes = this.getIndexes();
+        const reached = new Set<SysMLSymbol>([type]);
+        for (const current of reached) {
+            for (const general of this.resolver.generalsOf(current, indexes)) {
+                if (!this.isInLibraryPackage(general)) reached.add(general);
+            }
+        }
+        reached.delete(type);
+        return [...reached];
+    }
+
+    /** The `symbolId` of a feature, and those of the features it redefines, directly or indirectly (SysML 7.6.1). */
+    redefinitionIdsOf(feature: SysMLSymbol): string[] {
+        return [...this.resolver.allRedefinedFeaturesOf(feature, this.getIndexes())].map(redefined => redefined.symbolId);
     }
 
     /**
@@ -2260,13 +2293,14 @@ export class SymbolTable {
                     node,
                     this.language.grammar.kermlRule(KerMLParser.RULE_ownedReferenceSubsetting),
                 );
-                addFlow(source, target, this.guardText(node), true);
+                const [sourceChain, targetChain] = this.extractEndChains(node);
+                addFlow(source, target, this.guardText(node), true, { sourceChain, targetChain });
                 return;
             }
 
             if (node.ruleIndex === this.language.grammar.sysmlRule(SysMLv2Parser.RULE_actionBodyItem)) {
                 const bare = this.bareThenFlow(node);
-                if (bare) addFlow(bare.source, bare.target, undefined, false, {}, bare.usages);
+                if (bare) addFlow(bare.source, bare.target, undefined, false, { sourceChain: this.shorthandSourceChain(node) }, bare.usages);
             }
 
             // A shorthand succession (SysML 7.17.4, 7.17.5): its source comes from the body's order, its target from its connector end.
@@ -2276,7 +2310,7 @@ export class SymbolTable {
                 const usages = { source: this.shorthandSourceUsage(node) };
                 const branch = this.childRule(node, this.language.grammar.sysmlRule(SysMLv2Parser.RULE_guardedTargetSuccession)) !== undefined
                     || this.childRule(node, this.language.grammar.sysmlRule(SysMLv2Parser.RULE_defaultTargetSuccession)) !== undefined;
-                addFlow(source, target, this.guardText(node), branch, { targetChain: this.shorthandTargetChain(node) }, usages);
+                addFlow(source, target, this.guardText(node), branch, { sourceChain: this.shorthandSourceChain(node), targetChain: this.shorthandTargetChain(node) }, usages);
                 return;
             }
 
@@ -2780,6 +2814,12 @@ export class SymbolTable {
     private shorthandSourceUsage(shorthand: ParserRuleContext): ParserRuleContext | undefined {
         const source = this.sourceOfShorthand(shorthand);
         return source && 'usage' in source ? source.usage : undefined;
+    }
+
+    /** The reference a shorthand's source is named by, where a `first` item gives it. */
+    private shorthandSourceChain(shorthand: ParserRuleContext): ReferenceChain | undefined {
+        const source = this.sourceOfShorthand(shorthand);
+        return source && 'reference' in source ? this.referenceChainOf(source.reference.getText()) : undefined;
     }
 
     /**

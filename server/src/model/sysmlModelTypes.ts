@@ -320,8 +320,8 @@ export interface RelationshipDTO {
 
     /**
      * `symbolId` of the source element, when the source is the element declaring the relationship, and
-     * for a succession written as `then` before the declaration of its target (SysML 7.13.5), whose
-     * `targetId` is the `symbolId` of that declaration.
+     * for a succession shorthand, a `then` before the declaration of its target or before its name
+     * (SysML 7.13.5, 7.17.4), whose `targetId` is the `symbolId` of that target.
      */
     sourceId?: string;
 

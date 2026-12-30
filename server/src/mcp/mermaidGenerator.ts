@@ -7,7 +7,7 @@
  */
 
 import type { ControlFlow, SysMLSymbol } from '../symbols/sysmlElements.js';
-import { KerMLElementKind, displayName, isActionNode, isAnonymous, isDefinition, isSuccession, memberNamesOf, nameText, SysMLElementKind } from '../symbols/sysmlElements.js';
+import { KerMLElementKind, displayName, isActionNode, isActionStep, isAnonymous, isDefinition, isSuccession, memberNamesOf, nameText, SysMLElementKind } from '../symbols/sysmlElements.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -251,21 +251,29 @@ function emitStyleDirectives(
 // Diagram Type Auto-Detection
 // ---------------------------------------------------------------------------
 
+const STATE_KINDS: ReadonlySet<SysMLElementKind | KerMLElementKind> = new Set([
+    SysMLElementKind.StateDef, SysMLElementKind.StateUsage, SysMLElementKind.ExhibitStateUsage,
+]);
+
 /**
  * Infer the best diagram type from the symbols present.
  * Priority: if actions dominate → activity; if states dominate → state;
  * otherwise → general view.
  *
- * An action node or a succession counts as a step of an action only. Any other one, such as a state's entry action
- * or the succession to its first state (SysML 7.18.2), belongs to the view of its owner.
+ * An action node or a succession counts as a step of an action only. Any other one, such as the succession to the
+ * first state, belongs to the view of its owner. So do the entry, do and exit actions of a
+ * state that have no steps of their own (SysML 7.18.2).
  */
 export function inferDiagramType(shown: SysMLSymbol[]): DiagramType {
     const byId = new Map(shown.map(s => [s.symbolId, s]));
-    const isStepOfAnother = (s: SysMLSymbol): boolean => {
+    const owners = new Set(shown.map(s => s.parentId));
+    const isPartOfOwnersView = (s: SysMLSymbol): boolean => {
         const owner = s.parentId === undefined ? undefined : byId.get(s.parentId);
-        return owner !== undefined && owner.kind !== SysMLElementKind.ActionDef && !isActionLike(owner.kind);
+        if (!owner) return false;
+        if (s.kind === SysMLElementKind.PerformActionUsage) return STATE_KINDS.has(owner.kind) && !owners.has(s.symbolId);
+        return (isActionNode(s.kind) || isSuccession(s.kind)) && owner.kind !== SysMLElementKind.ActionDef && !isActionLike(owner.kind);
     };
-    const symbols = shown.filter(s => !((isActionNode(s.kind) || isSuccession(s.kind)) && isStepOfAnother(s)));
+    const symbols = shown.filter(s => !isPartOfOwnersView(s));
     const kinds = new Map<SysMLElementKind | KerMLElementKind, number>();
     for (const s of symbols) {
         kinds.set(s.kind, (kinds.get(s.kind) ?? 0) + 1);
@@ -474,8 +482,8 @@ function generateGeneralView(symbols: SysMLSymbol[], lookup: SymbolLookup): Merm
 // Activity → Mermaid flowchart
 // ---------------------------------------------------------------------------
 
-/** The elements a control flow relates, where its succession doesn't name them. */
-export type FlowEndLookup = (flow: ControlFlow) => { source?: SysMLSymbol; target?: SysMLSymbol };
+/** The elements a control flow of an action relates, where they resolve. */
+export type FlowEndLookup = (owner: SysMLSymbol, flow: ControlFlow) => { source?: SysMLSymbol; target?: SysMLSymbol };
 
 /** Whether a symbol kind is an action or an action node with a keyword of its own (both flow in the activity view). */
 function isActionLike(kind: SysMLElementKind | KerMLElementKind): boolean {
@@ -530,6 +538,9 @@ function generateActivityView(symbols: SysMLSymbol[], lookup: SymbolLookup, flow
     // Build parent→children index (sym.children is not populated by the parser)
     const childrenOf = buildChildrenIndex([...lookup.byId.values()]);
 
+    // The symbol IDs of the actions rendered inside a subgraph
+    const drawn = new Set<string>();
+
     // Render action definitions as subgraphs with their child actions
     for (const def of actionDefs) {
         const defId = nodeId(def);
@@ -543,38 +554,32 @@ function generateActivityView(symbols: SysMLSymbol[], lookup: SymbolLookup, flow
             const actionId = nodeId(action);
             const { line, styleKind } = actionNodeDecl(actionId, action, '        ');
             lines.push(line);
+            drawn.add(action.symbolId);
             nodeStyles.set(actionId, styleKind);
             elementCount++;
         }
 
-        // A succession end may name an action by its name or its short name
-        // (KerML 8.2.3.5.3, `memberName` and `memberShortName`).
-        const childByName = new Map(childActions.flatMap(
-            action => memberNamesOf(action).map(name => [name, action] as const),
-        ));
-        const declaredEndpoints = new Set(childActions.flatMap(memberNamesOf));
-        const childById = new Map(childActions.map(action => [action.symbolId, action]));
+        // The node of a flow's end, drawn once. An element is told apart by its ID; one declared outside `def`, such as an
+        // inherited step, gets a node of its own in this diagram. A name that resolves to no element is a node by its
+        // name. An element that is no action is none (SysML 7.17.1).
+        const nodeOfEnd = (name: string, element: SysMLSymbol | undefined): string | undefined => {
+            if (element && !isActionStep(element.kind)) return undefined;
+            const isOwned = element !== undefined && isOwnedBy(element, def, lookup);
+            const id = !element ? safeId(`${nodeKey(def)}::${name}`) : isOwned ? nodeId(element) : safeId(`${nodeKey(def)}::${nodeKey(element)}`);
+            if (element && isOwned) drawn.add(element.symbolId);
+            if (nodeStyles.has(id)) return id;
+            const shape = name === 'start' ? `((${escapeLabel(name)}))` : name === 'done' ? `(((${escapeLabel(name)})))` : `["▶ ${escapeLabel(name)}"]`;
+            const { line, styleKind } = element ? actionNodeDecl(id, element, '        ') : { line: `        ${id}${shape}`, styleKind: 'ActionUsage' };
+            lines.push(line);
+            nodeStyles.set(id, styleKind);
+            elementCount++;
+            return id;
+        };
         for (const flow of def.controlFlows ?? []) {
-            // The element of an end tells unnamed nodes apart; an end written as a name is found by it.
-            const ends = flowEnds?.(flow);
-            const source = (ends?.source && childById.get(ends.source.symbolId)) ?? childByName.get(flow.source);
-            const target = (ends?.target && childById.get(ends.target.symbolId)) ?? childByName.get(flow.target);
-            for (const [endpoint, element] of [[flow.source, source], [flow.target, target]] as const) {
-                if (element || declaredEndpoints.has(endpoint)) continue;
-                const endpointId = safeId(`${nodeKey(def)}::${endpoint}`);
-                const shape = endpoint === 'start'
-                    ? `((${escapeLabel(endpoint)}))`
-                    : endpoint === 'done'
-                        ? `(((${escapeLabel(endpoint)})))`
-                        : `["▶ ${escapeLabel(endpoint)}"]`;
-                lines.push(`        ${endpointId}${shape}`);
-                nodeStyles.set(endpointId, 'ActionUsage');
-                declaredEndpoints.add(endpoint);
-                elementCount++;
-            }
-
-            const sourceId = source ? nodeId(source) : safeId(`${nodeKey(def)}::${flow.source}`);
-            const targetId = target ? nodeId(target) : safeId(`${nodeKey(def)}::${flow.target}`);
+            const ends = flowEnds?.(def, flow);
+            const sourceId = nodeOfEnd(flow.source, ends?.source);
+            const targetId = nodeOfEnd(flow.target, ends?.target);
+            if (sourceId === undefined || targetId === undefined) continue;
             const guard = flow.guard ? `|"${escapeLabel(flow.guard)}"|` : '';
             lines.push(`        ${sourceId} -->${guard} ${targetId}`);
         }
@@ -584,9 +589,7 @@ function generateActivityView(symbols: SysMLSymbol[], lookup: SymbolLookup, flow
 
     // Standalone actions (not part of a def)
     for (const action of actions) {
-        if (actionDefs.some(d => d.symbolId === action.parentId)) {
-            continue; // Already rendered inside a subgraph
-        }
+        if (drawn.has(action.symbolId)) continue; // Already rendered inside a subgraph
         const actionId = nodeId(action);
         const typeStr = action.name && action.typeNames.length > 0 ? `\\n: ${action.typeNames[0]}` : '';
         const { line, styleKind } = actionNodeDecl(actionId, action, '    ', typeStr);
@@ -1074,7 +1077,7 @@ function generateUseCaseView(symbols: SysMLSymbol[], lookup: SymbolLookup): Merm
  * @param symbols    The symbols to visualise
  * @param allSymbols All symbols in the symbol table (for cross-reference lookup)
  * @param diagramType  Optional override; auto-detected if omitted
- * @param flowEnds   The elements a control flow relates (`SymbolTable.flowEndsOf`); without it, its ends are found by name
+ * @param flowEnds   The elements a control flow relates (`SymbolTable.elementsAtFlowEnds`); without it, its ends are nodes by their names
  */
 export function generateMermaidDiagram(
     symbols: SysMLSymbol[],

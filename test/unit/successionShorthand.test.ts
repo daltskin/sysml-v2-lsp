@@ -149,8 +149,8 @@ describe('then before an occurrence usage outside an action body (SysML 7.13.5)'
         ['entry action i; then off;', ['i->off']],
         ['entry action i; private then off;', ['i->off']],
         ['entry action i; then off; then on;', ['i->off', 'i->on']],
-        ['entry action i { out attribute s : Boolean; } if not i.s then off; if i.s then on;', ['i->off', 'i->on']],
-        ['entry send G() to p; then off;', ['send->off']],
+        ['entry action i { out attribute s : ScalarValues::Boolean; } if not i.s then off; if i.s then on;', ['i->off', 'i->on']],
+        ['entry send new G() to p; then off;', ['send->off']],
         ['entry assign x := 1; then off;', ['assign->off']],
         ['entry action i { in y = } then off;', ['i->off']],
         ['entry action i; then off', ['i->off']],
@@ -404,6 +404,64 @@ describe('then next to an action node with its own keyword (SysML 7.17.3, 7.17.4
         expect(diagram.actions.filter(a => a.name === 'x')).toMatchObject([{ type, symbolId }]);
         expect(diagram.flows.find(f => f.from === 'a')).toMatchObject({ to: 'x', toId: symbolId });
         expect(diagram.flows.find(f => f.from === 'x')).toMatchObject({ to: 'done', fromId: symbolId });
+    });
+
+    it.each([
+        ['action a; then z; action b; alias z for b;', ['a->b', 'start->a', 'b->done']],
+        ['action a; first a then z; action b; alias z for b;', ['a->b', 'start->a', 'b->done']],
+        ['action a; alias z for a; first z; then b; action b;', ['a->b', 'start->a', 'b->done']],
+        ["action a; then 'my z'; action b; alias 'my z' for b;", ['a->b', 'start->a', 'b->done']],
+        ['action a { action n; } alias z for a; action b; first z.n then b;', ['n->b', 'start->a', 'b->done']],
+        ['action a { action n; alias y for n; } action b; first a.y then b;', ['n->b', 'start->a', 'b->done']],
+        ['part p; action a; then z; alias z for p;', []],
+    ])('is the element of an alias that a succession names (SysML 7.5.2): %s', (body, expected) => {
+        const diagram = diagramOf(`package P { action def A { ${body} } }`, 'A')!;
+        expect(diagram.flows.map(f => `${f.from}->${f.to}`)).toEqual(expected);
+        const nodes = new Map(diagram.actions.map(a => [a.symbolId, a.name]));
+        for (const { from, fromId, to, toId } of diagram.flows) {
+            if (from !== 'start') expect(nodes.get(fromId)).toBe(from);
+            if (to !== 'done') expect(nodes.get(toId)).toBe(to);
+        }
+    });
+
+    it('is the target of a decision branch that names its alias', () => {
+        const diagram = diagramOf('package P { action def A { attribute g : ScalarValues::Boolean; action a; then decide; if g then z; else b; action b; alias z for a; } }', 'A')!;
+        expect(diagram.decisions[0].branches).toEqual([{ condition: 'g', target: 'a' }, { condition: 'else', target: 'b' }]);
+        expect(diagram.flows.map(f => `${f.from}->${f.to}`)).toEqual(['a->decide', 'decide->a', 'decide->b', 'b->done']);
+    });
+
+    it.each([
+        ['action def E :> B { action c; then i; }', ['c->i', 'start->c']],
+        ['action def E :> B { action c; then r; }', ['c->r', 'start->c', 'r->done']],
+        ['action def E :> B { first r then s; action s; }', ['r->s', 's->done']],
+        ['action def E :> B { action c; then action :>> i; }', ['c->i', 'start->c']],
+        ['action def E :> B { action c; then action j :>> i; }', ['c->j', 'start->c']],
+        ['action def M :> B { action :>> i; } action def E :> M { action c; then i; }', ['c->i', 'start->c']],
+        ['action E : B { action c; then i; }', ['c->i', 'start->c']],
+        ['part p { perform action E : B { action c; then i; } }', ['c->i', 'start->c']],
+    ])('gets a start or done flow only if no inherited succession reaches or leaves it (SysML 7.17.2): %s', (extension, expected) => {
+        expect(diagramOf(`package P { action def B { action i; then action r; } ${extension} }`, 'E')!.flows.map(f => `${f.from}->${f.to}`)).toEqual(expected);
+    });
+
+    it('keeps its done flow when the inherited succession leads to done', () => {
+        const text = 'package P { action def B { action i; then done; } action def E :> B { action c; then i; } }';
+        expect(diagramOf(text, 'E')!.flows.map(f => `${f.from}->${f.to}`)).toEqual(['c->i', 'start->c', 'i->done']);
+    });
+
+    it('ends for actions that specialize each other in a cycle', () => {
+        const text = 'package P { action def X :> Z { action a; then b; } action def Y :> X { action b; then c; } action def Z :> Y { action c; then a; } }';
+        expect(flowsOf(text)).toContain('a->b');
+    });
+
+    it.each([
+        ['action k;', ['k->b', 'start->k', 'b->done']],
+        ['state k;', ['k->b', 'start->k', 'b->done']],
+        ['calc k;', ['k->b', 'start->k', 'b->done']],
+        ['port k;', []],
+    ])('is a node when a succession reaches it inside a part, which is none itself: %s', (member, expected) => {
+        const diagram = diagramOf(`package P { action def A { part w { ${member} } action b; first w.k then b; } }`, 'A')!;
+        expect(diagram.flows.map(f => `${f.from}->${f.to}`)).toEqual(expected);
+        expect(diagram.actions.map(a => a.name)).not.toContain('w');
     });
 
     it('has the branches of an inherited decision that this action adds', () => {

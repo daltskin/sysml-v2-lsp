@@ -13,15 +13,18 @@
 
 - A `then` before an occurrence usage outside an action body, or before a part, event or other structure usage in one, gets a `succession` symbol and relationship (SysML 7.13.5).
 - A `then` that names a state after an entry action gets a `succession` symbol and relationship (SysML 7.18.2).
-- The `succession` relationship of a `then` before a declaration has the `sourceId` and `targetId` of its ends, in action bodies too.
+- The `succession` relationship of a `then`, before a declaration or before a name, has the `sourceId` and `targetId` of its ends, in action bodies too.
 - The source of a `then` in an action body is the nearest occurrence usage before it, also when that is no action (SysML 7.17.4). Departure: parameters, transitions, and flows with a source and a target, are skipped.
 - A `then` after an item with a syntax error that may declare its source gets no relationship, instead of one from an earlier usage.
-- `activityDiagrams` has flows only between action and control nodes; an action whose succession leads to another usage gets no start or done flow in its place.
+- `activityDiagrams` has flows only between action and control nodes, so none from or to a part or its port; an action whose succession leads to another usage gets no start or done flow in its place.
 - `activityDiagrams` lists an inherited action that a succession reaches, and its flows have its ID (SysML 7.17.2).
+- An end of a flow in `activityDiagrams` that is written as an alias is the action it is for (SysML 7.5.2).
+- An inherited action in `activityDiagrams` gets no start or done flow when an inherited succession reaches or leaves it (SysML 7.17.2).
 - An unnamed decision in `activityDiagrams` has its `symbolId` and its own range, and each one its own node and branches.
-- The MCP activity diagram draws two unnamed control nodes of one kind as two nodes.
+- The MCP activity diagram draws each action that a succession relates once, told apart by its ID: also one without a name, named by an alias, or inside another action.
 - What an accept or send action declares, such as its payload, belongs to that action, no longer to the action around it.
 - The general Mermaid diagram no longer draws a succession as a class.
+- The MCP `preview` tool counts the new action nodes when it picks a diagram type, but not the entry, do and exit actions of a state that have no steps of their own.
 - A succession shorthand in the body of a private or protected action no longer reports that action's `visibility` as its own.
 
 ## [0.53.1]

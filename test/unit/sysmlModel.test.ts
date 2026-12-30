@@ -6125,7 +6125,7 @@ package P {
             expect(diagram.flows.some(f => f.from === 'p')).toBe(false);
         });
 
-        it('keeps the part as the flow node of a port end `p.o`, as a port flows as its part (SysML 8.2.2.13.3)', async () => {
+        it('gives no flow from a port end `p.o`, as neither the port nor its part is an action (SysML 7.17.1)', async () => {
             const model = await getModelForText(`
 package P {
     action def A {
@@ -6136,8 +6136,8 @@ package P {
 }
 `, ['activityDiagrams']);
             const diagram = model.activityDiagrams!.find(d => d.name === 'A')!;
-            expect(diagram.flows.map(f => `${f.from}->${f.to}`)).toContain('p->a2');
-            expect(diagram.actions.some(a => a.name === 'o')).toBe(false);
+            expect(diagram.flows).toEqual([]);
+            expect(diagram.actions.map(a => a.name)).toEqual(['a2']);
         });
     });
 

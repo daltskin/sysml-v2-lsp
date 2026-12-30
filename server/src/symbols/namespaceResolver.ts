@@ -1405,7 +1405,7 @@ export class NamespaceResolver {
      * its own redefinitions only (KerML 8.3.3.1.10 `allRedefinedFeaturesOf`,
      * from `Feature::allRedefinedFeatures`, which reads `ownedRedefinition`).
      */
-    private allRedefinedFeaturesOf(feature: SysMLSymbol, indexes: SymbolIndexes): Set<SysMLSymbol> {
+    allRedefinedFeaturesOf(feature: SysMLSymbol, indexes: SymbolIndexes): Set<SysMLSymbol> {
         const all = new Set<SysMLSymbol>([feature]);
         for (const current of all) {
             const owner = ownerOf(current, indexes);
