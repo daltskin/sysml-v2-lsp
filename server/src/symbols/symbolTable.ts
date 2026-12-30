@@ -953,7 +953,7 @@ export class SymbolTable {
      * The IDs of the elements a metadata usage annotates (SysML 7.27.2): each element of its `about` list,
      * resolved by ID from the namespace that owns the usage, not from inside it, in order; an `about`
      * name that resolves to no element gives none. Without an `about` clause, its owner (the root namespace
-     * has none); with a malformed clause, no element.
+     * has none); with a malformed clause, or an owner that is no element here, no element.
      */
     annotatedElementIdsOf(symbol: SysMLSymbol): string[] {
         if (symbol.kind !== SysMLElementKind.MetadataUsage) return [];
@@ -965,7 +965,7 @@ export class SymbolTable {
                 kind: 'referenceSubsetting',
                 ownerId: symbol.symbolId,
                 sourceId: symbol.symbolId,
-                target: chain.map(segment => segment.names.join('::')).join('.'),
+                target: chain.map(segment => joinQualifiedName(segment.names)).join('.'),
                 chain,
                 declarations: [{ uri: symbol.uri, range: symbol.range }],
             };
@@ -1339,7 +1339,7 @@ export class SymbolTable {
         uri: string,
         owner: SysMLSymbol | undefined,
     ): void {
-        if (this.isMetadataDefinitionInKerML(ctx)) return;
+        if (this.isMetadataDefinitionInKerML(ctx) || this.isMetadataUsageOfUnreportedRelationship(ctx)) return;
         const ruleName = this.getRuleName(ctx);
 
         // Try to extract a symbol from this context
@@ -1554,7 +1554,7 @@ export class SymbolTable {
             return undefined;
         }
 
-        // A body usage made of what error recovery left (`:>> ;`, the `Integer;` after a skipped `meta`) was never declared.
+        // A body usage made of what error recovery left was never declared.
         if (ctx.ruleIndex === this.language.grammar.sysmlRule(SysMLv2Parser.RULE_metadataBodyUsage) && this.isRecoveredMetadataBodyUsage(ctx)) {
             return undefined;
         }
@@ -1755,14 +1755,96 @@ export class SymbolTable {
     }
 
     /**
-     * Whether `ctx`, a `MetadataBodyUsage` (SysML 8.2.2.27), is no declaration of its own: it follows tokens the
-     * parser skipped, or its redefinition (the feature it is named after, KerML 8.3.3.3.4) is missing or broken.
+     * The body `ctx` is written in, when the construct that body belongs to declares no element here: a dependency,
+     * an import, a control node without a symbol. The nearest element around `ctx` is then not its owner. Decided by
+     * the bodies between them, so it holds for every such construct, and ends for one once it declares an element.
+     */
+    private bodyWithoutElement(ctx: ParserRuleContext): ParserRuleContext | undefined {
+        const g = this.language.grammar;
+        let body: ParserRuleContext | undefined;
+        for (let node = ctx.parent; node; node = node.parent) {
+            if (this.language.declaresElement(node.ruleIndex)) return undefined;
+            if (g.token(node, g.kermlToken(KerMLLexer.LBRACE)) === null) continue;
+            if (body) return body;
+            body = node;
+        }
+        return body;
+    }
+
+    /**
+     * Whether `ctx` is a metadata usage in the body of a relationship that is no element here: a dependency, an
+     * import, an expose, a `first` (SysML 8.2.2.2 `RelationshipBody`). The usage is owned by that relationship
+     * (KerML 8.3.2.3.3), so it is no member of the namespace around it, and gets no symbol either.
+     */
+    private isMetadataUsageOfUnreportedRelationship(ctx: ParserRuleContext): boolean {
+        return this.language.kindOf(ctx.ruleIndex) === SysMLElementKind.MetadataUsage
+            && this.bodyWithoutElement(ctx)?.ruleIndex === this.language.grammar.kermlRule(KerMLParser.RULE_relationshipBody);
+    }
+
+    /**
+     * Whether `ctx`, a `MetadataBodyUsage` (SysML 8.2.2.27), is no declaration of its own: it is the rest of the
+     * member before it, or its redefinition (the feature it is named after, KerML 8.3.3.3.4) is missing or broken.
      * Only its own redefinition is read: an error in its body or value leaves the declaration valid.
      */
     private isRecoveredMetadataBodyUsage(ctx: ParserRuleContext): boolean {
-        if (this.followsSkippedTokens(ctx)) return true;
+        if (this.continuesSkippedTokens(ctx) || this.isUnreadValueOfPreviousUsage(ctx)) return true;
         const redefinition = this.findOwnHeaderRule(ctx, this.language.grammar.kermlRule(KerMLParser.RULE_ownedRedefinition));
-        return !redefinition || redefinition.getText() === '' || this.hasErrorNode(redefinition);
+        return !redefinition || redefinition.getText() === '' || this.hasErrorNode(this.redefinitionAsWritten(redefinition));
+    }
+
+    /**
+     * Whether the tokens skipped before `ctx`, a body member, belong to an unfinished member before it, whose rest
+     * `ctx` is. Tokens skipped after a `;` or a brace don't: the member before them is complete, so `ctx` is one
+     * of its own.
+     */
+    private continuesSkippedTokens(ctx: ParserRuleContext): boolean {
+        const g = this.language.grammar;
+        const memberEnds = [KerMLLexer.SEMI, KerMLLexer.LBRACE, KerMLLexer.RBRACE].map(token => g.kermlToken(token));
+        let skipped = false;
+        for (let leaf = this.previousLeaf(ctx); leaf; leaf = this.previousLeaf(leaf)) {
+            if (memberEnds.includes(leaf.symbol.type)) return false;
+            if (!(leaf instanceof ErrorNode)) return skipped;
+            skipped = true;
+        }
+        return skipped;
+    }
+
+    /**
+     * Whether `ctx`, a `MetadataBodyUsage`, is the name in the value of the usage before it. The parser gives up a
+     * value that ends in an incomplete qualified name without skipping a token: it leaves the value unfinished and the
+     * usage without an end, and reads the name as the next usage. A usage that starts with a keyword or a symbol
+     * can't be a value, so it is one of its own.
+     */
+    private isUnreadValueOfPreviousUsage(ctx: ParserRuleContext): boolean {
+        const g = this.language.grammar;
+        if (!g.is(ctx.children[0], g.kermlRule(KerMLParser.RULE_ownedRedefinition))) return false;
+        const member = ctx.parent;
+        const siblings = member?.parent?.children ?? [];
+        const previousMember = member ? siblings[siblings.indexOf(member) - 1] : undefined;
+        if (!(previousMember instanceof ParserRuleContext)) return false;
+        const previous = g.child(previousMember, g.sysmlRule(SysMLv2Parser.RULE_metadataBodyUsage));
+        if (!previous || g.child(previous, g.kermlRule(KerMLParser.RULE_metadataBody))?.getText()) return false;
+        // The value's last node: a rule without children is the expression that was not read, and an opening
+        // parenthesis starts an argument list whose first argument was not read.
+        let last: ParseTree | null | undefined = g.child(previous, g.kermlRule(KerMLParser.RULE_valuePart));
+        if (!last) return false;
+        while (last instanceof ParserRuleContext && last.children.length > 0) last = last.children[last.children.length - 1];
+        return last instanceof ParserRuleContext || (last instanceof TerminalNode && last.symbol.type === g.kermlToken(KerMLLexer.LPAREN));
+    }
+
+    /**
+     * The node that holds the name of a redefinition, a feature of a metadata body. After an unfinished member the
+     * parser skips its `;` inside the next member's redefinition: the name is then what follows. Any other
+     * node is returned as it is.
+     */
+    private redefinitionAsWritten(node: ParserRuleContext): ParserRuleContext {
+        const g = this.language.grammar;
+        if (!g.is(node, g.kermlRule(KerMLParser.RULE_ownedRedefinition)) || !g.is(node.parent, g.sysmlRule(SysMLv2Parser.RULE_metadataBodyUsage))) return node;
+        const [qualifiedName, ...otherSegments] = node.children;
+        if (otherSegments.length > 0 || !(qualifiedName instanceof ParserRuleContext)) return node;
+        const [skipped, name, ...rest] = qualifiedName.children;
+        return rest.length === 0 && skipped instanceof ErrorNode && skipped.symbol.type === g.kermlToken(KerMLLexer.SEMI)
+            && name instanceof ParserRuleContext ? name : node;
     }
 
     /**
@@ -1784,14 +1866,21 @@ export class SymbolTable {
      * of an invalid statement rather than a declaration of its own.
      */
     private followsSkippedTokens(ctx: ParserRuleContext): boolean {
-        for (let node: ParserRuleContext = ctx; node.parent; node = node.parent) {
-            const siblings = node.parent.children;
-            for (let i = siblings.indexOf(node) - 1; i >= 0; i--) {
-                const last = this.lastLeaf(siblings[i]);
-                if (last) return last instanceof ErrorNode;
+        return this.previousLeaf(ctx) instanceof ErrorNode;
+    }
+
+    /** The token node right before `tree`, if there is one. */
+    private previousLeaf(tree: ParserRuleContext | TerminalNode): TerminalNode | undefined {
+        let node: ParseTree = tree;
+        while (node.parent instanceof ParserRuleContext) {
+            const parent: ParserRuleContext = node.parent;
+            for (let i = parent.children.indexOf(node) - 1; i >= 0; i--) {
+                const last = this.lastLeaf(parent.children[i]);
+                if (last) return last;
             }
+            node = parent;
         }
-        return false;
+        return undefined;
     }
 
     /** The last token node of `tree`, if it has any. */
@@ -1895,13 +1984,14 @@ export class SymbolTable {
     /**
      * The references of a metadata usage's `about` list, in order (SysML 8.2.2.27 MetadataUsage), read
      * from its own declaration, never from its body. Undefined without an `about` clause: the usage then
-     * annotates its owner. Empty for a malformed list, whose valid entries are not known to be what was meant:
-     * the usage then annotates no element, nor its owner (`annotatedElementIdsOf`).
+     * annotates its owner. Empty for a malformed list, whose valid entries are not known to be what was meant, and
+     * without a clause in a construct that is no element here, such as an `if` node: the usage then annotates
+     * no element, nor the one around that construct (`annotatedElementIdsOf`).
      */
     private extractAnnotatedElements(ctx: ParserRuleContext): ReferenceChain[] | undefined {
         const g = this.language.grammar;
         const about = g.token(ctx, g.kermlToken(KerMLLexer.ABOUT));
-        if (about === null) return this.hasSkippedAbout(ctx) ? [] : undefined;
+        if (about === null) return this.hasSkippedAbout(ctx) || this.bodyWithoutElement(ctx) ? [] : undefined;
         // Tokens skipped after `about` belong to the list: a missing end of the usage skips none.
         if (ctx.children.slice(ctx.children.indexOf(about) + 1).some(child => child instanceof ErrorNode)) return [];
         const annotations: ParserRuleContext[] = [];
@@ -1917,9 +2007,12 @@ export class SymbolTable {
     private hasSkippedAbout(ctx: ParserRuleContext): boolean {
         const g = this.language.grammar;
         const declaration = g.child(ctx, g.kermlRule(KerMLParser.RULE_metadataFeatureDeclaration));
-        const skipped = (node: ParserRuleContext): boolean => node.children.some(child =>
-            child instanceof ErrorNode ? child.symbol.type === g.kermlToken(KerMLLexer.ABOUT) : child instanceof ParserRuleContext && skipped(child));
-        return declaration !== null && declaration !== undefined && skipped(declaration);
+        const pending: ParseTree[] = declaration ? [declaration] : [];
+        for (let node = pending.pop(); node; node = pending.pop()) {
+            if (node instanceof ErrorNode && node.symbol.type === g.kermlToken(KerMLLexer.ABOUT)) return true;
+            if (node instanceof ParserRuleContext) pending.push(...node.children);
+        }
+        return false;
     }
 
     /**
@@ -2378,7 +2471,7 @@ export class SymbolTable {
             return reference && { reference, byRedefinition: false };
         }
         const redefinition = this.findOwnHeaderRule(ctx, this.language.grammar.kermlRule(KerMLParser.RULE_ownedRedefinition));
-        return redefinition && { reference: redefinition, byRedefinition: true };
+        return redefinition && { reference: this.redefinitionAsWritten(redefinition), byRedefinition: true };
     }
 
     /**
@@ -2462,7 +2555,7 @@ export class SymbolTable {
     private findRedefinitions(ctx: ParserRuleContext): ParserRuleContext[] {
         const targets: ParserRuleContext[] = [];
         this.findOwnHeaderRules(ctx, this.language.grammar.kermlRule(KerMLParser.RULE_ownedRedefinition), targets);
-        return targets;
+        return targets.map(target => this.redefinitionAsWritten(target));
     }
 
     /**
@@ -3057,7 +3150,7 @@ export class SymbolTable {
                 const parsed = targetCtx && this.specializationTarget(targetCtx);
                 if (!parsed) continue;
                 const { target, chain, conjugated } = parsed;
-                const range = contextToRange(targetCtx!);
+                const range = contextToRange(this.redefinitionAsWritten(targetCtx!));
                 specializations.push(notation
                     ? { kind, target, notation: notation.getText(), range, chain, conjugated: conjugated || undefined }
                     : { kind, target, range, chain, conjugated: conjugated || undefined });

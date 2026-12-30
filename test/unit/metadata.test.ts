@@ -8,6 +8,7 @@ import { SysMLModelProvider } from '../../server/src/model/sysmlModelProvider.js
 import { HoverProvider } from '../../server/src/providers/hoverProvider.js';
 import { DefinitionProvider } from '../../server/src/providers/definitionProvider.js';
 import { DocumentSymbolProvider } from '../../server/src/providers/documentSymbolProvider.js';
+import { generateMermaidDiagram } from '../../server/src/mcp/mermaidGenerator.js';
 import { displayName, SysMLElementKind, type SysMLSymbol } from '../../server/src/symbols/sysmlElements.js';
 
 async function buildST(text: string, uri = 'test://test.sysml') {
@@ -192,7 +193,9 @@ describe('metadata usage symbols (SysML 7.27.2, 8.2.2.27)', () => {
     });
 
     it('resolves body features typed by library types, plain or qualified with their library package, and keeps their values', () => {
+        // The plain names need the import; the qualified ones resolve without it.
         const text = `package Demo {
+    private import ScalarValues::*;
     metadata def MD {
         attribute b : Boolean; attribute r : Real; attribute s : String; attribute i : Integer; attribute n : Natural;
         attribute qb : ScalarValues::Boolean; attribute qr : ScalarValues::Real; attribute qs : ScalarValues::String; attribute qi : ScalarValues::Integer;
@@ -383,18 +386,18 @@ describe('metadata usage symbols (SysML 7.27.2, 8.2.2.27)', () => {
     });
 
     it.each([
-        ['without `:` or a name', 'metadata MD about d { level = 1; }', 1],
-        ['with `typed by`', 'metadata m typed by MD about d;', 1],
-        ['after a user-defined keyword', '#Tag @MD about d;', 1],
-        ['with a user-defined keyword and a name', '#Tag metadata m : MD about d { level = 1; }', 1],
-    ])('declares a metadata usage %s', (_, usage, count) => {
+        ['without `:` or a name', 'metadata MD about d { level = 1; }'],
+        ['with `typed by`', 'metadata m typed by MD about d;'],
+        ['after a user-defined keyword', '#Tag @MD about d;'],
+        ['with a user-defined keyword and a name', '#Tag metadata m : MD about d { level = 1; }'],
+    ])('declares a metadata usage %s', (_, usage) => {
         const { annotations, named, usages } = analyse(`package Demo {
     metadata def Tag;
     metadata def MD { attribute level : Integer; }
     part d;
     ${usage}
 }`);
-        expect(usages).toHaveLength(count);
+        expect(usages).toHaveLength(1);
         expect(usages[0].typeNames).toEqual(['MD']);
         expect(annotations.map(a => a.targetId)).toEqual([named('d').symbolId]);
     });
@@ -408,15 +411,18 @@ describe('metadata usage symbols (SysML 7.27.2, 8.2.2.27)', () => {
     it.each([
         'action', 'action def', 'state', 'state def', 'calc', 'calc def', 'requirement', 'requirement def', 'constraint def',
         'use case', 'use case def', 'view', 'view def', 'enum def', 'metadata def', 'interface def', 'item def',
+        'port', 'port def', 'connection def', 'flow def', 'allocation def', 'occurrence', 'occurrence def', 'item', 'attribute def',
+        'analysis', 'analysis def', 'verification', 'verification def', 'concern def', 'package',
     ])('declares a metadata usage in the body of a %s, annotating it', owner => {
         const { annotations, named, ownerOf, usages } = analyse(`package Demo {
     metadata def MD;
     ${owner} X { @MD; }
 }`);
+        // A port definition's conjugate has a copy, listed after it.
         const [usage] = usages;
-        expect(usages).toHaveLength(1);
+        expect(usages).toHaveLength(owner === 'port def' ? 2 : 1);
         expect(ownerOf(usage)).toBe(named('X'));
-        expect(annotations.map(a => a.targetId)).toEqual([named('X').symbolId]);
+        expect(annotations[0].targetId).toBe(named('X').symbolId);
     });
 
     it('copies the metadata usages of a port definition to its conjugated port definition (SysML 7.12.3, 8.3.12.2)', () => {
@@ -440,6 +446,7 @@ describe('metadata usage symbols (SysML 7.27.2, 8.2.2.27)', () => {
         const [copyOfAnonymous] = ownedBy(conjugate).filter(s => s.kind === SysMLElementKind.MetadataUsage);
         expect(copyOfAnonymous.declaration).toBe('@MD');
         expect(copyOfAnonymous.conjugated).toBe(true);
+        expect(copyOfAnonymous.ownedSpecializations?.map(s => [s.kind, s.target])).toEqual([['typing', 'MD']]);
         expect(ownedBy(copyOfAnonymous).map(s => s.name)).toEqual(['level']);
         // Without `about`, a copy annotates its owner, the conjugate; with it, the elements it names, as the original does.
         const targets = (owner: SysMLSymbol, name: string) => annotations
@@ -508,7 +515,7 @@ describe('metadata usage symbols (SysML 7.27.2, 8.2.2.27)', () => {
         for (const name of ['q', 's']) expect(named(name).metadataAnnotations, name).toBeUndefined();
     });
 
-    it('gives a metadata usage a symbol in a KerML-free SysML document with a short name', () => {
+    it('keeps the short name of a metadata usage', () => {
         const { named } = analyse(`package Demo {
     metadata def MD;
     metadata <s1> m3 : MD;
@@ -532,6 +539,59 @@ describe('metadata body error recovery (SysML 8.2.2.27 MetadataBodyUsage)', () =
         expect(childrenOf(usages[0]).map(c => [c.name, c.featureValue?.expression])).toEqual([['level', '1'], ['other', '2']]);
     });
 
+    /** The features of the first metadata usage in `body`, with their values. */
+    function features(body: string): [string, string | undefined][] {
+        const { usages, childrenOf } = analyse(`${header}    enum def Kind { k; }\n    part p { @MD { ${body} } }\n}`);
+        return childrenOf(usages[0]).map(c => [c.name, c.featureValue?.expression]);
+    }
+
+    it.each([
+        'level = Kind::; other = 2;', 'level = Kind::k::; other = 2;', 'level default = Kind::; other = 2;',
+        'level = Kind::; :>> other = 2;', 'level = Kind::; ref other = 2;',
+    ])('creates no element from an incomplete name in a value, and keeps the next feature: `%s`', body => {
+        expect(features(body)).toEqual([['level', undefined], ['other', '2']]);
+    });
+
+    it.each([
+        ['level = Kind::', 'level'], ['level = -Kind::;', 'level'], ['level = (Kind::);', 'level'], ['level = f(Kind::);', 'level'],
+        ['level = f(1, Kind::);', 'level'], ['level = f(x = Kind::);', 'level'], ['level = g(f(Kind::k::));', 'level'], ['level = new K(Kind::);', 'level'],
+        ['level = l[Kind::];', 'level'], ['level = 1 + Kind::;', 'level'], ['level = Kind::1;', 'level'],
+    ])('creates no element from an incomplete name at the end of a value: `%s`', (body, name) => {
+        expect(features(body).map(([feature]) => feature)).toEqual([name]);
+    });
+
+    it('creates no element from an incomplete name in a nested metadata body', () => {
+        const { usages, childrenOf } = analyse(`${header}    @MD { level { other = Kind::; x = 1; } }\n}`);
+        expect(childrenOf(childrenOf(usages[0])[0]).map(c => c.name)).toEqual(['other', 'x']);
+    });
+
+    it('keeps the next feature when only the `;` after a complete value is missing', () => {
+        expect(features('level = Kind::k other = 2;')).toEqual([['level', 'Kind::k'], ['other', '2']]);
+        expect(features('level = f() other = 2;')).toEqual([['level', 'f()'], ['other', '2']]);
+        expect(features('level = () other = 2;')).toEqual([['level', '()'], ['other', '2']]);
+    });
+
+    it.each([
+        ':>> ; level = 1; other = 2;', '; level = 1; other = 2;', 'level = 1; ) other = 2;',
+    ])('keeps the features after a skipped token that belongs to no feature: `%s`', body => {
+        expect(features(body)).toEqual([['level', '1'], ['other', '2']]);
+    });
+
+    it('takes the name, target and range of a feature after an unfinished one from its own text', () => {
+        const { usages, childrenOf, model } = analyse(`package Demo {
+    metadata def MD { attribute level : Integer; }
+    @MD { :>> ;
+        level = 1; }
+}`);
+        const [level] = childrenOf(usages[0]);
+        const range = { start: { line: 3, character: 8 }, end: { line: 3, character: 13 } };
+        expect(level.selectionRange).toEqual(range);
+        expect(level.redefinedFeatureTargets).toEqual(['level']);
+        expect(level.redefinedFeatureTargetRanges).toEqual([range]);
+        expect(level.ownedSpecializations?.map(s => [s.kind, s.target, s.range])).toEqual([['redefinition', 'level', range]]);
+        expect(model.relationships!.filter(r => r.type === 'redefinition' && r.sourceId === level.symbolId)[0].targetId).toBeDefined();
+    });
+
     it('keeps a body usage whose own redefinition is valid when its value is broken', () => {
         const { usages, childrenOf } = analyse(`${header}    metadata m : MD { :>> level = ; }\n}`);
         expect(childrenOf(usages[0]).map(c => [c.name, c.featureValue?.expression])).toEqual([['level', undefined]]);
@@ -548,6 +608,103 @@ describe('metadata usage with a skipped `about` keyword (SysML 8.2.2.27, KerML 8
         expect(usages).toHaveLength(1);
         expect(ownerOf(usages[0])?.name).toBe('Demo');
         expect(usages[0].annotatedElements).toEqual([]);
+    });
+});
+
+describe('metadata usage in a construct that is no element (KerML 8.3.2.3.3)', () => {
+    const members = 'metadata def MD { attribute level : Integer; } metadata def K; part x; part y;';
+
+    it.each([
+        ['dependency', 'dependency x to y { metadata r : MD { level = 1; } }'],
+        ['import', 'private import K::* { metadata r : MD { level = 1; } }'],
+        ['expose', 'view v { expose x { metadata r : MD { level = 1; } } }'],
+        ['first', 'action act { action s; first s { metadata r : MD { level = 1; } } }'],
+    ])('gives none in the body of a relationship: %s', (_, member) => {
+        const { annotations, symbols, usages } = analyse(`package Demo { ${members} ${member} part z; }`);
+        expect(usages).toEqual([]);
+        expect(annotations).toEqual([]);
+        expect(symbols.filter(s => s.name === 'level')).toHaveLength(1);
+        expect(symbols.some(s => s.name === 'z')).toBe(true);
+    });
+
+    it('reports no clash between metadata usages of one name in two dependencies', () => {
+        const uri = 'test://clash.sysml';
+        const dm = new DocumentManager();
+        const clashes = (version: number, text: string) => {
+            dm.parse(TextDocument.create(uri, 'sysml', version, `package Demo { ${members} ${text} }`));
+            return new SemanticValidator(dm).validate(uri).filter(d => d.code === 'ambiguous-namespace-name');
+        };
+        expect(clashes(1, 'dependency x to y { metadata r : MD; } dependency y to x { metadata r : MD; }')).toEqual([]);
+        expect(clashes(2, 'metadata r : MD; metadata r : MD;')).toHaveLength(2);
+    });
+
+    it.each([
+        ['if and else', 'if true { @MD; } else { @MD; }', 2], ['while', 'while true { @MD; }', 1], ['for', 'for i in (1, 2) { @MD; }', 1],
+        ['accept', 'accept x { @MD; }', 1], ['send', 'send 1 via y { @MD; }', 1], ['assign', 'assign z := 1 { @MD; }', 1],
+    ])('annotates nothing in the body of an action node: %s', (_, node, count) => {
+        const { annotations, usages } = analyse(`package Demo { ${members} action act { ${node} } }`);
+        expect(usages).toHaveLength(count);
+        expect(annotations).toEqual([]);
+    });
+
+    it('annotates nothing in the body of a definition or usage declared by a user-defined keyword alone', () => {
+        const { annotations, usages } = analyse(`package Demo { ${members} #K def X { @MD; } #K u { @MD; } }`);
+        expect(usages).toHaveLength(2);
+        expect(annotations).toEqual([]);
+    });
+
+    it('annotates the elements of an `about` list there, as anywhere', () => {
+        const { annotations, named } = analyse(`package Demo { ${members} action act { if true { @MD about x; } } }`);
+        expect(annotations.map(a => [a.targetId, a.isImplied])).toEqual([[named('x').symbolId, undefined]]);
+    });
+
+    it('annotates the construct when it is an element: an alias, a control node, a succession, a transition, a binding', () => {
+        const { annotations } = analyse(`package Demo { ${members}
+    alias a for x { @MD; }
+    action act { action s; merge m { @MD; } then s { @MD; } }
+    state st { state s1; state s2; transition t first s1 then s2 { @MD; } }
+    binding b bind x = y { @MD; }
+}`);
+        expect(annotations.map(a => a.target)).toEqual(['a', 'm', 'm→s', 't', 'b']);
+        expect(annotations.every(a => a.isImplied)).toBe(true);
+    });
+});
+
+describe('a metadata usage is no feature of its owner (SysML 7.27.2)', () => {
+    const uri = 'test://features.sysml';
+    function open(text: string) {
+        const dm = new DocumentManager();
+        dm.parse(TextDocument.create(uri, 'sysml', 1, text));
+        return { dm, symbols: dm.getSymbolTable(uri)!.getSymbolsForUri(uri) };
+    }
+
+    it('is not in the features of its owner in `resolvedTypes`', () => {
+        const { dm } = open('package Demo { metadata def MD; part def D { part inner; metadata m : MD; @MD; } part d : D { @MD; } }');
+        const types = new SysMLModelProvider(dm).getModel(uri, 1, ['resolvedTypes']).resolvedTypes!;
+        expect(types['Demo::D'].features.map(f => f.name)).toEqual(['inner']);
+        expect(types['Demo::d'].features).toEqual([]);
+        expect(types['Demo::D::m'].specializationChain).toEqual(['MD']);
+    });
+
+    it('gets no naming hint, nor do the features of its body, whose names its definition declares', () => {
+        const { dm } = open(`package Demo {
+    metadata def MD { attribute Level; attribute a; }
+    metadata MyNote : MD;
+    @MD { Level = 1; a { Level = 2; } }
+    part Upper { ref Other; metadata def Q { ref Deep; } }
+}`);
+        const hints = new SemanticValidator(dm).validate(uri).filter(d => d.code === 'naming-convention');
+        // The definition's own feature, and every other usage, keep their hint.
+        expect(hints.map(d => (d.data as { name: string }).name)).toEqual(['Level', 'Upper', 'Other', 'Deep']);
+        expect(hints[0].range.start.line).toBe(1);
+    });
+
+    it('is no node of the general diagram, nor are the features of its body', () => {
+        const { symbols } = open('package Demo { metadata def MD { attribute level; } part def D { part inner; @MD { level = 1; } metadata note : MD; } }');
+        const { diagram, elementCount } = generateMermaidDiagram(symbols, symbols, 'general');
+        expect(diagram).not.toMatch(/@MD|note|<<Metadata>>|<<Ref>>/);
+        expect(diagram).toContain('class MD');
+        expect(elementCount).toBe(4);
     });
 });
 
@@ -590,21 +747,49 @@ describe('type of a metadata usage (SysML 8.3.27.3)', () => {
 
     it('accepts a metadata definition that is nearer than a package of the same name', () => {
         expect(invalidTypes('package Tag { metadata def Tag; part p { @Tag; } }')).toEqual([]);
+        expect(invalidTypes('package Tag { metadata def Other; part p { @Tag; } }')).toHaveLength(1);
     });
 
     it('accepts an imported library metadata definition inside a package of the same name', async () => {
         const { initLibraryIndex } = await import('../../server/src/library/libraryIndex.js');
         const testDir = dirname(fileURLToPath(import.meta.url));
         expect(initLibraryIndex(resolve(testDir, '..', '..', 'dist', 'server'))).toBeGreaterThan(0);
-        expect(invalidTypes('package Risk { private import RiskMetadata::*; part p { @Risk; } }')).toEqual([]);
+        expect(invalidTypes('package Risk { private import RiskMetadata::*; part def PD; part p { @Risk; metadata x : PD; } }')).toEqual([
+            expect.stringContaining("'PD' is not a metadata definition"),
+        ]);
     });
 
     it('leaves an unresolved type to `unresolved-type`', () => {
-        expect(invalidTypes('package Demo { @Missing; }')).toEqual([]);
+        expect(invalidTypes('package Demo { part def PD; @Missing; @PD; }')).toEqual([expect.stringContaining("'PD' is not a metadata definition")]);
     });
 
     it('accepts a library metadata definition', () => {
-        expect(invalidTypes('package Demo { metadata def Tag :> SemanticMetadata; @Tag; metadata t : Tag; }')).toEqual([]);
+        expect(invalidTypes('package Demo { metadata def Tag :> SemanticMetadata; part def PD; @Tag; metadata t : Tag; @PD; }')).toEqual([
+            expect.stringContaining("'PD' is not a metadata definition"),
+        ]);
+    });
+
+    it('reports the same types without an open document (`validateSymbols`)', () => {
+        const dm = new DocumentManager();
+        dm.parse(TextDocument.create(uri, 'sysml', 1, 'package Demo { metadata def MD; part def PD; package Inner; @MD; @PD; metadata m : Inner; }'));
+        const symbols = dm.getSymbolTable(uri)!.getSymbolsForUri(uri);
+        const diagnostics = SemanticValidator.validateSymbols(symbols, new Set(symbols.map(s => s.name)), { uri, symbolTable: dm.getWorkspaceSymbolTable() });
+        expect(diagnostics.filter(d => d.code === 'invalid-metadata-type').map(d => (d.data as { typeName: string }).typeName)).toEqual(['PD', 'Inner']);
+    });
+});
+
+describe('typing of a KerML metadata feature (KerML 8.2.5.12)', () => {
+    it('gives a typing relationship to its metaclass, by ID, for a named and an anonymous one', () => {
+        const uri = 'test://typing.kerml';
+        const dm = new DocumentManager();
+        dm.parse(TextDocument.create(uri, 'kerml', 1, 'package K { metaclass MD; class C { metadata m : MD; @MD; } }'));
+        const symbols = dm.getSymbolTable(uri)!.getSymbolsForUri(uri);
+        const metaclass = symbols.find(s => s.name === 'MD')!;
+        const features = symbols.filter(s => s.kind.keyword === 'metadata');
+        const relationships = new SysMLModelProvider(dm).getModel(uri, 1, ['relationships']).relationships ?? [];
+        expect(relationships.map(r => [r.type, r.language, r.sourceId, r.targetId]))
+            .toEqual(features.map(f => ['typing', 'kerml', f.symbolId, metaclass.symbolId]));
+        expect(features).toHaveLength(2);
     });
 });
 

@@ -706,6 +706,19 @@ export function verifyingCaseOf(verify: SysMLSymbol, lookup: (symbolId: string) 
 }
 
 /**
+ * Whether `symbol` is a metadata usage, or a feature its body gives a value, at any depth (SysML 7.27.2, 8.2.2.27
+ * `MetadataBodyUsage`). They annotate the model: they are no features of it, and the names of the features are
+ * those the metadata definition declares.
+ *
+ * @param lookup resolves an element ID to its symbol, in the table or the document the symbol is in.
+ */
+export function isMetadataContent(symbol: SysMLSymbol, lookup: (symbolId: string) => SysMLSymbol | undefined): boolean {
+    let current: SysMLSymbol | undefined = symbol;
+    while (current?.kind === SysMLElementKind.RefUsage) current = current.parentId ? lookup(current.parentId) : undefined;
+    return current?.kind === SysMLElementKind.MetadataUsage;
+}
+
+/**
  * The owned reference subsetting of a usage (SysML 8.3.21.7 `ownedReferenceSubsetting`): the `references` clause or
  * the shorthand reference of a satisfy or verify requirement usage. Undefined for a usage without one.
  */

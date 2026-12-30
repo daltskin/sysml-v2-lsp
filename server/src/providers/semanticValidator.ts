@@ -4,7 +4,7 @@ import { languageOf } from '../language/languages.js';
 import { getLibraryPackageNames, resolveLibraryType } from '../library/libraryIndex.js';
 import type { RegistryRelationship } from '../symbols/elementRegistry.js';
 import { NamespaceResolver, SymbolIndexes, buildSymbolIndexes, clashNamesOf, describeConflictingDeclarations, findConflicts, otherDeclarations, ownerOf } from '../symbols/namespaceResolver.js';
-import { conformsTo, KerMLElementKind, SysMLSymbol, ambiguityLabel, clashRange, displayName, isAnonymous, isDefinition, isKerMLClassifier, isKerMLFeature, isUsage, memberNamesOf, nameText, SysMLElementKind, verifyingCaseOf } from '../symbols/sysmlElements.js';
+import { conformsTo, KerMLElementKind, SysMLSymbol, ambiguityLabel, clashRange, displayName, isAnonymous, isDefinition, isKerMLClassifier, isKerMLFeature, isMetadataContent, isUsage, memberNamesOf, nameText, SysMLElementKind, verifyingCaseOf } from '../symbols/sysmlElements.js';
 import { describeNamingIssue, NamingIssue, SymbolTable } from '../symbols/symbolTable.js';
 import { occurrenceOf, resolveTypeName } from '../symbols/typeResolution.js';
 import { escapedName, scanFeaturePaths, splitQualifiedName } from '../utils/identUtils.js';
@@ -130,7 +130,7 @@ export class SemanticValidator {
                 ...this.checkMetadataUsageType(symbol, indexes),
                 ...this.checkInvalidMultiplicity(symbol),
                 ...this.checkEmptyEnum(symbol, symbols),
-                ...this.checkNamingConvention(symbol),
+                ...this.checkNamingConvention(symbol, indexes),
                 ...this.checkMissingDocumentation(symbol),
             );
         }
@@ -311,7 +311,7 @@ export class SemanticValidator {
      * Rule: Naming convention.
      * Definitions should use PascalCase, usages should use camelCase.
      */
-    private checkNamingConvention(symbol: SysMLSymbol): Diagnostic[] {
+    private checkNamingConvention(symbol: SysMLSymbol, indexes: SymbolIndexes): Diagnostic[] {
         if (!symbol.name) return [];
         // Skip non-identifiable kinds
         if (
@@ -336,7 +336,7 @@ export class SemanticValidator {
                     data: { name: symbol.name, convention: 'PascalCase', symbolId: symbol.symbolId },
                 }];
             }
-        } else if (isUsage(symbol.kind)) {
+        } else if (isUsage(symbol.kind) && !isMetadataContent(symbol, id => indexes.byId.get(id))) {
             // Usages should be camelCase (first letter lowercase); the convention
             // is for SysML's definitions and usages only, not KerML's types.
             const ch = symbol.name[0];
@@ -465,13 +465,14 @@ export class SemanticValidator {
         for (const symbol of symbolsInUri) {
             diagnostics.push(
                 ...instance.checkUnresolvedType(symbol, indexes, new Set()),
+                ...instance.checkMetadataUsageType(symbol, indexes),
                 ...instance.checkInvalidMultiplicity(symbol),
                 ...instance.checkEmptyEnum(symbol, symbolsInUri),
             );
 
             if (includeStyleRules) {
                 diagnostics.push(
-                    ...instance.checkNamingConvention(symbol),
+                    ...instance.checkNamingConvention(symbol, indexes),
                     ...instance.checkMissingDocumentation(symbol),
                 );
             }

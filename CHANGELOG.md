@@ -6,7 +6,8 @@
 
 - A metadata usage (`metadata m : MD { ... }`, `@MD { ... }`) is an element of the new kind `metadata`, in `sysml/model` and the outline, with its typing, the features its body redefines and the imports of its body (SysML 7.27.2, 8.2.2.27). An anonymous one is shown as `@MD`.
 - A metadata usage typed by an element that is no metadata definition is an error, diagnostic `invalid-metadata-type` (SysML 8.3.27.3).
-- A metadata usage has an `annotation` relationship in `sysml/model` to each element it annotates, by `sourceId` and `targetId`: the elements of its `about` list, else its owner (SysML 7.27.2, KerML 8.3.2.3). The one to the owner is not in the text and has the new field `isImplied: true` (KerML 8.3.2.1.3). An `about` name that resolves to no element gives none, and so does a malformed `about` list.
+- A metadata usage has an `annotation` relationship in `sysml/model` to each element it annotates, by `sourceId` and `targetId`: the elements of its `about` list, else its owner (SysML 7.27.2, KerML 8.3.2.3). The one to the owner is not in the text and has the new field `isImplied: true` (KerML 8.3.2.1.3). An `about` name that resolves to no element gives none, and so does a malformed `about` list, or a usage without `about` in a construct that is no element in `sysml/model`, such as an `if` node.
+- A KerML metadata feature has a `typing` relationship in `sysml/model` to its metaclass (KerML 8.2.5.12).
 
 ### Fixed
 

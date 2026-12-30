@@ -1432,8 +1432,9 @@ export class SysMLModelProvider {
 
             // Collect features (child attributes, ports, etc.)
             const children = this.getChildSymbols(symbol, symbolTable);
+            // A metadata usage annotates its owner, it is no feature of it (SysML 7.27.2).
             const features: ResolvedFeatureDTO[] = children
-                .filter(c => isUsage(c.kind))
+                .filter(c => isUsage(c.kind) && c.kind !== SysMLElementKind.MetadataUsage)
                 .map(c => {
                     const prefix = prefixAttributesOf(c);
                     return {
