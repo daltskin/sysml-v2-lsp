@@ -13,7 +13,7 @@ import { ElementRegistry, type RegistryElement, type RegistryRelationship } from
 import { bodyOf, hasDeclarationError, isReadUsage, itemSourceOf, occurrenceUsageOf, shorthandSourceOf, startsWithBareThen, UNREAD, type ShorthandSource } from './successionShorthand.js';
 import { rejectedThen } from '../parser/thenShorthand.js';
 import { buildSymbolIndexes, NamespaceResolver, type SymbolIndexes } from './namespaceResolver.js';
-import { FilterExpr, ImportTarget, OwnedSpecialization, ReferenceChain, WrittenReferenceChain, KerMLElementKind, SysMLSymbol, type ControlFlow, displayName, isActionStep, isAnonymous, isDefinition, isFlow, isPayloadFeature, isUsage as isUsageKind, memberNamesOf, SysMLElementKind, isKerMLClassifier, isKerMLFeature, isType, kindLanguage, referenceSubsettingOf, verifyingCaseOf } from './sysmlElements.js';
+import { FilterExpr, ImportTarget, OwnedSpecialization, ReferenceChain, WrittenReferenceChain, KerMLElementKind, SysMLSymbol, type ControlFlow, displayName, isActionNode, isActionStep, isAnonymous, isDefinition, isFlow, isPayloadFeature, isUsage as isUsageKind, memberNamesOf, SysMLElementKind, isKerMLClassifier, isKerMLFeature, isType, kindLanguage, referenceSubsettingOf, verifyingCaseOf } from './sysmlElements.js';
 
 /** The ends of a succession, as the elements declared next to it, or as the names it gives them (`SymbolTable.shorthandEndsOf`). */
 export interface ShorthandEnds {
@@ -37,6 +37,12 @@ const STRUCTURED_NODE_RULES = RuleSet.matching(ruleName => ['ifNode', 'whileLoop
 const ACTION_NODE_PARAMETER_RULES = RuleSet.matching(ruleName => ['payloadParameterMember', 'nodeParameterMember',
     'emptyParameterMember', 'assignmentTargetMember', 'expressionParameterMember', 'actionBodyParameterMember',
     'ifNodeParameterMember', 'forVariableDeclarationMember'].includes(ruleName));
+
+/** The keywords that make an action an action node of `ACTION_NODE_RULES`. */
+const ACTION_NODE_KEYWORD_TOKENS = new TokenSet({
+    kerml: [KerMLLexer.IF, KerMLLexer.FOR],
+    sysml: [SysMLv2Lexer.SEND, SysMLv2Lexer.ACCEPT, SysMLv2Lexer.ASSIGN, SysMLv2Lexer.TERMINATE, SysMLv2Lexer.WHILE, SysMLv2Lexer.LOOP],
+});
 
 /** The rules between an action node and the declaration of its own name and type (SysML 8.2.2.17.2 `ActionNodeUsageDeclaration`). */
 const ACTION_NODE_DECLARATION_RULES = RuleSet.matching(ruleName => ['actionNodeUsageDeclaration', 'actionUsageDeclaration'].includes(ruleName));
@@ -414,6 +420,11 @@ const PREFIX_PATH_RULES = new RuleSet({
         SysMLv2Parser.RULE_occurrenceUsagePrefix,      // 225
         SysMLv2Parser.RULE_portionKind,                // 229
         SysMLv2Parser.RULE_controlNodePrefix,          // 295
+        SysMLv2Parser.RULE_actionNodePrefix,           // 293
+        SysMLv2Parser.RULE_actionNodeUsageDeclaration, // 292
+        SysMLv2Parser.RULE_acceptNodeDeclaration,      // 301
+        SysMLv2Parser.RULE_assignmentNodeDeclaration,  // 316
+        SysMLv2Parser.RULE_sendNodeDeclaration,        // 309
         SysMLv2Parser.RULE_definitionPrefix,           // 184
         SysMLv2Parser.RULE_basicDefinitionPrefix,      // 182
         SysMLv2Parser.RULE_occurrenceDefinitionPrefix, // 221
@@ -1039,7 +1050,7 @@ export class SymbolTable {
             if (!node || link.global || link.names.length !== 1) return undefined;
             node = this.resolver.resolveFeatureReference(node, link.names[0], indexes).symbol;
         }
-        return node && (node.kind === SysMLElementKind.ActionUsage || node.kind === SysMLElementKind.PerformActionUsage) ? node : undefined;
+        return node && (node.kind === SysMLElementKind.ActionUsage || node.kind === SysMLElementKind.PerformActionUsage || isActionNode(node.kind)) ? node : undefined;
     }
 
     /**
@@ -1257,6 +1268,7 @@ export class SymbolTable {
         this.trees.delete(uri);
         this.languages.delete(uri);
         this.effectiveNamesByUri.delete(uri);
+        this.unreadTokens.delete(uri);
         this.refresh();
     }
 
@@ -1690,6 +1702,10 @@ export class SymbolTable {
             return undefined;
         }
 
+        // A name the parser took for the start of an action node, with no keyword after it, declares nothing: it may be
+        // the target of an unfinished shorthand (SysML 7.17.4).
+        if (this.lacksActionNodeKeyword(ctx)) return undefined;
+
         // Only a flow's payload is a payload feature here, not an accept action's payload parameter.
         if (kind === KerMLElementKind.PayloadFeature && !this.isFlowPayload(ctx)) {
             return undefined;
@@ -1797,7 +1813,9 @@ export class SymbolTable {
         const isView = kind === SysMLElementKind.ViewUsage || kind === SysMLElementKind.ViewDef;
         const isPackage = kind === KerMLElementKind.Package;
         // A perform action is an action usage (SysML 7.17.2), so its body's successions are its control flows.
-        const isAction = kind === SysMLElementKind.ActionDef || kind === SysMLElementKind.ActionUsage || kind === SysMLElementKind.PerformActionUsage;
+        // So is an action node with a body of its own; the steps in a loop or an if action are those of the action that holds it.
+        const isAction = kind === SysMLElementKind.ActionDef || kind === SysMLElementKind.ActionUsage || kind === SysMLElementKind.PerformActionUsage
+            || (ACTION_NODE_RULES.has(this.language.grammar, ctx.ruleIndex) && !STRUCTURED_NODE_RULES.has(this.language.grammar, ctx.ruleIndex));
         const exposeTargets = isView ? this.extractExposeTargets(ctx) : undefined;
         const viewFilters = (isView || isPackage) ? this.extractViewFilters(ctx) : undefined;
         const viewRendering = isView ? this.extractViewRendering(ctx) : undefined;
@@ -2675,6 +2693,22 @@ export class SymbolTable {
         return undefined;
     }
 
+    /** Whether `ctx` is an action node of `ACTION_NODE_RULES` that the document gives no keyword: the parser expected one there. */
+    private lacksActionNodeKeyword(ctx: ParserRuleContext): boolean {
+        const g = this.language.grammar;
+        if (!ACTION_NODE_RULES.has(g, ctx.ruleIndex)) return false;
+        const keywords = ACTION_NODE_KEYWORD_TOKENS.in(g);
+        const pending = [ctx];
+        for (const node of pending) {
+            for (const child of node.children) {
+                if (child instanceof TerminalNode && child.symbol.tokenIndex >= 0 && keywords.has(child.symbol.type)) return false;
+                if (child instanceof ParserRuleContext && !ACTION_NODE_PARAMETER_RULES.has(g, child.ruleIndex)
+                    && !BODY_RULES.has(g, child.ruleIndex)) pending.push(child);
+            }
+        }
+        return true;
+    }
+
     /** Whether a parse tree node is the body of an action, a definition or a usage (SysML 7.13.4, 7.17.2). */
     private isBodyRule(node: ParserRuleContext): boolean {
         const g = this.language.grammar;
@@ -2717,7 +2751,7 @@ export class SymbolTable {
     private actionNodeName(usage: ParserRuleContext): string | undefined {
         const g = this.language.grammar;
         const kind = this.language.kindOf(usage.ruleIndex);
-        if (kind === undefined || !isActionStep(kind)) return undefined;
+        if (kind === undefined || !isActionStep(kind) || this.lacksActionNodeKeyword(usage)) return undefined;
         const name = this.extractName(usage) || this.ownIdentification(usage)?.shortName;
         if (name) return name;
         if (usage.ruleIndex === g.sysmlRule(SysMLv2Parser.RULE_whileLoopNode)) {
@@ -3217,14 +3251,17 @@ export class SymbolTable {
     /**
      * The keywords of `ctx`'s own prefix and multiplicity part, in written
      * order (`in`, `abstract`, `constant`, `ref`, `end`, `ordered`, ...),
-     * read only from the rules in `PREFIX_PATH_RULES`.
+     * read only from the rules in `PREFIX_PATH_RULES`. An action node's own tokens are no prefix: the `in` of
+     * a for loop comes before what it loops over (SysML 8.2.2.17.7).
      */
     private extractPrefixKeywords(ctx: ParserRuleContext): string[] {
         const keywords: string[] = [];
+        const isActionNodeRule = ACTION_NODE_RULES.has(this.language.grammar, ctx.ruleIndex);
         const visit = (node: ParserRuleContext): void => {
             for (let i = 0; i < node.getChildCount(); i++) {
                 const child = node.getChild(i);
                 if (child instanceof TerminalNode) {
+                    if (isActionNodeRule && node === ctx) continue;
                     if (PREFIX_KEYWORD_TOKENS.in(this.language.grammar).has(child.symbol.type)) keywords.push(child.getText());
                     continue;
                 }

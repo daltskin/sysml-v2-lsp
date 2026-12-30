@@ -26,7 +26,7 @@
  */
 
 import { memberNamesOf } from '../symbols/namespaceResolver.js';
-import { SysMLElementKind, KerMLElementKind, SysMLSymbol, isDefinition, isUsage, getKind } from '../symbols/sysmlElements.js';
+import { SysMLElementKind, KerMLElementKind, SysMLSymbol, isActionNode, isControlNode, isDefinition, isUsage, getKind } from '../symbols/sysmlElements.js';
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -300,7 +300,7 @@ function computeAdvancedSignals(
                 .reduce((score, c) => {
                     if (c.kind === SysMLElementKind.PerformActionUsage) return score + 2;
                     if (c.kind === SysMLElementKind.CalcUsage || c.kind === SysMLElementKind.CalcDef) return score + 2;
-                    if (c.kind === SysMLElementKind.ActionUsage) return score + 1;
+                    if (c.kind === SysMLElementKind.ActionUsage || (isActionNode(c.kind) && !isControlNode(c.kind))) return score + 1;
                     return score;
                 }, 0);
             actionComplexityBonus += Math.min(4, localBehavior / 4);

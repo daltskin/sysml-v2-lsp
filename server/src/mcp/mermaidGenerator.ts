@@ -6,8 +6,8 @@
  * on the element kinds present in the model.
  */
 
-import type { SysMLSymbol } from '../symbols/sysmlElements.js';
-import { KerMLElementKind, displayName, isAnonymous, isDefinition, isSuccession, memberNamesOf, nameText, SysMLElementKind } from '../symbols/sysmlElements.js';
+import type { ControlFlow, SysMLSymbol } from '../symbols/sysmlElements.js';
+import { KerMLElementKind, displayName, isActionNode, isAnonymous, isDefinition, isSuccession, memberNamesOf, nameText, SysMLElementKind } from '../symbols/sysmlElements.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -265,10 +265,7 @@ export function inferDiagramType(symbols: SysMLSymbol[]): DiagramType {
     const actionCount = (kinds.get(SysMLElementKind.ActionDef) ?? 0)
         + (kinds.get(SysMLElementKind.ActionUsage) ?? 0)
         + (kinds.get(SysMLElementKind.PerformActionUsage) ?? 0)
-        + (kinds.get(SysMLElementKind.ForkNode) ?? 0)
-        + (kinds.get(SysMLElementKind.JoinNode) ?? 0)
-        + (kinds.get(SysMLElementKind.MergeNode) ?? 0)
-        + (kinds.get(SysMLElementKind.DecisionNode) ?? 0);
+        + symbols.filter(s => isActionNode(s.kind)).length;
 
     const stateCount = (kinds.get(SysMLElementKind.StateDef) ?? 0)
         + (kinds.get(SysMLElementKind.StateUsage) ?? 0)
@@ -468,19 +465,14 @@ function generateGeneralView(symbols: SysMLSymbol[], lookup: SymbolLookup): Merm
 // Activity → Mermaid flowchart
 // ---------------------------------------------------------------------------
 
-/** Control-node kinds that participate in an action flow (fork/join/merge/decide). */
-const CONTROL_NODE_KINDS: ReadonlySet<SysMLElementKind | KerMLElementKind> = new Set([
-    SysMLElementKind.ForkNode,
-    SysMLElementKind.JoinNode,
-    SysMLElementKind.MergeNode,
-    SysMLElementKind.DecisionNode,
-]);
+/** The elements a control flow relates, where its succession doesn't name them. */
+export type FlowEndLookup = (flow: ControlFlow) => { source?: SysMLSymbol; target?: SysMLSymbol };
 
-/** Whether a symbol kind is an action step or a control node (both flow in the activity view). */
+/** Whether a symbol kind is an action or an action node with a keyword of its own (both flow in the activity view). */
 function isActionLike(kind: SysMLElementKind | KerMLElementKind): boolean {
     return kind === SysMLElementKind.ActionUsage
         || kind === SysMLElementKind.PerformActionUsage
-        || CONTROL_NODE_KINDS.has(kind);
+        || isActionNode(kind);
 }
 
 /**
@@ -512,7 +504,7 @@ function actionNodeDecl(
     }
 }
 
-function generateActivityView(symbols: SysMLSymbol[], lookup: SymbolLookup): MermaidResult {
+function generateActivityView(symbols: SysMLSymbol[], lookup: SymbolLookup, flowEnds?: FlowEndLookup): MermaidResult {
     const lines: string[] = [
         '%%{init: {"theme": "base", "themeVariables": {"primaryColor": "#e3f2fd", "lineColor": "#546E7A"}}}%%',
         'flowchart TD',
@@ -552,9 +544,14 @@ function generateActivityView(symbols: SysMLSymbol[], lookup: SymbolLookup): Mer
             action => memberNamesOf(action).map(name => [name, action] as const),
         ));
         const declaredEndpoints = new Set(childActions.flatMap(memberNamesOf));
+        const childById = new Map(childActions.map(action => [action.symbolId, action]));
         for (const flow of def.controlFlows ?? []) {
-            for (const endpoint of [flow.source, flow.target]) {
-                if (declaredEndpoints.has(endpoint)) continue;
+            // The element of an end tells unnamed nodes apart; an end written as a name is found by it.
+            const ends = flowEnds?.(flow);
+            const source = (ends?.source && childById.get(ends.source.symbolId)) ?? childByName.get(flow.source);
+            const target = (ends?.target && childById.get(ends.target.symbolId)) ?? childByName.get(flow.target);
+            for (const [endpoint, element] of [[flow.source, source], [flow.target, target]] as const) {
+                if (element || declaredEndpoints.has(endpoint)) continue;
                 const endpointId = safeId(`${nodeKey(def)}::${endpoint}`);
                 const shape = endpoint === 'start'
                     ? `((${escapeLabel(endpoint)}))`
@@ -567,8 +564,6 @@ function generateActivityView(symbols: SysMLSymbol[], lookup: SymbolLookup): Mer
                 elementCount++;
             }
 
-            const source = childByName.get(flow.source);
-            const target = childByName.get(flow.target);
             const sourceId = source ? nodeId(source) : safeId(`${nodeKey(def)}::${flow.source}`);
             const targetId = target ? nodeId(target) : safeId(`${nodeKey(def)}::${flow.target}`);
             const guard = flow.guard ? `|"${escapeLabel(flow.guard)}"|` : '';
@@ -1070,11 +1065,13 @@ function generateUseCaseView(symbols: SysMLSymbol[], lookup: SymbolLookup): Merm
  * @param symbols    The symbols to visualise
  * @param allSymbols All symbols in the symbol table (for cross-reference lookup)
  * @param diagramType  Optional override; auto-detected if omitted
+ * @param flowEnds   The elements a control flow relates (`SymbolTable.flowEndsOf`); without it, its ends are found by name
  */
 export function generateMermaidDiagram(
     symbols: SysMLSymbol[],
     allSymbols: SysMLSymbol[],
     diagramType?: DiagramType,
+    flowEnds?: FlowEndLookup,
 ): MermaidResult {
     // Build lookups for cross-references: by name, and by symbol ID for owners
     const lookup: SymbolLookup = { byName: new Map(), byId: new Map() };
@@ -1091,7 +1088,7 @@ export function generateMermaidDiagram(
 
     switch (type) {
         case 'activity':
-            return generateActivityView(symbols, lookup);
+            return generateActivityView(symbols, lookup, flowEnds);
         case 'state':
             return generateStateView(symbols, lookup);
         case 'sequence':

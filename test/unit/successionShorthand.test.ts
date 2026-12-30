@@ -3,7 +3,10 @@ import { TextDocument } from 'vscode-languageserver-textdocument';
 import { DocumentManager } from '../../server/src/documentManager.js';
 import { generateMermaidDiagram } from '../../server/src/mcp/mermaidGenerator.js';
 import { SysMLModelProvider } from '../../server/src/model/sysmlModelProvider.js';
+import { CallHierarchyProvider } from '../../server/src/providers/callHierarchyProvider.js';
+import { DefinitionProvider } from '../../server/src/providers/definitionProvider.js';
 import { DiagnosticsProvider } from '../../server/src/providers/diagnosticsProvider.js';
+import { ReferencesProvider } from '../../server/src/providers/referencesProvider.js';
 import { SemanticValidator } from '../../server/src/providers/semanticValidator.js';
 import { displayName, SysMLElementKind, SysMLSymbol } from '../../server/src/symbols/sysmlElements.js';
 
@@ -42,10 +45,15 @@ function sourceErrors(text: string) {
     return new SemanticValidator(dm).validate(uri).filter(d => d.code === 'succession-without-source');
 }
 
+/** The activity diagram of the action `name`, the first one without it. */
+function diagramOf(text: string, name?: string) {
+    const { dm, uri } = parse(text);
+    return new SysMLModelProvider(dm).getModel(uri, 1, ['activityDiagrams']).activityDiagrams?.find(d => name === undefined || d.name === name);
+}
+
 /** The flows of the first activity diagram. */
 function flowElementsOf(text: string) {
-    const { dm, uri } = parse(text);
-    return new SysMLModelProvider(dm).getModel(uri, 1, ['activityDiagrams']).activityDiagrams?.[0].flows;
+    return diagramOf(text)?.flows;
 }
 
 /** The flows of the first activity diagram as `from->to`. */
@@ -264,7 +272,7 @@ describe('the source of a then in an action body (SysML 7.17.4)', () => {
     });
 });
 
-describe('then next to an action node with its own keyword (SysML 7.17.3, 7.17.4, 7.17.6 to 7.17.9)', () => {
+describe('then next to an action node with its own keyword (SysML 7.17.3, 7.17.4, 7.17.7 to 7.17.12)', () => {
     const inAction = (body: string) => `package P { item def S; part p; action def X; action def A { attribute g : Boolean; attribute v : Integer; ${body} } }`;
 
     it.each([
@@ -338,12 +346,120 @@ describe('then next to an action node with its own keyword (SysML 7.17.3, 7.17.4
         expect(accept.typeName).toBeUndefined();
     });
 
+    it('has the direction and modifiers of its own prefix, not the in of a for loop', () => {
+        const { symbols } = modelOf(inAction('for i in (1,2) { action w; } action t for i in (1,2) { action x; } in accept S; ref while g { action y; }'));
+        const prefixOf = (kind: SysMLElementKind) => symbols.filter(s => s.kind === kind).map(s => s.prefixKeywords ?? []);
+        expect(prefixOf(SysMLElementKind.ForLoopActionUsage)).toEqual([[], []]);
+        expect(prefixOf(SysMLElementKind.AcceptActionUsage)).toEqual([['in']]);
+        expect(prefixOf(SysMLElementKind.WhileLoopActionUsage)).toEqual([['ref']]);
+    });
+
+    it('is a listed node of the diagram for each flow to or from it, two unnamed decisions included', () => {
+        const diagram = diagramOf(inAction('action a; then decide; if g then b; else c; action b; action c; then decide; if g then e; action e;'), 'A')!;
+        const nodeIds = diagram.actions.map(a => a.symbolId);
+        const stepFlows = diagram.flows.filter(f => f.from !== 'start' && f.to !== 'done');
+        expect(stepFlows.map(f => `${f.from}->${f.to}`)).toEqual(['a->decide', 'decide->b', 'decide->c', 'c->decide', 'decide->e']);
+        for (const { fromId, toId } of stepFlows) {
+            expect(nodeIds).toContain(fromId);
+            expect(nodeIds).toContain(toId);
+        }
+        expect(diagram.actions.filter(a => a.type === 'decision')).toHaveLength(2);
+        expect(diagram.decisions.map(d => [d.name, d.branches.map(b => b.target)])).toEqual([['decide', ['b', 'c']], ['decide', ['e']]]);
+    });
+
+    it('gives the action it is in a diagram, and has one for the actions in its own body', () => {
+        expect(diagramOf('package P { item def S; action u { accept S; } }', 'u')?.actions.map(a => a.name)).toEqual(['accept']);
+        const text = inAction('action t accept S { action x; then action y; }');
+        expect(diagramOf(text, 't')?.flows.map(f => `${f.from}->${f.to}`)).toEqual(['x->y', 'start->x', 'y->done']);
+        expect(diagramOf(text, 'A')?.actions.find(a => a.name === 't')?.children).toEqual(['x', 'y']);
+    });
+
+    it('is reached inside another action as an action is', () => {
+        expect(diagramOf(inAction('action a { action n accept S; } action b; first a.n then b;'), 'A')?.flows.map(f => `${f.from}->${f.to}`)).toContain('n->b');
+    });
+
+    it.each(['action t;', 'action t accept S;'])('is one node with a perform action that names it: %s', action => {
+        const diagram = diagramOf(`package P { item def S; part def D { action q { ${action} perform t; then action z; } } }`, 'q')!;
+        const nodes = diagram.actions.filter(a => a.name === 't');
+        expect(nodes).toHaveLength(1);
+        expect(diagram.flows.find(f => f.from === 't')?.fromId).toBe(nodes[0].symbolId);
+    });
+
+    it('is an item of the call hierarchy when it has a name, else the action it is in is', () => {
+        const text = inAction('action t accept S; send S() to p;');
+        const { dm, uri } = parse(text);
+        const itemAt = (word: string) => new CallHierarchyProvider(dm)
+            .prepareCallHierarchy({ textDocument: { uri }, position: { line: 0, character: text.indexOf(word) } })?.map(item => item.name);
+        expect(itemAt('t accept')).toEqual(['t']);
+        expect(itemAt('send')).toEqual(['A']);
+    });
+
     it('orders the actions in its own body', () => {
         expect(modelOf(inAction('action a; then while g { action w; then action x; } then action b;')).ends).toEqual(['a->while', 'w->x', 'while->b']);
     });
 
     it.each([['assign v := 0;', 'assign'], ['send S() to p;', 'send'], ['action t accept x : S;', 't']])('is the source as the entry action of a state: %s', (entry, name) => {
         expect(modelOf(`package P { item def S; part p; state def D { attribute v : Integer; entry ${entry} then state w; } }`).ends).toEqual([`${name}->w`]);
+    });
+});
+
+describe('a then whose target has no semicolon yet', () => {
+    it.each(['action a; action b; then b\n action c;', 'action a; then b\n action b;', 'action a; action b; then b'])('names its target, and declares no action: %s', body => {
+        const text = `package P { action def A { ${body} } }`;
+        const { dm, uri, symbols } = modelOf(text);
+        expect(symbols.filter(s => s.kind === SysMLElementKind.SendActionUsage)).toEqual([]);
+        named(symbols, 'b');
+        expect(flowsOf(text)).toEqual([]);
+        expect(syntaxErrors(text)).toHaveLength(1);
+        expect(new SemanticValidator(dm).validate(uri).filter(d => d.code === 'ambiguous-namespace-name')).toEqual([]);
+    });
+
+    it('declares no action for a name that is not complete', () => {
+        const { symbols, ends } = modelOf('package P { action def A { action a; then mon } }');
+        expect(symbols.filter(s => s.name === 'mon')).toEqual([]);
+        expect(ends).toEqual([]);
+    });
+
+    it('keeps the definition and the references of the target', () => {
+        const text = 'package P { action def A { action a; action b; then b\n action c { perform b; } } }';
+        const { dm, uri } = parse(text);
+        const declaration = { line: 0, character: text.indexOf('b; then') };
+        const target = { line: 0, character: text.indexOf('b\n') };
+        expect(new DefinitionProvider(dm).provideDefinition({ textDocument: { uri }, position: target })?.range.start).toEqual(declaration);
+        const references = new ReferencesProvider(dm).provideReferences({ textDocument: { uri }, position: declaration, context: { includeDeclaration: true } });
+        expect(references.map(r => r.range.start)).toEqual(expect.arrayContaining([declaration, target]));
+        expect(references).toHaveLength(3);
+    });
+});
+
+describe('then over the lifetime of a document', () => {
+    it('gives the same as a new document after a change, and after a close and a reopen at the same version', () => {
+        const uri = 'test://succession-shorthand-lifetime.sysml';
+        const texts = [
+            'package P { action def A { action a; then b\n action b; } }',
+            'package P { item def S; action def A { action a; then accept S; then action b; } }',
+            'package P { action def A { action a; action c then action d; } }',
+            'package P { action def A { then action d; } }',
+        ];
+        const resultOf = (dm: DocumentManager, version: number) => {
+            const model = new SysMLModelProvider(dm).getModel(uri, version, ['elements', 'relationships', 'activityDiagrams']);
+            return [model.elements, model.relationships, model.activityDiagrams, new SemanticValidator(dm).validate(uri)];
+        };
+        const fresh = texts.map(text => {
+            const dm = new DocumentManager();
+            dm.parse(TextDocument.create(uri, 'sysml', 1, text));
+            return resultOf(dm, 1);
+        });
+        const dm = new DocumentManager();
+        texts.forEach((text, i) => {
+            dm.parse(TextDocument.create(uri, 'sysml', i + 1, text));
+            expect(resultOf(dm, i + 1)).toEqual(fresh[i]);
+        });
+        texts.forEach((text, i) => {
+            dm.remove(uri);
+            dm.parse(TextDocument.create(uri, 'sysml', 1, text));
+            expect(resultOf(dm, 1)).toEqual(fresh[i]);
+        });
     });
 });
 

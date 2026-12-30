@@ -698,8 +698,17 @@ export function isActionStep(kind: SysMLElementKind | KerMLElementKind): boolean
     return conformsTo(kind, SysMLElementKind.ActionUsage) && kind !== SysMLElementKind.TransitionUsage && !conformsTo(kind, SysMLElementKind.FlowUsage);
 }
 
-const ACTION_NODES: ReadonlySet<SysMLElementKind | KerMLElementKind> = new Set([
+const CONTROL_NODES: ReadonlySet<SysMLElementKind | KerMLElementKind> = new Set([
     SysMLElementKind.MergeNode, SysMLElementKind.DecisionNode, SysMLElementKind.JoinNode, SysMLElementKind.ForkNode,
+]);
+
+/** Whether a kind is a control node (SysML 7.17.3): a merge, decision, join or fork node. */
+export function isControlNode(kind: SysMLElementKind | KerMLElementKind): boolean {
+    return CONTROL_NODES.has(kind);
+}
+
+const ACTION_NODES: ReadonlySet<SysMLElementKind | KerMLElementKind> = new Set([
+    ...CONTROL_NODES,
     SysMLElementKind.SendActionUsage, SysMLElementKind.AcceptActionUsage, SysMLElementKind.AssignmentActionUsage,
     SysMLElementKind.TerminateActionUsage, SysMLElementKind.IfActionUsage, SysMLElementKind.WhileLoopActionUsage,
     SysMLElementKind.ForLoopActionUsage,

@@ -10,7 +10,7 @@ import {
     Position,
 } from 'vscode-languageserver/node';
 import { DocumentManager } from '../documentManager.js';
-import { displayName, getKind, isSuccession, SysMLSymbol, SysMLElementKind, KerMLElementKind } from '../symbols/sysmlElements.js';
+import { displayName, getKind, isActionNode, isAnonymous, isControlNode, isSuccession, SysMLSymbol, SysMLElementKind, KerMLElementKind } from '../symbols/sysmlElements.js';
 
 /** The kinds whose keyword names an action, a state or a calculation (SysML 8.3.16, 8.3.18, 8.3.23). */
 const ACTION_KINDS: ReadonlySet<SysMLElementKind | KerMLElementKind> = new Set([SysMLElementKind.ActionDef, SysMLElementKind.ActionUsage, SysMLElementKind.PerformActionUsage]);
@@ -18,6 +18,9 @@ const STATE_KINDS: ReadonlySet<SysMLElementKind | KerMLElementKind> = new Set([S
 const CALC_KINDS: ReadonlySet<SysMLElementKind | KerMLElementKind> = new Set([SysMLElementKind.CalcDef, SysMLElementKind.CalcUsage]);
 import { scanQualifiedNames, splitQualifiedName } from '../utils/identUtils.js';
 import { NameReferences } from '../symbols/nameReferences.js';
+
+/** Whether a kind is an action with a keyword of its own, other than a control node (SysML 7.17.7 to 7.17.12). */
+const isKeywordAction = (kind: SysMLElementKind | KerMLElementKind): boolean => isActionNode(kind) && !isControlNode(kind);
 
 /**
  * Action-related keywords that create "call" relationships in SysML.
@@ -125,8 +128,10 @@ export class CallHierarchyProvider {
 
         const reference = new NameReferences(this.documentManager).at(uri, params.position);
         if (reference?.isAmbiguous) return null;
-        const symbol = reference?.symbol ??
+        let symbol = reference?.symbol ??
             symbolTable.findSymbolAtPosition(uri, params.position.line, params.position.character);
+        // An unnamed send, accept, ... can't be called: the action it is a step of can.
+        while (symbol && isKeywordAction(symbol.kind) && isAnonymous(symbol)) symbol = symbolTable.getDeclaringOwner(symbol);
         if (!symbol) return null;
 
         // Call hierarchy makes sense for actions, states, and similar behavioral elements
@@ -137,7 +142,7 @@ export class CallHierarchyProvider {
             SysMLElementKind.UseCaseDef, SysMLElementKind.UseCaseUsage,
         ]);
 
-        if (!behavioral.has(symbol.kind)) return null;
+        if (!behavioral.has(symbol.kind) && !isKeywordAction(symbol.kind)) return null;
 
         return [this.toCallHierarchyItem(symbol)];
     }
@@ -269,7 +274,7 @@ export class CallHierarchyProvider {
     private toCallHierarchyItem(sym: SysMLSymbol): CallHierarchyItem {
         return {
             name: displayName(sym),
-            kind: ACTION_KINDS.has(sym.kind) ? SymbolKind.Method
+            kind: ACTION_KINDS.has(sym.kind) || isKeywordAction(sym.kind) ? SymbolKind.Method
                 : STATE_KINDS.has(sym.kind) ? SymbolKind.Enum
                     : CALC_KINDS.has(sym.kind) ? SymbolKind.Function
                         : SymbolKind.Event,

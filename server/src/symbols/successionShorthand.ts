@@ -96,7 +96,8 @@ export function occurrenceUsageOf(grammar: GrammarBinding, item: ParserRuleConte
  * A syntax error in its body leaves the usage what it is.
  */
 export function isReadUsage(grammar: GrammarBinding, usage: ParserRuleContext): boolean {
-    const last = usage.children.at(-1);
+    let last: ParseTree | undefined = usage;
+    while (last instanceof ParserRuleContext && !USAGE_BODY_RULES.has(grammar, last.ruleIndex)) last = last.children.at(-1);
     const isComplete = last instanceof ParserRuleContext
         || (last instanceof TerminalNode && last.symbol.type === grammar.kermlToken(KerMLLexer.SEMI));
     return isComplete && !hasDeclarationError(grammar, usage);

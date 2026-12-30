@@ -1033,6 +1033,25 @@ requirement def Safety { stakeholder : Owner; stakeholder regulator; }`;
             expect(result.diagram).toContain('Demo__Machine__a --> Demo__Machine__b');
         });
 
+        it('should draw each unnamed action node of an activity once, with its own edges (SysML 7.17.3, 7.17.8)', () => {
+            const code = 'package P { item def S; action def A { attribute g; action a; then accept S; then accept S; then decide; if g then b; action b; } }';
+            const result = handlePreview(ctx, { code, diagramType: 'activity' });
+            const lines = result.diagram.split('\n').map(l => l.trim());
+            const idOf = (pattern: RegExp) => lines.filter(l => pattern.test(l)).map(l => l.split(/[[{]/)[0]);
+            const [first, second] = idOf(/\["▶ accept S"\]$/);
+            const [decision] = idOf(/\{"decide /);
+            expect(first).not.toBe(second);
+            expect(lines.filter(l => l.includes('-->'))).toEqual([
+                `P__A__a --> ${first}`, `${first} --> ${second}`, `${second} --> ${decision}`, `${decision} -->|"g"| P__A__b`,
+            ]);
+            expect(lines.filter(l => /^\w+[[{]/.test(l))).toHaveLength(5);
+        });
+
+        it('should auto-detect an activity diagram for an action of accept and send actions', () => {
+            const code = 'package P { item def S; action u { action a; then accept S; then action b; } }';
+            expect(handlePreview(ctx, { code }).diagramType).toBe('activity');
+        });
+
         it('should render declared activity branches without declaration-order edges (issue #85)', () => {
             const activityModel = `package Demo {
     action def RoutePower {
