@@ -565,6 +565,23 @@ describe('names that go through an alias', () => {
             expect(issues()).toEqual([]);
         });
 
+        it.each([
+            ['outside every package', 'A', 'alias A for M::T;'],
+            ['in another package', 'Q::A', 'package Q { alias A for M::T; }'],
+        ])('is no reason to lose what a package imports through it from an element the package owns, for an alias %s', (_, alias, declaration) => {
+            const { dm, issues } = sysml(`
+                ${declaration}
+                package M { part def T { part def I; } private import ${alias}::*; part i : I; }`);
+            const table = dm.getWorkspaceSymbolTable();
+            const indexes = table.getIndexes();
+            for (const aliasFirst of [true, false]) {
+                const resolver = new NamespaceResolver();
+                if (aliasFirst) expect(resolver.aliasedElementOf(table.getSymbol(alias)!, indexes).symbol?.qualifiedName).toBe('M::T');
+                expect(resolver.resolveNameIn(table.getSymbol('M'), 'I', indexes)?.qualifiedName).toBe('M::T::I');
+            }
+            expect(issues()).toEqual([]);
+        });
+
         it('is not an alias whose target is not visible, when a type around it goes through circular ones', () => {
             const { dm, uri } = sysml(`package P {
                 alias L for M; alias M for L;
