@@ -436,6 +436,9 @@ export class SysMLModelProvider {
         if (symbol.requirementKind) {
             attributes['requirementKind'] = symbol.requirementKind;
         }
+        if (symbol.isNegated) {
+            attributes['isNegated'] = true;
+        }
 
         // Multiplicity from the element's own declaration, never a nested element's
         if (symbol.multiplicity) {
@@ -462,6 +465,11 @@ export class SysMLModelProvider {
             attributes['value'] = symbol.featureValue.expression;
             if (symbol.featureValue.isDefault) attributes['isDefault'] = true;
             if (symbol.featureValue.isInitial) attributes['isInitial'] = true;
+        }
+
+        // The result expression is parsed from the element's own body.
+        if (symbol.resultExpression) {
+            attributes['resultExpression'] = symbol.resultExpression;
         }
 
         // Inline relationships for this element
@@ -1650,7 +1658,7 @@ export class SysMLModelProvider {
         const requirement = symbol.satisfaction?.requirement;
         if (!requirement) return undefined;
         // A negated satisfy asserts that the requirement is not satisfied, so it is no satisfy relationship (7.21.4).
-        if (symbol.satisfaction?.negated) return undefined;
+        if (symbol.isNegated) return undefined;
         // The requirement resolves as the usage's typing, or its shorthand reference, resolves (7.21.4).
         const targetId = context.satisfiedRequirementIdOf(symbol);
         const target = { target: requirement, ...(targetId !== undefined ? { targetId } : {}) };

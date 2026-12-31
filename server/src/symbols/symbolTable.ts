@@ -77,6 +77,22 @@ const VALUE_DECLARATION_RULES = new RuleSet({
 });
 
 /**
+ * The bodies that may end with a result expression: a function's body (KerML 8.2.5.7.1), and a
+ * calculation's or constraint's and a case's body (SysML 8.2.2.19, 8.2.2.20, 8.2.2.22).
+ */
+const RESULT_BODY_RULES = new RuleSet({
+    kerml: [
+        KerMLParser.RULE_functionBody,
+        KerMLParser.RULE_functionBodyPart,
+    ],
+    sysml: [
+        SysMLv2Parser.RULE_calculationBody,
+        SysMLv2Parser.RULE_calculationBodyPart,
+        SysMLv2Parser.RULE_caseBody,
+    ],
+});
+
+/**
  * A flow's payload and ends, and a message's events: they declare names and
  * types of their own, never the flow's.
  */
@@ -867,7 +883,7 @@ export class SymbolTable {
      * satisfies nothing), and a requirement that resolves to no element.
      */
     satisfiedRequirementIdOf(symbol: SysMLSymbol): string | undefined {
-        if (!symbol.satisfaction?.requirement || symbol.satisfaction.negated) return undefined;
+        if (!symbol.satisfaction?.requirement || symbol.isNegated) return undefined;
         const requirementId = this.requirementReferenceIdOf(symbol);
         // A `by` subject that names no element is no satisfying feature, so the usage satisfies nothing (SysML 7.21.4).
         if (requirementId === undefined || (symbol.satisfaction.subjectChain && this.satisfyingFeatureIdOf(symbol) === undefined)) return undefined;
@@ -1661,6 +1677,7 @@ export class SymbolTable {
         const documentation = declaresFeatures ? this.extractDocumentation(ctx) : undefined;
         const visibility = this.extractVisibility(ctx);
         const featureValue = declaresFeatures ? this.extractFeatureValue(ctx) : undefined;
+        const resultExpression = declaresFeatures ? this.extractResultExpression(ctx) : undefined;
         const prefixTokens = declaresFeatures ? this.extractPrefixTokens(ctx) : [];
         const prefixKeywords = prefixTokens.map(token => token.getText());
         const isReturn = this.isReturnParameter(ctx);
@@ -1719,6 +1736,7 @@ export class SymbolTable {
             documentation,
             visibility,
             featureValue,
+            resultExpression,
             prefixKeywords: prefixKeywords.length > 0 ? prefixKeywords : undefined,
             isReturn: isReturn || undefined,
             resultDirection: isReturn ? this.writtenDirection(prefixTokens) : undefined,
@@ -1729,6 +1747,7 @@ export class SymbolTable {
             flowEndHeads: isFlow(kind) ? this.extractFlowEndHeads(ctx) : undefined,
             flowEndPaths: isFlow(kind) ? this.extractFlowEndPaths(ctx) : undefined,
             satisfaction,
+            isNegated: this.isNegated(ctx, kind) || undefined,
             verification,
             requirementKind,
             transitionTrigger: transition?.trigger,
@@ -1842,7 +1861,26 @@ export class SymbolTable {
     }
 
     /**
-     * A satisfy requirement usage's requirement and `by` subject (SysML 8.2.2.20): the typing of its
+     * Whether an element of kind `kind` is negated (KerML 8.3.4.7.5 `Invariant::isNegated`): `not` in an
+     * assert constraint usage (SysML 8.2.2.20) or a satisfy requirement usage (8.2.2.21.2), `false` in a
+     * KerML invariant (KerML 8.2.5.7.4). Only the element's own keyword counts, a direct child of its
+     * context, never one in its expression or body.
+     */
+    private isNegated(ctx: ParserRuleContext, kind: SysMLSymbol['kind']): boolean {
+        const g = this.language.grammar;
+        switch (kind) {
+            case SysMLElementKind.AssertConstraintUsage:
+            case SysMLElementKind.SatisfyRequirementUsage:
+                return g.token(ctx, g.kermlToken(KerMLLexer.NOT)) !== null;
+            case KerMLElementKind.Invariant:
+                return g.token(ctx, g.kermlToken(KerMLLexer.FALSE)) !== null;
+            default:
+                return false;
+        }
+    }
+
+    /**
+     * A satisfy requirement usage's requirement and `by` subject (SysML 8.2.2.21.2): the typing of its
      * declaration (`satisfy requirement sr : RD`), or its shorthand reference (`satisfy viewpoint1;`,
      * `satisfy RD by p;`), and the subject's reference expression (7.21.4). Read from the parse tree only.
      */
@@ -1866,11 +1904,9 @@ export class SymbolTable {
         const subjectPath = rawSegments?.map(segment => this.cleanTransitionText(segment) ?? '');
         // The same segments as a feature chain, resolved by ID (`satisfyingFeatureIdOf`); `$::` makes the first one global.
         const subjectChain: ReferenceChain | undefined = subjectExpression ? this.referenceChainOf(subjectExpression.getText()) : undefined;
-        // A negated satisfy (`not satisfy`, `assert not satisfy`) asserts that the requirement is not satisfied (7.21.4, 7.20.3).
-        const negated = this.language.grammar.token(ctx, this.language.grammar.kermlToken(KerMLLexer.NOT)) !== null;
         // The textual notation declares a satisfy with `assert` before `satisfy` (SysML 8.2.2.21.2).
         const asserted = this.language.grammar.token(ctx, this.language.grammar.sysmlToken(SysMLv2Lexer.ASSERT)) !== null;
-        return { requirement, subject, subjectPath, subjectChain, negated, asserted };
+        return { requirement, subject, subjectPath, subjectChain, asserted };
     }
 
     /**
@@ -2972,6 +3008,27 @@ export class SymbolTable {
             isDefault: g.token(featureValueCtx, g.kermlToken(KerMLLexer.DEFAULT)) !== null,
             isInitial: g.token(featureValueCtx, g.kermlToken(KerMLLexer.COLON_EQ)) !== null,
         };
+    }
+
+    /**
+     * The result expression that ends `ctx`'s own body (KerML 8.2.5.7.1, SysML 8.2.2.19
+     * `ResultExpressionMember`), as written, with whitespace and comments as one space. Only the
+     * bodies between `ctx` and its result expression are entered, never a member of the body, so
+     * a nested element's result expression is not taken for `ctx`'s.
+     */
+    private extractResultExpression(ctx: ParserRuleContext): string | undefined {
+        const g = this.language.grammar;
+        const pending: ParserRuleContext[] = [ctx];
+        for (let current = pending.pop(); current; current = pending.pop()) {
+            const member = g.child(current, g.kermlRule(KerMLParser.RULE_resultExpressionMember));
+            const expression = g.child(member, g.kermlRule(KerMLParser.RULE_ownedExpression));
+            if (expression) return this.tokensText(this.subtreeTokens(expression));
+            for (let i = 0; i < current.getChildCount(); i++) {
+                const child = current.getChild(i);
+                if (child instanceof ParserRuleContext && RESULT_BODY_RULES.has(g, child.ruleIndex)) pending.push(child);
+            }
+        }
+        return undefined;
     }
 
     /**
