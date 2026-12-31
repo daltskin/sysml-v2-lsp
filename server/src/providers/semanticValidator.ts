@@ -3,7 +3,7 @@ import { DocumentManager } from '../documentManager.js';
 import { languageOf } from '../language/languages.js';
 import { NamespaceResolver, SymbolIndexes, buildSymbolIndexes, clashNamesOf, describeConflictingDeclarations, findConflicts, otherDeclarations, ownerOf } from '../symbols/namespaceResolver.js';
 import { KerMLElementKind, SysMLSymbol, ambiguityLabel, clashRange, displayName, isAnonymous, isDefinition, isKerMLClassifier, isKerMLFeature, isUsage, memberNamesOf, nameText, SysMLElementKind, verifyingCaseOf } from '../symbols/sysmlElements.js';
-import { describeNamingIssue, NamingIssue, SymbolTable } from '../symbols/symbolTable.js';
+import { describeNamingIssue, describeResultDirectionIssue, NamingIssue, SymbolTable } from '../symbols/symbolTable.js';
 import { occurrenceOf, resolveTypeName, unresolvedWrittenTargets } from '../symbols/typeResolution.js';
 import { escapedName, scanFeaturePaths, splitQualifiedName } from '../utils/identUtils.js';
 import { SYSML_RESERVED_KEYWORDS } from '../utils/sysmlKeywords.js';
@@ -118,6 +118,7 @@ export class SemanticValidator {
             diagnostics.push(
                 ...this.checkUnresolvedType(symbol, indexes),
                 ...this.checkInvalidMultiplicity(symbol),
+                ...this.checkResultDirection(symbol),
                 ...this.checkEmptyEnum(symbol, symbols),
                 ...this.checkNamingConvention(symbol),
                 ...this.checkMissingDocumentation(symbol),
@@ -233,6 +234,25 @@ export class SemanticValidator {
         }
 
         return [];
+    }
+
+    /**
+     * Rule: Direction of a result parameter.
+     *
+     * A result parameter must have the direction its membership requires, `out` (KerML 8.3.4.6.4,
+     * 8.3.4.7.8), though the grammar accepts any (SysML 8.2.2.19 `ReturnParameterMember`, KerML
+     * 8.2.5.7.1 `ReturnFeatureMember`). Reported on the direction keyword.
+     * Examples of invalid: `return in r`, `return inout r`
+     */
+    private checkResultDirection(symbol: SysMLSymbol): Diagnostic[] {
+        const issue = describeResultDirectionIssue(symbol);
+        if (!issue) return [];
+        return [{
+            severity: DiagnosticSeverity.Error,
+            source: 'sysml',
+            ...issue,
+            data: { symbolId: symbol.symbolId },
+        }];
     }
 
     /**
@@ -424,6 +444,7 @@ export class SemanticValidator {
             diagnostics.push(
                 ...instance.checkUnresolvedType(symbol, indexes),
                 ...instance.checkInvalidMultiplicity(symbol),
+                ...instance.checkResultDirection(symbol),
                 ...instance.checkEmptyEnum(symbol, symbolsInUri),
             );
 
