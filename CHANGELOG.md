@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.54.0]
+
 ### Added
 
 - `unresolved-redefinition` error, in the editor and in `sysml/model`, when the feature a perform, exhibit or include usage is named after is not defined or is ambiguous (`perform action :>> a14;` where no general has `a14`); the usage stays anonymous (KerML 8.2.3.5.1, 8.3.3.3.4).
