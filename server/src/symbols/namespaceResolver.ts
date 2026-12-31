@@ -618,6 +618,21 @@ export class NamespaceResolver {
     }
 
     /**
+     * The package that the name of a typing `declaring` declares resolves to. A package is no type (KerML
+     * 8.3.3.1.8), so `resolveTarget` gives such a typing no target, as it does for a name that resolves to
+     * nothing. None when the typing has a target or is ambiguous.
+     */
+    packageNamedAsType(relationship: RegistryRelationship, declaring: SysMLSymbol, indexes: SymbolIndexes): SysMLSymbol | undefined {
+        const chain = relationship.chain;
+        if (relationship.kind !== 'typing' || chain?.length !== 1) return undefined;
+        const { targetId, ambiguous } = this.resolveTarget(relationship, indexes);
+        if (targetId !== undefined || ambiguous) return undefined;
+        const start = chain[0].global ? GLOBAL_NAMESPACE : this.owningScope(declaring, indexes);
+        const named = this.resolveSegments(start, chain[0].names, indexes, this.namedAfter(declaring), 'reference').at(-1)?.symbol;
+        return named?.kind === KerMLElementKind.Package ? named : undefined;
+    }
+
+    /**
      * The element the specific of a relationship declared on its own
      * (`RegistryRelationship.specific`) resolves to, from the namespace the
      * relationship is declared in, cached per `indexes`; none for any other

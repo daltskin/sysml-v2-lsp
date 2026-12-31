@@ -51,13 +51,17 @@ describe('element kinds by defining language', () => {
         expect(getKind(KerMLElementKind.Succession)).toBe(getKind(SysMLElementKind.SuccessionAsUsage));
         expect<SysMLElementKind | KerMLElementKind>(KerMLElementKind.Succession).not.toBe(SysMLElementKind.SuccessionAsUsage);
         expect(toMetaclassName(SysMLElementKind.SuccessionAsUsage)).toBe('SuccessionAsUsage');
+        // KerML's MetadataFeature (KerML 8.3.4.12.3) and SysML's MetadataUsage (SysML 8.3.27.3) are both written `metadata`.
+        expect(getKind(KerMLElementKind.MetadataFeature)).toBe(getKind(SysMLElementKind.MetadataUsage));
+        expect<SysMLElementKind | KerMLElementKind>(KerMLElementKind.MetadataFeature).not.toBe(SysMLElementKind.MetadataUsage);
+        expect(toMetaclassName(SysMLElementKind.MetadataUsage)).toBe('MetadataUsage');
         // Within one language, each keyword names one kind; only these keywords occur in both.
         for (const language of ['kerml', 'sysml']) {
             const keywords = kinds.filter(k => kindLanguage(k) === language).map(k => k.keyword);
             expect(new Set(keywords).size, language).toBe(keywords.length);
         }
         const shared = kinds.filter(k => kindLanguage(k) === 'kerml' && kinds.some(o => kindLanguage(o) === 'sysml' && o.keyword === k.keyword));
-        expect(shared).toEqual([KerMLElementKind.BindingConnector, KerMLElementKind.Succession, KerMLElementKind.Flow, KerMLElementKind.SuccessionFlow]);
+        expect(shared).toEqual([KerMLElementKind.BindingConnector, KerMLElementKind.Succession, KerMLElementKind.Flow, KerMLElementKind.SuccessionFlow, KerMLElementKind.MetadataFeature]);
     });
 
     it('keeps SysML definitions and usages apart from KerML classifiers and features', () => {
@@ -383,13 +387,13 @@ describe('the language of elements and relationships', () => {
         return flat(new SysMLModelProvider(dm).getModel(uri, 1, ['elements']).elements as ModelElement[]);
     };
 
-    it('gives a dependency and a metadata annotation elements in KerML only, as SysML reports neither', () => {
+    it('gives a dependency an element in KerML only, and a metadata usage its own kind in each language, as SysML reports no dependency', () => {
         const text = 'package P { classifier A; classifier B; metaclass M; dependency d from A to B; classifier C { @M; } }\n';
         const dm = new DocumentManager();
         dm.parse(TextDocument.create('file:///d/k.kerml', 'kerml', 1, text));
         dm.parse(TextDocument.create('file:///d/s.sysml', 'sysml', 1, 'package P { part def A; part def B; metadata def M; dependency d from A to B; part def C { @M; } }\n'));
         expect(elementsOf(dm, 'file:///d/k.kerml').map(e => e.type)).toEqual(['package', 'classifier', 'classifier', 'metaclass', 'dependency', 'classifier', 'metadata']);
-        expect(elementsOf(dm, 'file:///d/s.sysml').map(e => e.type)).toEqual(['package', 'part def', 'part def', 'metadata def', 'part def']);
+        expect(elementsOf(dm, 'file:///d/s.sysml').map(e => e.type)).toEqual(['package', 'part def', 'part def', 'metadata def', 'part def', 'metadata']);
     });
 
     it('reports each relationship with the language defining it', () => {

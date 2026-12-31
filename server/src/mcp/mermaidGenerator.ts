@@ -7,7 +7,7 @@
  */
 
 import type { SysMLSymbol } from '../symbols/sysmlElements.js';
-import { KerMLElementKind, displayName, isAnonymous, isDefinition, memberNamesOf, nameText, SysMLElementKind } from '../symbols/sysmlElements.js';
+import { KerMLElementKind, displayName, isAnonymous, isDefinition, isMetadataContent, memberNamesOf, nameText, SysMLElementKind } from '../symbols/sysmlElements.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -370,7 +370,7 @@ function generateGeneralView(symbols: SysMLSymbol[], lookup: SymbolLookup): Merm
     // Build parent→children index (sym.children is not populated by the parser)
     const childrenOf = buildChildrenIndex([...lookup.byId.values()]);
 
-    // Only render definitions and structural usages (skip attributes, docs, etc.)
+    // Only render definitions and structural usages (skip attributes, docs, metadata, etc.)
     const meaningful = symbols.filter(s =>
         s.kind !== KerMLElementKind.Comment
         && s.kind !== KerMLElementKind.Doc
@@ -380,6 +380,7 @@ function generateGeneralView(symbols: SysMLSymbol[], lookup: SymbolLookup): Merm
         && s.kind !== SysMLElementKind.AttributeUsage
         && s.kind !== SysMLElementKind.AttributeDef
         && s.kind !== SysMLElementKind.PortUsage
+        && !isMetadataContent(s, id => lookup.byId.get(id))
     );
 
     const displayIds = buildDisplayIds(meaningful, lookup);

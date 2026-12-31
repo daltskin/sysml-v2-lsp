@@ -183,6 +183,10 @@ interface ModelContext {
     subjectIdOf(symbol: SysMLSymbol): string | undefined;
     /** The `symbolId` of the requirement a satisfy requirement usage satisfies (`SymbolTable.satisfiedRequirementIdOf`). */
     satisfiedRequirementIdOf(symbol: SysMLSymbol): string | undefined;
+    /** The `symbolId`s of the elements a metadata usage annotates (`SymbolTable.annotatedElementIdsOf`). */
+    annotatedElementIdsOf(symbol: SysMLSymbol): string[];
+    /** The symbol of the element with `symbolId`, in any document (`SymbolTable.getSymbolById`). */
+    symbolById(symbolId: string): SysMLSymbol | undefined;
     /** The `symbolId` of the requirement a verify requirement usage verifies (`SymbolTable.verifiedRequirementIdOf`). */
     verifiedRequirementIdOf(symbol: SysMLSymbol): string | undefined;
     /** The subject a case inherits from the types it specializes, in any document (`SymbolTable.inheritedSubjectOf`). */
@@ -591,6 +595,8 @@ export class SysMLModelProvider {
             },
             subjectIdOf: symbol => symbolTable.satisfyingFeatureIdOf(symbol),
             satisfiedRequirementIdOf: symbol => symbolTable.satisfiedRequirementIdOf(symbol),
+            annotatedElementIdsOf: symbol => symbolTable.annotatedElementIdsOf(symbol),
+            symbolById: symbolId => symbolTable.getSymbolById(symbolId),
             verifiedRequirementIdOf: symbol => symbolTable.verifiedRequirementIdOf(symbol),
             inheritedSubjectOf: symbol => symbolTable.inheritedSubjectOf(symbol),
             declarationsOf: symbol => {
@@ -840,6 +846,9 @@ export class SysMLModelProvider {
             // parse tree; its source, the `by` subject, else the usage's owner.
             const satisfy = this.satisfyRelationship(symbol, symbolsById, context);
             if (satisfy) relationships.push(satisfy);
+
+            // A metadata usage annotates the elements of its `about` list, else its owner (SysML 7.27.2).
+            relationships.push(...this.annotationRelationships(symbol, context));
 
             // A verify requirement usage (SysML 7.24.2): its requirement, from its parse tree.
             const verify = this.verifyRelationship(symbol, symbolsById, context);
@@ -1445,8 +1454,9 @@ export class SysMLModelProvider {
 
             // Collect features (child attributes, ports, etc.)
             const children = this.getChildSymbols(symbol, symbolTable);
+            // A metadata usage annotates its owner, it is no feature of it (SysML 7.27.2).
             const features: ResolvedFeatureDTO[] = children
-                .filter(c => isUsage(c.kind))
+                .filter(c => isUsage(c.kind) && c.kind !== SysMLElementKind.MetadataUsage)
                 .map(c => {
                     const prefix = prefixAttributesOf(c);
                     return {
@@ -1730,6 +1740,25 @@ export class SysMLModelProvider {
         const subject = subjectByOwner.get(symbol.symbolId) ?? subjectByOwner.get(objective.symbolId) ?? caseSubject;
         if (!subject) return undefined;
         return { type: 'binding', language: 'sysml', source: nameText(symbol), sourceId: symbol.symbolId, target: nameText(subject), targetId: subject.symbolId };
+    }
+
+    /**
+     * The annotation relationships of a metadata usage (SysML 7.27.2, KerML 8.3.2.3): one from the usage to
+     * each element it annotates, by ID, in the order of its `about` list.
+     * The relationship is KerML's `Annotation`, which SysML reuses as it is, so it is tagged `kerml`. Without an
+     * `about` list the usage annotates its owner, which the text doesn't say: that one is implied.
+     */
+    private annotationRelationships(symbol: SysMLSymbol, context: ModelContext): RelationshipDTO[] {
+        const implied = symbol.annotatedElements === undefined;
+        return context.annotatedElementIdsOf(symbol).map(targetId => {
+            const target = context.symbolById(targetId);
+            return {
+                type: 'annotation', language: 'kerml' as const,
+                source: nameText(symbol) || displayName(symbol), sourceId: symbol.symbolId,
+                target: target ? nameText(target) || displayName(target) : targetId, targetId,
+                ...(implied ? { isImplied: true } : {}),
+            };
+        });
     }
 
     /**
