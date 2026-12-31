@@ -14,6 +14,7 @@ import { loadLibraryModel } from '../platform/libraryFiles.js';
 import { canonicalLibraryUri } from '../utils/documentUri.js';
 import { joinQualifiedName } from '../utils/identUtils.js';
 import { elementKindOf } from './standardLibraryElementKinds.js';
+import { initStandardLibraryFiles } from './standardLibraryFiles.js';
 import {
     STANDARD_LIBRARY_MODEL_VERSION, StandardLibraryModel, StandardLibraryModelElement, StandardLibraryRange,
 } from './standardLibraryModel.js';
@@ -23,6 +24,8 @@ export class StandardLibrary {
     /** The library release the model was built from. */
     readonly release: string;
     private readonly modelElements = new Map<string, StandardLibraryModelElement>();
+    /** The IDs of the elements that are a member of their owner: all but those declared in an expression (`StandardLibraryModelElement.owner`). */
+    private readonly memberIds = new Set<string>();
     private readonly elements = new Map<string, RegistryElement>();
     private readonly relationships = new Map<string, RegistryRelationship>();
     /** The relationships declared on their own (KerML 8.2.4.1.2), by the ID of their specific. */
@@ -51,7 +54,10 @@ export class StandardLibrary {
         this.release = model.release;
         this.uris = model.files.map(uriOf);
         for (const uri of this.uris) this.declaredByUri.set(canonicalLibraryUri(uri), []);
-        for (const element of model.elements) this.modelElements.set(element.id, element);
+        for (const element of model.elements) {
+            this.modelElements.set(element.id, element);
+            for (const id of element.members ?? []) this.memberIds.add(id);
+        }
         for (const element of model.elements) this.addElement(element);
         for (const element of model.elements) {
             if (element.file !== undefined && element.range) this.declaredByUri.get(canonicalLibraryUri(this.uris[element.file]))?.push(element.id);
@@ -111,6 +117,13 @@ export class StandardLibrary {
     /** The library's top-level packages, in the model's order. */
     getRootIds(): readonly string[] {
         return this.rootIds;
+    }
+
+    /** The top-level package that directly or indirectly owns the element with `id`; none for that package itself. */
+    packageOf(id: string): RegistryElement | undefined {
+        let element = this.elements.get(id);
+        while (element?.ownerId !== undefined) element = this.elements.get(element.ownerId);
+        return element?.symbolId === id ? undefined : element;
     }
 
     /** The relationships declared on their own whose specific is the element with `id`. */
@@ -263,13 +276,13 @@ export class StandardLibrary {
 
     /**
      * The qualified name of the library element with `id`, as text (KerML 8.3.2.4.5): none when it or an owner has
-     * no name. An alias by its own name.
+     * no name, or it is declared in an expression, which has none. An alias by its own name.
      */
     private qualifiedNameOf(id: string): string | undefined {
         const names: string[] = [];
         for (let current = this.modelElements.get(id); current; current = current.owner === undefined ? undefined : this.modelElements.get(current.owner)) {
             const name = current.name ?? current.shortName;
-            if (name === undefined) return undefined;
+            if (name === undefined || (current.owner !== undefined && !this.memberIds.has(current.id))) return undefined;
             names.unshift(name);
         }
         return names.length > 0 ? joinQualifiedName(names) : undefined;
@@ -299,13 +312,15 @@ export function getStandardLibrary(): StandardLibrary | undefined {
 }
 
 /**
- * Load the model of the bundled standard library and make it the process's (`setStandardLibrary`).
+ * Load the model of the bundled standard library and make it the process's (`setStandardLibrary`), with the
+ * documents it is of (`initStandardLibraryFiles`), which are read on first use.
  * A model that cannot be read leaves the process without a library: no name falls back to one.
  *
  * @param serverDir `__dirname` of the running server module
  * @returns the library, or why there is none
  */
 export function loadStandardLibrary(serverDir: string): { library?: StandardLibrary; error?: string } {
+    initStandardLibraryFiles(serverDir);
     try {
         const { model, uriOf } = loadLibraryModel(serverDir);
         const library = new StandardLibrary(model as StandardLibraryModel, uriOf);

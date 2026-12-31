@@ -1,13 +1,13 @@
 /**
  * The standard library's model (`sysml.library/.sysml-library-model.json`): its file, schema version and
- * types. It holds every element of the standard library the server resolves names to, by its standard ID
+ * types. It holds every element of the standard library the server resolves names to or that its text declares, by its standard ID
  * (KerML 9.1, SysML 9.1), with its memberships and the targets of its relationships as IDs, as the
  * release's XMI gives them. Written offline by `scripts/library-model.ts` (`make library-model`); read by
  * the server.
  */
 
 /** The version of this schema; raised by every change of it, so a model of another version is refused. */
-export const STANDARD_LIBRARY_MODEL_VERSION = 1;
+export const STANDARD_LIBRARY_MODEL_VERSION = 2;
 
 /** The model's file, in the standard library's directory. */
 export const STANDARD_LIBRARY_MODEL_FILE = '.sysml-library-model.json';
@@ -39,7 +39,10 @@ export interface StandardLibraryModelElement {
     name?: string;
     /** Its effective short name. */
     shortName?: string;
-    /** Its owner's ID; none for a top-level package. */
+    /**
+     * Its owner's ID; none for a top-level package. For an element declared in an expression (a parameter of an expression
+     * body), the nearest element of the model around it, which does not have it in its `members`.
+     */
     owner?: string;
     /** The visibility of its owning membership, unless public. */
     visibility?: 'private' | 'protected';

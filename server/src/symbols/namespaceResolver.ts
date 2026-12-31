@@ -968,11 +968,12 @@ export class NamespaceResolver {
 
     /**
      * The cache holding `scope`'s member table: the process's for a standard library namespace,
-     * whose table reads library elements only, else `indexes`'.
+     * whose table reads library elements only, else `indexes`'. Also `indexes`' for the registry of a library
+     * document, whose own elements stand in for the library's (`ElementRegistry.sharesStandardLibrary`).
      */
     private tableCacheOf(scope: NamespaceScope, indexes: SymbolIndexes): ResolverCache {
         const library = indexes.registry.standardLibrary;
-        if (!library || !isElementScope(scope) || !indexes.registry.isStandardLibraryElement(scope)) return this.cacheOf(indexes);
+        if (!library || !indexes.registry.sharesStandardLibrary || !isElementScope(scope) || !indexes.registry.isStandardLibraryElement(scope)) return this.cacheOf(indexes);
         let cache = libraryCaches.get(library);
         if (!cache) {
             cache = { tables: new Map(), ownedOnly: new Set(), targets: new Map(), inProgress: [], sources: new Map(), dependents: new Map(), standaloneBySpecific: new Map() };
@@ -1755,11 +1756,11 @@ export class NamespaceResolver {
 
     /**
      * The standard library's cache, for a library `symbol` and while no library table is being computed, so a result
-     * read from the library's tables is final; else undefined.
+     * read from the library's tables is final; else undefined, as for a library document's registry (`tableCacheOf`).
      */
     private settledLibraryCacheOf(symbol: SysMLSymbol | undefined, indexes: SymbolIndexes): ResolverCache | undefined {
         const library = indexes.registry.standardLibrary;
-        if (!library || !symbol || !library.isLibrarySymbol(symbol)) return undefined;
+        if (!library || !indexes.registry.sharesStandardLibrary || !symbol || !library.isLibrarySymbol(symbol)) return undefined;
         const cache = libraryCaches.get(library);
         return cache && cache.inProgress.length === 0 ? cache : undefined;
     }

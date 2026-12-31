@@ -65,6 +65,9 @@ export interface RegistryRelationship {
     declarations: Declaration[];
 }
 
+/** The ID the element of declaration `symbol`, owned by the element with `ownerId`, already has; none for one whose ID is derived. */
+export type GivenIdOf = (symbol: SysMLSymbol, ownerId: string | undefined) => string | undefined;
+
 /** An element of the registry with what it is derived from: its declarations, owner, members and path. */
 interface Node {
     element: RegistryElement;
@@ -118,11 +121,13 @@ export class ElementRegistry {
      * @param standardLibrary the standard library, whose elements and relationships the registry
      * gives by ID beside the workspace's (`getElement`, `getRelationship`, `symbolsOf`): the
      * process's (`setStandardLibrary`) unless given
+     * @param givenIdOf the IDs elements already have, instead of ones derived from their paths
      */
     constructor(
         private readonly ownerOf: (symbol: SysMLSymbol) => SysMLSymbol | undefined,
         private readonly writeIds = false,
         readonly standardLibrary: StandardLibrary | undefined = getStandardLibrary(),
+        private readonly givenIdOf?: GivenIdOf,
     ) {}
 
     /**
@@ -172,6 +177,14 @@ export class ElementRegistry {
     /** The relationship with `symbolId`, if any: a workspace relationship, or a standard library relationship. */
     getRelationship(symbolId: string): RegistryRelationship | undefined {
         return this.relationships.get(symbolId) ?? this.standardLibrary?.getRelationship(symbolId);
+    }
+
+    /**
+     * Whether what is resolved among standard library elements alone is the same as in any other registry. Not when
+     * elements have given IDs: those of a library document have library elements' IDs, and stand in for them.
+     */
+    get sharesStandardLibrary(): boolean {
+        return this.standardLibrary !== undefined && this.givenIdOf === undefined;
     }
 
     /** Whether `element` is a standard library element, not one of the workspace. */
@@ -372,7 +385,7 @@ export class ElementRegistry {
                 group.forEach((root, index) => {
                     const suffix = index === 0 ? '' : `#${index + 1}`;
                     const symbol = root.symbols[0];
-                    const id = RegistryIds.topLevel(symbol.uri, segment, suffix);
+                    const id = this.givenIdOf?.(symbol, undefined) ?? RegistryIds.topLevel(symbol.uri, segment, suffix);
                     const qualifiedPath = namedPath(symbol) ? segment : undefined;
                     if (this.place(root, id, segment + suffix, qualifiedPath, id)) changed.push(root);
                 });
@@ -407,7 +420,8 @@ export class ElementRegistry {
             for (const [path, group] of groupByPath(entries)) {
                 group.forEach((node, index) => {
                     const unique = index === 0 ? path : `${path}#${index + 1}`;
-                    this.place(node, RegistryIds.member(root.element.symbolId, unique), unique, qualifiedPaths.get(node), root.element.symbolId);
+                    const id = this.givenIdOf?.(node.symbols[0], node.owner?.element.symbolId) ?? RegistryIds.member(root.element.symbolId, unique);
+                    this.place(node, id, unique, qualifiedPaths.get(node), root.element.symbolId);
                 });
             }
             for (const owner of level) owner.element.ownedElementIds = owner.members.map(member => member.element.symbolId);

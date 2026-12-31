@@ -5,10 +5,8 @@
  */
 import { resolve } from 'node:path';
 import { loadStandardLibrary } from '../../server/src/library/standardLibrary.js';
-import { initStandardLibraryFiles } from '../../server/src/library/standardLibraryFiles.js';
 
 // The directory of the bundled server module, from which the server finds the library (`../../sysml.library`).
 const serverDir = resolve(__dirname, '..', '..', 'dist', 'server');
 const { error } = loadStandardLibrary(serverDir);
 if (error) throw new Error(`The standard library model does not load: ${error}`);
-initStandardLibraryFiles(serverDir);

@@ -19,12 +19,10 @@ export class DocumentSymbolProvider {
         // The workspace symbol table's: a usage named after a feature in another
         // document is named after it, and named again when that document changes.
         // Conjugates (SysML 8.3.12.2 conjugated port definitions and their features) have no text of their own.
-        // A standard library document's are the library's elements it declares, by the library model's ranges.
-        const workspace = this.documentManager.getWorkspaceSymbolTable();
-        const library = workspace.getElementRegistry().standardLibrary;
+        // A standard library document's are the library's, by their standard IDs, as the library declares them.
         const uri = params.textDocument.uri;
-        const symbols = (library?.isLibraryDocument(uri) ? library.symbolsOfDocument(uri) : workspace.getSymbolsForUri(uri))
-            .filter(sym => !sym.conjugated);
+        const symbolTable = this.documentManager.getStandardLibraryDocument(uri)?.symbolTable ?? this.documentManager.getWorkspaceSymbolTable();
+        const symbols = symbolTable.getSymbolsForUri(uri).filter(sym => !sym.conjugated);
 
         // Build hierarchical structure
         return this.buildHierarchy(symbols);

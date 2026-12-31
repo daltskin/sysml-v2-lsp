@@ -10,6 +10,7 @@
 import { Range } from 'vscode-languageserver/node';
 import { analyseComplexity, type ComplexityReport } from '../analysis/complexityAnalyzer.js';
 import { DocumentManager } from '../documentManager.js';
+import type { StandardLibraryDocument } from '../library/standardLibraryDocument.js';
 import type { Declaration, RegistryElement } from '../symbols/elementRegistry.js';
 import { clashNamesOf, describeAliasIssue, describeConflictingDeclarations, findConflicts, otherDeclarations } from '../symbols/namespaceResolver.js';
 import { describeNamingIssue, describeResultDirectionIssue, describeUnresolvedNamingRedefinition, SymbolTable } from '../symbols/symbolTable.js';
@@ -279,21 +280,23 @@ export class SysMLModelProvider {
 
         // The workspace symbol table: this document's symbols there carry the names, symbol IDs and
         // owners that depend on other documents, and are rebuilt when those change.
-        const symbolTable = this.documentManager.getWorkspaceSymbolTable();
+        // A standard library document is not part of the workspace: its symbols are the library's, by their standard IDs.
+        const libraryDocument = this.documentManager.getStandardLibraryDocument(uri);
+        const symbolTable = libraryDocument?.symbolTable ?? this.documentManager.getWorkspaceSymbolTable();
 
-        const text = this.documentManager.getText(uri) ?? '';
+        const text = libraryDocument?.text ?? this.documentManager.getText(uri) ?? '';
         const lines = text.split('\n');
 
         const result: SysMLModelResult = { version };
 
         // --- Elements ---
         if (scopeSet.has('elements')) {
-            result.elements = this.convertToElementDTOs(symbolTable, uri, lines, this.modelContext(symbolTable));
+            result.elements = this.convertToElementDTOs(symbolTable, uri, lines, this.modelContext(symbolTable, libraryDocument));
         }
 
         // --- Relationships ---
         if (scopeSet.has('relationships')) {
-            result.relationships = this.extractRelationships(symbolTable, uri, lines, this.modelContext(symbolTable));
+            result.relationships = this.extractRelationships(symbolTable, uri, lines, this.modelContext(symbolTable, libraryDocument));
         }
 
         // --- Sequence Diagrams ---
@@ -313,7 +316,8 @@ export class SysMLModelProvider {
 
         // --- Semantic Diagnostics ---
         if (scopeSet.has('diagnostics')) {
-            result.diagnostics = this.extractSemanticDiagnostics(symbolTable, uri);
+            // A standard library document gets no diagnostics.
+            result.diagnostics = libraryDocument ? [] : this.extractSemanticDiagnostics(symbolTable, uri);
         }
 
         // --- Stats ---
@@ -593,9 +597,10 @@ export class SysMLModelProvider {
     /**
      * What a document's model reads from the element registry: the element a
      * parsed specialization's target resolves to (`NamespaceResolver.resolveTarget`),
-     * and the declarations of a package declared more than once.
+     * and the declarations of a package declared more than once. For a standard
+     * library document, a specialization's target is the one the release resolved.
      */
-    private modelContext(symbolTable: SymbolTable): ModelContext {
+    private modelContext(symbolTable: SymbolTable, libraryDocument?: StandardLibraryDocument): ModelContext {
         const registry = symbolTable.getElementRegistry();
         const indexes = symbolTable.getIndexes();
         const resolver = symbolTable.getResolver();
@@ -619,19 +624,23 @@ export class SysMLModelProvider {
             }
             return first;
         };
+        const targetIdOf = (specialization: OwnedSpecialization): string | undefined => {
+            const libraryTargetId = libraryDocument?.relationships.get(specialization)?.targetId;
+            if (libraryTargetId !== undefined) return libraryTargetId;
+            const relationship = registry.relationshipOf(specialization);
+            return relationship && resolver.resolveTarget(relationship, indexes).targetId;
+        };
         return {
-            targetIdOf: specialization => {
-                const relationship = registry.relationshipOf(specialization);
-                return relationship && resolver.resolveTarget(relationship, indexes).targetId;
-            },
+            targetIdOf,
             aliasedIdOf: alias => resolver.aliasedElementOf(alias, indexes).symbol?.symbolId,
             portDefinitionIdOf: specialization => {
-                const relationship = registry.relationshipOf(specialization);
-                const targetId = relationship && resolver.resolveTarget(relationship, indexes).targetId;
+                const targetId = targetIdOf(specialization);
                 const conjugate = targetId === undefined ? undefined : registry.getElement(targetId);
                 return conjugate?.kind === SysMLElementKind.ConjugatedPortDef ? conjugate.ownerId : undefined;
             },
             specificIdOf: specialization => {
+                const librarySpecificId = libraryDocument?.relationships.get(specialization)?.specificId;
+                if (librarySpecificId !== undefined) return librarySpecificId;
                 const relationship = registry.relationshipOf(specialization);
                 return relationship && resolver.resolveSpecific(relationship, indexes).targetId;
             },

@@ -5,16 +5,18 @@
  *
  * The XMI is the library's normative machine-readable form (KerML 9.1): every element has its standard
  * `elementId`, and every relationship names its target by `elementId`, as the reference implementation that
- * wrote the release resolved it. The model keeps the elements a name can resolve to, and their owners: an
- * element with an effective name or short name, or with such an element below it, and the aliases. It leaves
- * out what the server does not resolve names to: comments and documentation (kept as their owner's
- * documentation), multiplicities, literals and expressions, feature values and result expressions, and the
- * features standing for feature chains (kept as their relationship's `chain`). This resolves no name.
+ * wrote the release resolved it. The model keeps the elements a name can resolve to, those the textual library
+ * declares, unnamed ones included, and the owners of either: an element with an effective name or short name or a
+ * declaration, or with such an element below it, and the aliases. It leaves out what is neither: comments and
+ * documentation (kept as their owner's documentation), multiplicities, literals and expressions, feature values and
+ * result expressions, and the features standing for feature chains (kept as their relationship's `chain`). An element
+ * declared below one of these, such as a parameter of an expression body, has as its owner the nearest element kept,
+ * which does not have it as a member: no name resolves to it there. This resolves no name.
  *
  * What the XMI does not record is derived: an effective name, by following naming features by ID (KerML
- * 8.3.3.3.4, SysML 8.3.6.4, 8.3.17.14); and each element's position, from the textual library, parsed with
- * the server's parser, matching the element by its qualified name, as the textual library has no IDs. An
- * element without a declaration of its own found there has no position, only its document.
+ * 8.3.3.3.4, SysML 8.3.6.4, 8.3.17.14); and each element's position, from the textual library, parsed
+ * with the server's parser, each declaration matched to its element by structure (`libraryDeclarations.ts`), as the
+ * textual library has no IDs. An element without a declaration of its own there has no position, only its document.
  *
  * The model is checked against the XMI itself (`checkLibraryModel`): every element of the XMI with a declared name
  * or short name, and every alias, is in the model with the XMI's ID, name, short name, kind and owner, unless the
@@ -31,18 +33,16 @@
  */
 import { readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import { languageOf } from '../server/src/language/languages.js';
+import { fileURLToPath } from 'node:url';
 import {
     STANDARD_LIBRARY_MODEL_FILE, STANDARD_LIBRARY_MODEL_VERSION,
     type StandardLibraryModel, type StandardLibraryModelElement, type StandardLibraryModelImport, type StandardLibraryModelRelationship, type StandardLibraryRange, type StandardLibraryRelationshipKind,
 } from '../server/src/library/standardLibraryModel.js';
 import { elementKindOf } from '../server/src/library/standardLibraryElementKinds.js';
 import { loadDFASnapshots } from '../server/src/parser/dfaLoader.js';
-import { parseDocument } from '../server/src/parser/parseDocument.js';
 import type { SysMLSymbol } from '../server/src/symbols/sysmlElements.js';
-import { SymbolTable } from '../server/src/symbols/symbolTable.js';
 import { splitQualifiedName, unquoteName } from '../server/src/utils/identUtils.js';
+import { matchDeclarations } from './libraryDeclarations.js';
 import { libraryElementIds, libraryFileOf } from './libraryElementIds.js';
 import { downloadRelease, recordedRelease, withCache } from './libraryRelease.js';
 import { nodesOf, readXmi, referencesOf, type XmiNode } from './xmiReader.js';
@@ -111,11 +111,6 @@ const PROPERTIES = [
 /** The metaclass of an XMI element: its `xsi:type`, or for the root its tag (`sysml:Namespace`). */
 function metaclassOf(node: XmiNode): string {
     return (node.attributes.get('xsi:type') ?? node.tag).replace(/^sysml:/, '');
-}
-
-/** The model's key of a qualified name: its names, unquoted, separated by NUL. */
-function nameKey(names: readonly string[]): string {
-    return names.join('\0');
 }
 
 /** What `buildLibraryModel` gives: the model, and what it found, for the report. */
@@ -219,17 +214,49 @@ export function buildLibraryModel(xmiFiles: readonly SourceFile[], libraryFiles:
         return names;
     };
 
-    // The elements kept: named ones, aliases, and the owners of either.
-    const keptBelow = new Map<XmiNode, boolean>();
     const isAlias = (relationship: XmiNode) => metaclassOf(relationship) === 'Membership'
         && (relationship.attributes.has('memberName') || relationship.attributes.has('memberShortName'));
+
+    // The declaration of each element that has one in the textual library.
+    const declarationOf = new Map<XmiNode, SysMLSymbol>();
+    const contentOf = new Map(libraryFiles.map(file => [file.path.split(sep).join('/'), file.content]));
+    for (const { file, root } of roots) {
+        const path = libraryFileOf(file.path);
+        const content = contentOf.get(path);
+        if (content === undefined) continue;
+        const { declarationOf: matched, unmatched } = matchDeclarations(path, content, root, {
+            metaclassOf: node => isAlias(node) ? 'Alias' : metaclassOf(node),
+            nameOf: node => {
+                if (isAlias(node)) return node.attributes.get('memberName') ?? node.attributes.get('memberShortName');
+                const { name, shortName } = effectiveNamesOf(node);
+                return name ?? shortName;
+            },
+            ownsElement: relationship => OWNING_MEMBERSHIPS.has(metaclassOf(relationship)) || LEFT_OUT_RELATIONSHIPS.has(metaclassOf(relationship)),
+            isTransparent: node => LEFT_OUT_RELATIONSHIPS.has(metaclassOf(node)) || isLeftOut(metaclassOf(node), isDeclaredNamed(node)),
+        });
+        for (const [node, declaration] of matched) declarationOf.set(node, declaration);
+        if (unmatched.length > 0) count('declarations without an element found (left out)', unmatched.length);
+    }
+    /** The topmost declared elements below `node`, which the model leaves out, in document order. */
+    const declaredBelow = (node: XmiNode): XmiNode[] => {
+        const found: XmiNode[] = [];
+        const pending = [...node.children].reverse();
+        for (let current = pending.pop(); current; current = pending.pop()) {
+            if (declarationOf.has(current)) found.push(current);
+            else pending.push(...[...current.children].reverse());
+        }
+        return found;
+    };
+
+    // The elements kept: named ones, declared ones, aliases, and the owners of any.
+    const keptBelow = new Map<XmiNode, boolean>();
     const keeps = (element: XmiNode): boolean => {
         const known = keptBelow.get(element);
         if (known !== undefined) return known;
         let kept = false;
         if (!isLeftOut(metaclassOf(element), isDeclaredNamed(element))) {
             const { name, shortName } = effectiveNamesOf(element);
-            kept = name !== undefined || shortName !== undefined
+            kept = name !== undefined || shortName !== undefined || declarationOf.has(element)
                 || element.children.some(child => child.tag === 'ownedRelationship' && isAlias(child));
             for (const { membership, element: owned } of ownedThroughMemberships(element)) {
                 if (!LEFT_OUT_RELATIONSHIPS.has(metaclassOf(membership)) && keeps(owned)) kept = true;
@@ -343,6 +370,10 @@ export function buildLibraryModel(xmiFiles: readonly SourceFile[], libraryFiles:
         const relationships: StandardLibraryModelRelationship[] = [];
         const imports: StandardLibraryModelImport[] = [];
         const owned: { membership: XmiNode; element: XmiNode }[] = [];
+        /** The declared elements below `leftOut`, owned by this element but not its members. */
+        const ownDeclaredBelow = (leftOut: XmiNode): void => {
+            for (const declared of declaredBelow(leftOut)) owned.push({ membership: declared.parent!, element: declared });
+        };
         for (const relationship of node.children) {
             if (relationship.tag !== 'ownedRelationship') continue;
             const relationshipMetaclass = metaclassOf(relationship);
@@ -354,9 +385,12 @@ export function buildLibraryModel(xmiFiles: readonly SourceFile[], libraryFiles:
                     // A relationship declared on its own, a member of this namespace (KerML 8.2.4.1.2).
                     const standalone = specializationOf(ownedElement, true);
                     if (standalone) relationships.push(standalone);
-                } else if (keeps(ownedElement)) {
+                }
+                if (keeps(ownedElement)) {
                     owned.push({ membership: relationship, element: ownedElement });
                     members.push(idOf(ownedElement));
+                } else {
+                    ownDeclaredBelow(ownedElement);
                 }
                 continue;
             }
@@ -373,6 +407,7 @@ export function buildLibraryModel(xmiFiles: readonly SourceFile[], libraryFiles:
                 problems.add(`${fileOf(relationship)}:${relationship.line}: a relationship ${relationshipMetaclass} the generator does not handle`);
                 continue;
             }
+            if (LEFT_OUT_RELATIONSHIPS.has(relationshipMetaclass)) ownDeclaredBelow(relationship);
             const specialization = specializationOf(relationship, false);
             if (specialization) relationships.push(specialization);
             const imported = importOf(relationship);
@@ -419,25 +454,17 @@ export function buildLibraryModel(xmiFiles: readonly SourceFile[], libraryFiles:
         if (element.target !== undefined && !recorded.has(element.target)) count('alias targets outside the model');
     }
 
-    // Positions, from the textual library: each named element matched by its qualified name.
-    const qualifiedNames = new Map<string, string[]>();
+    // Positions, from the textual library: each declared element's.
+    const rangeOf = (r: SysMLSymbol['range']): StandardLibraryRange => [r.start.line, r.start.character, r.end.line, r.end.character];
     for (const element of elements) {
-        const owner = element.owner === undefined ? [] : qualifiedNames.get(element.owner);
-        const name = element.name ?? element.shortName;
-        if (owner && name !== undefined) qualifiedNames.set(element.id, [...owner, name]);
-    }
-    const declarations = declarationsOf(libraryFiles);
-    for (const element of elements) {
-        const names = qualifiedNames.get(element.id);
-        // A conjugated port definition is implied (SysML 8.3.12.2): the text's conjugate stands at its original's declaration.
-        const declaration = names && element.metaclass !== 'ConjugatedPortDefinition' ? declarations.get(nameKey(names)) : undefined;
-        if (declaration && (element.file === undefined || files[element.file] === declaration.file)) {
-            element.range = declaration.range;
-            element.selectionRange = declaration.selectionRange;
-            count('positions matched by qualified name');
+        const declaration = declarationOf.get(byId.get(element.id)!);
+        if (declaration) {
+            element.range = rangeOf(declaration.range);
+            element.selectionRange = rangeOf(declaration.selectionRange);
+            count('elements with a declaration');
         } else {
             // No other element's position: a declaration that is not the element's would put it in an outline twice.
-            count(names ? 'named elements without a declaration found (no position)' : 'unnamed elements (no position)');
+            count('elements without a declaration (no position)');
         }
     }
 
@@ -501,35 +528,6 @@ export function checkLibraryModel(model: StandardLibraryModel, xmiFiles: readonl
     }
     if (problems.size > 0) throw new Error(`the library model differs from the XMI (${problems.size} problems):\n  ${[...problems].slice(0, 40).join('\n  ')}`);
     return counts;
-}
-
-/** A declaration of the textual library: its document, and its range and its name's. */
-interface Declaration {
-    file: string;
-    range: StandardLibraryRange;
-    selectionRange: StandardLibraryRange;
-}
-
-/**
- * The declarations of the textual library's documents `libraryFiles`, by the key of their qualified names
- * (`nameKey`), the first of each: each document parsed and walked into symbols on its own, by the server's
- * parser, so a declaration is found wherever its document's own text puts it.
- */
-function declarationsOf(libraryFiles: readonly SourceFile[]): Map<string, Declaration> {
-    const declarations = new Map<string, Declaration>();
-    const range = (r: SysMLSymbol['range']): StandardLibraryRange => [r.start.line, r.start.character, r.end.line, r.end.character];
-    for (const { path, content } of libraryFiles) {
-        const file = path.split(sep).join('/');
-        const uri = pathToFileURL(join('/sysml.library', file)).toString();
-        const table = new SymbolTable();
-        table.build(uri, parseDocument(content, languageOf(uri)));
-        for (const symbol of table.getIndexes().byId.values()) {
-            if (!symbol.qualifiedName) continue;
-            const key = nameKey(splitQualifiedName(symbol.qualifiedName).map(unquoteName));
-            if (!declarations.has(key)) declarations.set(key, { file, range: range(symbol.range), selectionRange: range(symbol.selectionRange) });
-        }
-    }
-    return declarations;
 }
 
 /** The files under `dir` with one of `extensions`, relative to it, in order. */
