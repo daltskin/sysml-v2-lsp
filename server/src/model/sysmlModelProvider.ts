@@ -467,6 +467,11 @@ export class SysMLModelProvider {
             if (symbol.featureValue.isInitial) attributes['isInitial'] = true;
         }
 
+        // The result expression is parsed from the element's own body.
+        if (symbol.resultExpression) {
+            attributes['resultExpression'] = symbol.resultExpression;
+        }
+
         // Inline relationships for this element
         const relationships: RelationshipDTO[] = [];
 
