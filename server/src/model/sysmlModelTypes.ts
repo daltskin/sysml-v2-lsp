@@ -264,6 +264,9 @@ export interface SysMLElementDTO {
      *   direction     – Feature direction: 'in' | 'out' | 'inout'
      *   requirementKind – 'assumption' | 'requirement' for an assumed or required
      *                   constraint of a requirement (SysML 8.3.21.6, `assume` / `require`)
+     *   isNegated     – true for a negated assert constraint or satisfy requirement usage
+     *                   (`not`, SysML 7.20.3, 7.21.4) or KerML invariant (`inv false`,
+     *                   KerML 8.2.5.7.4); absent when not negated
      *   isReturn      – true for a result parameter (`return`, SysML 8.2.2.19
      *                   `ReturnParameterMember`); its direction is 'out'
      *   multiplicity  – Multiplicity string (e.g., "0..1", "1..*")
