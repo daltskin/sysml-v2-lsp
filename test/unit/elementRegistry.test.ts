@@ -18,6 +18,13 @@ function build(documents: Array<{ uri: string; text: string }>): SymbolTable {
     return st;
 }
 
+/** Index each document in order, then refresh semantics once, as DocumentManager does. */
+function buildAll(documents: Array<{ uri: string; text: string }>): SymbolTable {
+    const st = new SymbolTable();
+    st.buildAll(documents.map(({ uri, text }) => [uri, parseDocument(text)]));
+    return st;
+}
+
 /** The elements named `name`, in registry order. */
 function named(registry: ElementRegistry, name: string): RegistryElement[] {
     return registry.getElements().filter(e => e.name === name);
@@ -143,6 +150,35 @@ package Q { package B; library package B; part def B; }
         expect(one(st.getElementRegistry(), 'P').symbolId).toBe(id);
         expect(one(st.getElementRegistry(), 'P').declarations).toHaveLength(1);
     });
+
+    it('agrees with a fresh batch as dependent documents arrive, change, disappear and return', () => {
+        const usage = { uri: 'file:///w/a.sysml', text: 'package Q { action def Work { perform P::Lib::r; } }\n' };
+        const library = { uri: 'file:///w/z.sysml', text: 'package P { action def Lib { action <r> original; } }\n' };
+        const documents = new Map<string, { uri: string; text: string }>();
+        const st = new SymbolTable();
+        const expectCurrent = (name: string) => {
+            const target = st.getResolver().resolveNameIn(st.getSymbol('Q::Work'), 'P::Lib::r', st.getIndexes());
+            expect(target?.name).toBe(name === 'r' ? undefined : name);
+            expect(st.getSymbolsForUri(usage.uri).filter(symbol => symbol.namingReference !== undefined).map(nameText)).toEqual([name]);
+            expect(snapshot(st.getElementRegistry())).toEqual(snapshot(buildAll([...documents.values()]).getElementRegistry()));
+        };
+        const open = (document: { uri: string; text: string }) => {
+            documents.set(document.uri, document);
+            st.build(document.uri, parseDocument(document.text));
+        };
+        open(usage);
+        expectCurrent('r');
+        open(library);
+        expectCurrent('original');
+        const renamed = { ...library, text: library.text.replace('original', 'renamed') };
+        open(renamed);
+        expectCurrent('renamed');
+        documents.delete(library.uri);
+        st.removeUri(library.uri);
+        expectCurrent('r');
+        open(renamed);
+        expectCurrent('renamed');
+    });
 });
 
 describe('ElementRegistry: same-named elements', () => {
@@ -233,7 +269,7 @@ describe('ElementRegistry: corpus', () => {
         ...filesUnder(join(ROOT, 'test', 'fixtures', 'valid')),
     ];
     const documents = files.map(file => ({ uri: pathToFileURL(file).href, text: readFileSync(file, 'utf8') }));
-    const st = build(documents);
+    const st = buildAll(documents);
     const registry = st.getElementRegistry();
 
     it('is well formed', () => {
@@ -257,9 +293,9 @@ describe('ElementRegistry: corpus', () => {
     });
 
     it('is the same in reverse indexing order, and after removing a document and adding it back', () => {
-        const reversed = build([...documents].reverse()).getElementRegistry();
+        const reversed = buildAll([...documents].reverse()).getElementRegistry();
         expect(snapshot(reversed)).toEqual(snapshot(registry));
-        const again = build(documents);
+        const again = buildAll(documents);
         const last = documents[documents.length - 1];
         again.removeUri(last.uri);
         again.build(last.uri, parseDocument(last.text));

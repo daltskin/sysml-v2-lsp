@@ -80,7 +80,7 @@ export interface SysMLModelResult {
     /** Pre-extracted sequence diagrams (when scope includes 'sequenceDiagrams'). */
     sequenceDiagrams?: SequenceDiagramDTO[];
 
-    /** Pre-extracted activity diagrams (when scope includes 'activityDiagrams'). */
+    /** Pre-extracted action flow views (when scope includes 'activityDiagrams'). */
     activityDiagrams?: ActivityDiagramDTO[];
 
     /** Resolved type information keyed by qualified name, as KerML 8.3.2.1.2 represents it (when scope includes 'resolvedTypes'). */
@@ -328,7 +328,11 @@ export interface RelationshipDTO {
     /** Source element name, else its short name (absent for shorthand satisfy/verify without `by`); see `sourceId`. */
     source?: string;
 
-    /** `symbolId` of the source element, when the source is the element declaring the relationship. */
+    /**
+     * `symbolId` of the source element, when the source is the element declaring the relationship, and
+     * for a succession shorthand, a `then` before the declaration of its target or before its name
+     * (SysML 7.13.5, 7.17.4), whose `targetId` is the `symbolId` of that target.
+     */
     sourceId?: string;
 
     /**
@@ -457,7 +461,7 @@ export interface MessageDTO {
 }
 
 // ---------------------------------------------------------------------------
-// 2.4 Activity Diagrams
+// 2.4 Action Flow Views
 // ---------------------------------------------------------------------------
 
 export interface ActivityDiagramDTO {

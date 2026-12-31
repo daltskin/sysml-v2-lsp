@@ -3360,7 +3360,9 @@ describe('the grammar rules that own imports (SysML 8.2.2, 8.2.2.27, KerML 8.2.4
             return undefined;
         };
         // A payload feature declares no body: a listed body is reachable from it only through an expression.
-        const withoutBody = ['payloadFeature'];
+        // Nor does a succession after an entry action, which ends with its semicolon (SysML 8.2.2.18.1 `EntryTransitionMember`).
+        // Nor do an if, while, loop or for action: what is between their braces is the body of an action of its own (SysML 8.2.2.17.7 `ActionBodyParameter`), which has no symbol (a known problem).
+        const withoutBody = ['payloadFeature', 'entryTransitionMember', 'ifNode', 'whileLoopNode', 'forLoopNode'];
         const tooDeep = [...declaring].filter(name => !withoutBody.includes(name) && (distanceToBody(name) ?? 0) > MAX_RULE_SEARCH_DEPTH + 1);
         expect(tooDeep).toEqual([]);
     });

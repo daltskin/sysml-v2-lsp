@@ -200,6 +200,8 @@ const SYSML_RULE_KINDS: RuleKinds = {
         [SysMLv2Parser.RULE_successionAsUsage, SysMLElementKind.SuccessionAsUsage],  // 250
         // A succession shorthand in an action body (`then a2;`, `if g then a2;`, `else a2;`, SysML 7.17.4, 7.17.5).
         [SysMLv2Parser.RULE_actionTargetSuccession, SysMLElementKind.SuccessionAsUsage], // 329
+        // The same shorthand after a state's entry action (`then s;`, `if g then s;`, SysML 7.18.2, 8.2.2.18.1).
+        [SysMLv2Parser.RULE_entryTransitionMember, SysMLElementKind.SuccessionAsUsage], // 340
         // A long conditional succession in an action body (`first a if g then b;`, SysML 7.17.5).
         [SysMLv2Parser.RULE_guardedSuccession, SysMLElementKind.SuccessionAsUsage],  // 333
         [SysMLv2Parser.RULE_actionUsage, SysMLElementKind.ActionUsage],             // 287
@@ -207,6 +209,18 @@ const SYSML_RULE_KINDS: RuleKinds = {
         [SysMLv2Parser.RULE_decisionNode, SysMLElementKind.DecisionNode],           // 297
         [SysMLv2Parser.RULE_joinNode, SysMLElementKind.JoinNode],                   // 298
         [SysMLv2Parser.RULE_forkNode, SysMLElementKind.ForkNode],                   // 299
+        // The other action nodes (SysML 8.2.2.17.4 to 8.2.2.17.7).
+        [SysMLv2Parser.RULE_sendNode, SysMLElementKind.SendActionUsage],            // 308
+        [SysMLv2Parser.RULE_acceptNode, SysMLElementKind.AcceptActionUsage],        // 300
+        [SysMLv2Parser.RULE_assignmentNode, SysMLElementKind.AssignmentActionUsage], // 315
+        [SysMLv2Parser.RULE_terminateNode, SysMLElementKind.TerminateActionUsage],  // 320
+        [SysMLv2Parser.RULE_ifNode, SysMLElementKind.IfActionUsage],                // 321
+        [SysMLv2Parser.RULE_whileLoopNode, SysMLElementKind.WhileLoopActionUsage],  // 326
+        [SysMLv2Parser.RULE_forLoopNode, SysMLElementKind.ForLoopActionUsage],      // 327
+        // A state's `entry`, `do` or `exit` action written as one of them (SysML 8.2.2.18.1).
+        [SysMLv2Parser.RULE_stateSendActionUsage, SysMLElementKind.SendActionUsage], // 344
+        [SysMLv2Parser.RULE_stateAcceptActionUsage, SysMLElementKind.AcceptActionUsage], // 343
+        [SysMLv2Parser.RULE_stateAssignmentActionUsage, SysMLElementKind.AssignmentActionUsage], // 345
         [SysMLv2Parser.RULE_stateUsage, SysMLElementKind.StateUsage],               // 348
         [SysMLv2Parser.RULE_requirementUsage, SysMLElementKind.RequirementUsage],   // 389
         [SysMLv2Parser.RULE_constraintUsage, SysMLElementKind.ConstraintUsage],     // 372

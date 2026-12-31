@@ -892,7 +892,7 @@ package Demo {
             });
         });
 
-        it('should preserve declared branching successions in activity diagrams', async () => {
+        it('should preserve declared branching successions in action flow views', async () => {
             const model = await getModelForText(`
 package Demo {
     action def RoutePower {
@@ -925,7 +925,7 @@ package Demo {
     });
 
     // -------------------------------------------------------------------
-    // Activity Diagrams
+    // Action Flow Views
     // -------------------------------------------------------------------
 
     describe('activityDiagrams', () => {
@@ -1094,7 +1094,7 @@ package Test {
             expect(anonFlows).toEqual(expect.arrayContaining([['a1', 'decide'], ['decide', 'a2'], ['decide', 'a3']]));
         });
 
-        it('should extract action definitions as activity diagrams', async () => {
+        it('should extract action definitions as action flow views', async () => {
             const model = await getModelForText(`
 package Test {
     action def ProcessOrder {
@@ -1234,7 +1234,7 @@ package Test {
 
         // ------ D2: ActionUsage with children ------
 
-        it('should extract activity diagrams from action usages with children', async () => {
+        it('should extract action flow views from action usages with children', async () => {
             const model = await getModelForText(`
 package Test {
     action def MainProcess {
@@ -1547,7 +1547,7 @@ package VehicleModel {
     // Toaster integration test (D1 regression)
     // -------------------------------------------------------------------
 
-    describe('toaster activity flows', () => {
+    describe('toaster action flows', () => {
         it('should extract complete flows from toaster-system action defs', async () => {
             const model = await getModelForText(`
 package ToasterSystem {
@@ -5599,7 +5599,7 @@ package M {
                 ]);
             });
 
-            it('shows a shorthand that declares its target by its ends, else by its header without the body (SysML 7.17.4, KerML 8.3.2.1.2)', async () => {
+            it('shows a shorthand that declares its target by its ends, also an action node with its own keyword (SysML 7.17.4, KerML 8.3.2.1.2)', async () => {
                 const model = await getModelForText(`
 package M {
     action def A {
@@ -5613,9 +5613,9 @@ package M {
 `, ['elements']);
                 const owner = model.elements![0].children.find((e: any) => e.name === 'A')!;
                 const successions = owner.children.filter((e: any) => e.type === 'succession');
-                // An anonymous succession has no name; its display name is its ends, or its header when an end is no element.
+                // An anonymous succession has no name; its display name is its ends.
                 expect(successions.map((e: any) => e.name)).toEqual(['', '', '']);
-                expect(successions.map((e: any) => e.displayName)).toEqual(['init→x', 'then private action whileLoop while v <= 3', 'then terminate']);
+                expect(successions.map((e: any) => e.displayName)).toEqual(['init→x', 'loopy→whileLoop', 'whileLoop→terminate']);
             });
 
             it('gives a named then decide shorthand a succession element and relationship from the action before it to the decision, and on to each branch (SysML 7.17.3, 7.17.4, 7.17.5)', async () => {
@@ -6339,7 +6339,7 @@ package Test {
     // -------------------------------------------------------------------
 
     describe('perform action diagrams and qualified succession ends', () => {
-        it('gives a perform action with successions its own activity diagram, with their flows', async () => {
+        it('gives a perform action with successions its own action flow view, with their flows', async () => {
             const model = await getModelForText(`
 package P {
     action def A {
@@ -6393,7 +6393,7 @@ package P {
             expect(owner.actions.filter(a => a.name === 'p').map(a => a.type)).toEqual(['action']);
         });
 
-        it('gives a perform action nested in a perform action its own activity diagram', async () => {
+        it('gives a perform action nested in a perform action its own action flow view', async () => {
             const model = await getModelForText(`
 package P {
     action def A {
@@ -6410,7 +6410,7 @@ package P {
             expect(diagram?.flows.map(f => `${f.from}->${f.to}`)).toContain('q1->q2');
         });
 
-        it('gives no activity diagram to a perform action without successions', async () => {
+        it('gives no action flow view to a perform action without successions', async () => {
             const model = await getModelForText(`
 package P {
     action def A {
@@ -6443,7 +6443,7 @@ package P {
             expect(diagram.flows.some(f => f.from === 'p')).toBe(false);
         });
 
-        it('keeps the part as the flow node of a port end `p.o`, as a port flows as its part (SysML 8.2.2.13.3)', async () => {
+        it('gives no flow from a port end `p.o`, as neither the port nor its part is an action (SysML 7.17.1)', async () => {
             const model = await getModelForText(`
 package P {
     action def A {
@@ -6454,8 +6454,8 @@ package P {
 }
 `, ['activityDiagrams']);
             const diagram = model.activityDiagrams!.find(d => d.name === 'A')!;
-            expect(diagram.flows.map(f => `${f.from}->${f.to}`)).toContain('p->a2');
-            expect(diagram.actions.some(a => a.name === 'o')).toBe(false);
+            expect(diagram.flows).toEqual([]);
+            expect(diagram.actions.map(a => a.name)).toEqual(['a2']);
         });
     });
 

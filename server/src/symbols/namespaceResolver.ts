@@ -1503,7 +1503,7 @@ export class NamespaceResolver {
      * its own redefinitions only (KerML 8.3.3.1.10 `allRedefinedFeaturesOf`,
      * from `Feature::allRedefinedFeatures`, which reads `ownedRedefinition`).
      */
-    private allRedefinedFeaturesOf(feature: SysMLSymbol, indexes: SymbolIndexes): ReadonlySet<SysMLSymbol> {
+    allRedefinedFeaturesOf(feature: SysMLSymbol, indexes: SymbolIndexes): ReadonlySet<SysMLSymbol> {
         // A library feature redefines library features only, by ID, so its result holds for the process.
         const library = this.settledLibraryCacheOf(feature, indexes);
         const cached = library?.redefinedFeatures?.get(feature);
