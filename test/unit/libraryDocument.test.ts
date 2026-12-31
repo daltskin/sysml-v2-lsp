@@ -19,10 +19,15 @@ import type { SysMLElementDTO, SysMLModelResult } from '../../server/src/model/s
 import { DefinitionProvider } from '../../server/src/providers/definitionProvider.js';
 import { DocumentSymbolProvider } from '../../server/src/providers/documentSymbolProvider.js';
 import { HoverProvider } from '../../server/src/providers/hoverProvider.js';
+import { SysMLElementKind } from '../../server/src/symbols/sysmlElements.js';
 
 const LIBRARY_DIR = resolve(__dirname, '../../sysml.library');
 const SCALAR_VALUES = 'Kernel Libraries/Kernel Data Type Library/ScalarValues.kerml';
 const PARTS = 'Systems Library/Parts.sysml';
+const ACTIONS = 'Systems Library/Actions.sysml';
+const VIEWS = 'Systems Library/Views.sysml';
+const VECTOR_FUNCTIONS = 'Kernel Libraries/Kernel Function Library/VectorFunctions.kerml';
+const SPATIAL_ITEMS = 'Domain Libraries/Geometry/SpatialItems.sysml';
 const CAUSATION = 'Domain Libraries/Cause and Effect/CausationConnections.sysml';
 
 // The expected IDs come from the element ID list extracted from the release's XMI, not from the library model.
@@ -151,6 +156,8 @@ describe('an opened standard library document', () => {
         ['the qualifier of a redefinition', PARTS, 'ref self: Part :>> Item::self', 'Item', 0, 'Items::Item'],
         ['a typing', PARTS, 'ref self: Part :>> Item::self', 'Part', 0, 'Parts::Part'],
         ['a subsetting', PARTS, 'abstract port ownedPorts', 'ports', 0, 'Ports::ports'],
+        ['a redefinition the feature is named after', ACTIONS, 'ref action :>> accepter[0..0];', 'accepter', 0, 'Actions::TransitionAction::accepter'],
+        ['the qualifier of a redefinition the feature is named after', VIEWS, 'ref :>> ownedPerformances::this, subperformances::this', 'ownedPerformances', 0, 'Objects::Object::ownedPerformances'],
         ['an inherited feature, qualified', PARTS, 'ref part this : Part :>> Action::this', 'this', 1, 'Occurrences::Occurrence::this'],
     ])('goes to the declaration of the library element %s names, by ID', (_case, file, lineText, word, nth, expected) => {
         const dm = new DocumentManager();
@@ -159,6 +166,45 @@ describe('an opened standard library document', () => {
         const location = new DefinitionProvider(dm).provideDefinition({ textDocument: { uri: opened.uri }, position: positionOf(opened.lines, lineText, word, nth) });
         const target = library.symbolOf(libraryId(expected))!;
         expect(location).toEqual({ uri: target.uri, range: target.selectionRange });
+    });
+
+    it('goes to the feature each of two redefinitions names, segment by segment', () => {
+        const dm = new DocumentManager();
+        const opened = libraryDocument(VIEWS);
+        dm.parse(opened.document);
+        const targets = [['ownedPerformances', 0], ['this', 0], ['subperformances', 0], ['this', 1]].map(([word, nth]) => {
+            const location = new DefinitionProvider(dm).provideDefinition({ textDocument: { uri: opened.uri }, position: positionOf(opened.lines, 'ref :>> ownedPerformances::this, subperformances::this', word as string, nth as number) });
+            return location && { file: location.uri.split('/').pop(), start: location.range.start };
+        });
+        expect(targets).toEqual([
+            { file: 'Objects.kerml', start: { line: 54, character: 17 } },
+            { file: 'Objects.kerml', start: { line: 61, character: 21 } },
+            { file: 'Performances.kerml', start: { line: 62, character: 17 } },
+            { file: 'Performances.kerml', start: { line: 69, character: 21 } },
+        ]);
+    });
+
+    it.each([
+        // The qualifier is a result parameter, which has no name in the library.
+        [VECTOR_FUNCTIONS, 'feature :>> CartesianVectorOf::result::dimension', [
+            ['CartesianVectorOf', 'VectorFunctions.kerml', 166, 10], ['result', 'VectorFunctions.kerml', 174, 9], ['dimension', 'VectorFunctions.kerml', 175, 7],
+        ]],
+        // The qualifier inherits the redefined feature.
+        [SPATIAL_ITEMS, 'subitems::localClock', [
+            ['subitems', 'Items.sysml', 111, 16], ['localClock', 'Occurrences.kerml', 65, 22],
+        ]],
+    ] as const)('goes to the redefined feature in %s that %s names, and to its qualifiers', (file, name, expected) => {
+        const dm = new DocumentManager();
+        const opened = libraryDocument(file);
+        dm.parse(opened.document);
+        const line = opened.lines.findIndex(l => l.includes(name));
+        const start = opened.lines[line].indexOf(name);
+        const targets = expected.map(([word]) => {
+            const position = { line, character: start + name.indexOf(word) + 1 };
+            const location = new DefinitionProvider(dm).provideDefinition({ textDocument: { uri: opened.uri }, position });
+            return location && [word, location.uri.split('/').pop(), location.range.start.line, location.range.start.character];
+        });
+        expect(targets).toEqual(expected);
     });
 
     it('hovers the library element declared at a position, as a standard library element', () => {
@@ -249,6 +295,13 @@ describe('sysml/model of an opened standard library document', () => {
         expect(targetOf('ScalarValues::ScalarValue')).toBe(libraryId('Base::DataValue'));
     });
 
+    it('gives the general of a conjugated port definition no ID of another element', () => {
+        const { model, elements } = modelOf(new DocumentManager(), PORTS);
+        const conjugate = elements.find(({ name }) => name === '~Port')!;
+        const generals = model.relationships.filter(({ type, sourceId }) => type === 'specializes' && sourceId === conjugate.symbolId);
+        expect(generals.map(({ target, targetId }) => ({ target, targetId }))).toEqual([{ target: 'Object', targetId: undefined }]);
+    });
+
     it('has the element a workspace document\'s targetId names', () => {
         const dm = new DocumentManager();
         openRealTyping(dm);
@@ -326,14 +379,16 @@ describe('sysml/model of an opened standard library document', () => {
             const { elements, relationships, diagnostics } = new SysMLModelProvider(dm).getModel(DEMO_URI, 1);
             return { elements, relationships, diagnostics };
         };
-        const opened = new DocumentManager();
-        for (const file of ['Kernel Libraries/Kernel Semantic Library/Transfers.kerml', ITEMS]) modelOf(opened, file);
         const model = JSON.parse(readFileSync(join(LIBRARY_DIR, STANDARD_LIBRARY_MODEL_FILE), 'utf8')) as StandardLibraryModel;
+        // What is resolved in the library is kept with it: each side has a library for which nothing has been resolved yet.
+        const setNewLibrary = () => setStandardLibrary(new StandardLibrary(model, file => pathToFileURL(join(LIBRARY_DIR, ...file.split('/'))).href));
         const before = getStandardLibrary();
-        const after = demoModel(opened);
         try {
-            // A library of its own, for which nothing has been resolved yet.
-            setStandardLibrary(new StandardLibrary(model, file => pathToFileURL(join(LIBRARY_DIR, ...file.split('/'))).href));
+            setNewLibrary();
+            const opened = new DocumentManager();
+            for (const file of ['Kernel Libraries/Kernel Semantic Library/Transfers.kerml', ITEMS]) modelOf(opened, file);
+            const after = demoModel(opened);
+            setNewLibrary();
             expect(after).toEqual(demoModel(new DocumentManager()));
         } finally {
             setStandardLibrary(before);
@@ -359,8 +414,9 @@ describe('sysml/model of an opened standard library document', () => {
             expect(declared.filter(({ symbolId }) => !ids.has(symbolId)).map(({ symbolId }) => symbolId), file).toEqual([]);
             expect(outline, file).toHaveLength(declared.length);
             expect(model.diagnostics, file).toEqual([]);
-            // Those of library elements: not of the features copied into a conjugated port definition (below).
-            const specializations = model.relationships.filter(({ type, sourceId }) => SPECIALIZATIONS.has(type) && (sourceId === undefined || library.getElement(sourceId)));
+            // Those the library has: not those copied into the conjugated port definition `~Port` and its features (below).
+            const isCopied = (sourceId: string) => !library.getElement(sourceId) || library.getElement(sourceId)!.kind === SysMLElementKind.ConjugatedPortDef;
+            const specializations = model.relationships.filter(({ type, sourceId }) => SPECIALIZATIONS.has(type) && (sourceId === undefined || !isCopied(sourceId)));
             expect(specializations.filter(({ targetId }) => targetId === undefined || !library.getElement(targetId)).map(({ source, target }) => `${source} ${target}`), file).toEqual([]);
             elementCount += elements.length;
             outlineCount += outline.length;

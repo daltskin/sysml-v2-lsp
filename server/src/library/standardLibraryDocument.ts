@@ -33,9 +33,11 @@ export function standardLibraryDocument(library: StandardLibrary, uri: string, t
 /**
  * The library's relationship of each specialization written in the declaration of `symbol`: the element's own, in the
  * order written, which the library keeps; for a relationship declared on its own (KerML 8.2.4.1.2), the element itself.
- * None when the library does not have the same ones.
+ * None when the library does not have the same ones, nor for an implied conjugated port definition (SysML 8.3.12.2):
+ * its only relationship is the conjugation, and what `symbol` has is its original's.
  */
 function relationshipsOf(library: StandardLibrary, symbol: SysMLSymbol): [OwnedSpecialization, RegistryRelationship][] {
+    if (symbol.conjugated) return [];
     const written = symbol.ownedSpecializations ?? [];
     const ids = written.some(({ specific }) => specific) ? [symbol.symbolId] : library.getElement(symbol.symbolId)?.ownedRelationshipIds ?? [];
     const recorded = ids.flatMap(id => library.getRelationship(id) ?? []).filter(({ kind }) => kind !== 'import');

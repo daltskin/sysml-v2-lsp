@@ -86,18 +86,23 @@ export class StandardLibrary {
     /**
      * The general of one of the element `id`'s own specializations (a typing, subsetting, redefinition, specialization or
      * conjugation; not one declared on its own, nor a feature chain), when `segments` name it: its last segment the general's
-     * name or short name, and each one before it that of the general's owner in turn. The IDs, one for each segment, of the
-     * elements they name; none when no general is named so.
+     * name or short name, and each one before it that of the general's owner in turn. An owner without a name in the library,
+     * as a result parameter, whose name is that of the one it redefines (KerML 8.3.3.3.4), is named by its segment when its
+     * own owner is by the one before. The IDs, one for each segment, of the elements they name; none when no general is named so.
      */
     generalNamed(id: string, segments: readonly string[]): string[] | undefined {
+        const isNamed = (element: StandardLibraryModelElement | undefined, name: string) => element?.name === name || element?.shortName === name;
         for (const relationship of this.modelElements.get(id)?.relationships ?? []) {
             if (relationship.specific !== undefined || relationship.specificChain || relationship.chain) continue;
             const ids: string[] = [];
             let current: StandardLibraryModelElement | undefined = this.modelElements.get(relationship.target);
             for (let index = segments.length - 1; index >= 0 && current; index--) {
-                if (segments[index] !== current.name && segments[index] !== current.shortName) break;
+                const owner: StandardLibraryModelElement | undefined = current.owner === undefined ? undefined : this.modelElements.get(current.owner);
+                const isUnnamedOwner = ids.length > 0 && index > 0 && current.name === undefined && current.shortName === undefined &&
+                    isNamed(owner, segments[index - 1]);
+                if (!isNamed(current, segments[index]) && !isUnnamedOwner) break;
                 ids.unshift(current.id);
-                current = current.owner === undefined ? undefined : this.modelElements.get(current.owner);
+                current = owner;
             }
             if (ids.length === segments.length) return ids;
         }
@@ -143,14 +148,14 @@ export class StandardLibrary {
 
     /**
      * Whether a type of the library has a member by the name or short name `name`, which a workspace type may inherit by a
-     * specialization its kind implies (SysML 8.4.1).
+     * specialization its kind implies (SysML 8.4.1). A parameter of an expression body is a member of the body, not of the type.
      */
     hasTypeMember(name: string): boolean {
         if (!this.typeMemberNames) {
             this.typeMemberNames = new Set();
-            for (const { ownerId, name: memberName, shortName } of this.elements.values()) {
+            for (const { symbolId, ownerId, name: memberName, shortName } of this.elements.values()) {
                 const owner = ownerId === undefined ? undefined : this.elements.get(ownerId);
-                if (!owner || !isType(owner.kind)) continue;
+                if (!owner || !isType(owner.kind) || !this.memberIds.has(symbolId)) continue;
                 if (memberName !== undefined) this.typeMemberNames.add(memberName);
                 if (shortName !== undefined) this.typeMemberNames.add(shortName);
             }

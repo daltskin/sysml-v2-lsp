@@ -363,6 +363,12 @@ describe('names that go through an alias', () => {
             expect(sysml('package P { alias C for C; private import C::*; alias X for Nope; }').issues()).toEqual(['circular-alias C', 'unresolved-type X']);
         });
 
+        it.each(['a', 'p1', 'p2', 'sp', 'tp', 'subp', 'oSP', 'basisDirection'])(
+            'is reported in a type when only a parameter of an expression body in the standard library has its name, %s, which no type inherits', name => {
+                expect(sysml(`package P { part def T { alias A for ${name}; } alias B for T::${name}; }`).issues())
+                    .toEqual(['unresolved-type A', 'unresolved-type B']);
+            });
+
         it('is not reported in a type, which may inherit the name from the standard library (SysML 8.4.1)', () => {
             expect(sysml('package P { action def T { alias A for start; } alias B for T::start; }').issues()).toEqual([]);
         });

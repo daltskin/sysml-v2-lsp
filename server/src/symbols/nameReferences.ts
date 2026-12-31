@@ -4,7 +4,7 @@ import { TextDocument } from 'vscode-languageserver-textdocument';
 import { DocumentManager } from '../documentManager.js';
 import { joinQualifiedName, scanFeaturePaths, splitQualifiedName } from '../utils/identUtils.js';
 import { inheritsFeatures, NameResolution, ownerOf, ResolutionMode } from './namespaceResolver.js';
-import type { StandardLibrary } from '../library/standardLibrary.js';
+import type { StandardLibraryDocument } from '../library/standardLibraryDocument.js';
 import { isAnonymous, SysMLSymbol } from './sysmlElements.js';
 
 export interface NameReference extends Location {
@@ -58,6 +58,10 @@ export class NameReferences {
         const libraryDocument = library?.isLibraryDocument(uri) ? library : undefined;
         // The document's own declarations, a package's among them however many documents declare it.
         const symbols = libraryDocument ? libraryDocument.symbolsOfDocument(uri) : this.symbolTable.getSymbolsForUri(uri);
+        // A library element's name is its effective one: only its declaration tells that it is that of a feature it references.
+        const written = libraryDocument && this.documents.getStandardLibraryDocument(uri);
+        const namedByReference = new Set((written?.symbolTable.getSymbolsForUri(uri) ?? symbols)
+            .filter(symbol => symbol.namingReference !== undefined).map(symbol => symbol.symbolId));
         const braces = parsed.tokenStream.getTokens()
             .filter(token => token.type === parsed.language.grammar.kermlToken(KerMLLexer.LBRACE))
             .map(token => doc.offsetAt({ line: token.line - 1, character: token.column }));
@@ -106,7 +110,7 @@ export class NameReferences {
                         symbol.selectionRange.end.character === range.end.character;
                     // `perform a;`, `variant part1;`: named after the feature this token
                     // references, so the token is that reference, never the usage itself.
-                    const namedAfter = symbols.find(symbol => symbol.namingReference !== undefined && atName(symbol));
+                    const namedAfter = symbols.find(symbol => namedByReference.has(symbol.symbolId) && atName(symbol));
                     const declaration = symbols.find(symbol => !isAnonymous(symbol) && symbol !== namedAfter && (
                         atName(symbol) ||
                         (symbol.shortName === segment.name && text[before] === '<' && text[after] === '>' &&
@@ -135,10 +139,13 @@ export class NameReferences {
                         ambiguous = result.ambiguous;
                     } else {
                         const names = qualified.segments.map(s => s.name);
-                        segments = libraryDocument && path.qualifiedNames.length === 1
-                            ? this.libraryGeneralNamed(libraryDocument, symbols, namespaces, doc, path.start, path.end, names)
+                        const declaring = libraryDocument && path.qualifiedNames.length === 1
+                            ? this.declaringElement(symbols, namespaces, doc, path.start, path.end)
                             : undefined;
+                        segments = declaring && libraryDocument?.generalNamed(declaring.symbolId, names)
+                            ?.map(id => ({ symbol: libraryDocument.symbolOf(id), ambiguous: false }));
                         segments ??= this.resolver.resolveSegmentsIn(namespace?.symbol, names, this.indexes, namedAfter, mode);
+                        if (declaring && written) segments = this.withWrittenRedefinition(written, uri, declaring, names, segments);
                         resolved = segments[0].symbol;
                         ambiguous = segments[0].ambiguous;
                     }
@@ -158,14 +165,9 @@ export class NameReferences {
         return refs;
     }
 
-    /**
-     * In a standard library document, the general that the name `names` from `start` to `end` is, when written in the
-     * declaration of a library element, before its body, and naming one of that element's own generals
-     * (`StandardLibrary.generalNamed`): for each segment, the element it names, by ID. Undefined otherwise.
-     */
-    private libraryGeneralNamed(library: StandardLibrary, symbols: SysMLSymbol[],
-        namespaces: readonly { readonly symbol: SysMLSymbol; readonly body: number }[], doc: TextDocument,
-        start: number, end: number, names: string[]): NameResolution[] | undefined {
+    /** The innermost of `symbols` whose declaration has the name from `start` to `end`, before its body; none outside every declaration. */
+    private declaringElement(symbols: SysMLSymbol[], namespaces: readonly { readonly symbol: SysMLSymbol; readonly body: number }[],
+        doc: TextDocument, start: number, end: number): SysMLSymbol | undefined {
         let declaring: SysMLSymbol | undefined;
         let declaringStart = -1;
         for (const symbol of symbols) {
@@ -176,8 +178,27 @@ export class NameReferences {
             declaring = symbol;
             declaringStart = from;
         }
-        const ids = declaring && library.generalNamed(declaring.symbolId, names);
-        return ids?.map(id => ({ symbol: library.symbolOf(id), ambiguous: false }));
+        return declaring;
+    }
+
+    /**
+     * `segments`, what the names of a qualified name resolve to, with what is not found of a redefined feature that the
+     * library element `declaring` names so in its declaration: the feature itself is the target of that redefinition, by
+     * ID, and the first name is resolved from the generals of the type owning `declaring` (KerML 8.2.3.5.1).
+     */
+    private withWrittenRedefinition({ library, symbolTable, relationships }: StandardLibraryDocument, uri: string, declaring: SysMLSymbol,
+        names: readonly string[], segments: NameResolution[]): NameResolution[] {
+        const last = names.length - 1;
+        if (last === 0 || segments[last].symbol) return segments;
+        const redefinition = symbolTable.getSymbolsForUri(uri).find(symbol => symbol.symbolId === declaring.symbolId)?.ownedSpecializations
+            ?.find(({ kind, specific, chain }) => kind === 'redefinition' && !specific && chain?.length === 1 && !chain[0].global &&
+                chain[0].names.length === names.length && chain[0].names.every((name, index) => name === names[index]));
+        const targetId = redefinition && relationships.get(redefinition)?.targetId;
+        const target = targetId === undefined ? undefined : library.symbolOf(targetId);
+        const owner = ownerOf(declaring, this.indexes);
+        if (!target || !owner) return segments;
+        const first = segments[0].symbol ? segments[0] : this.resolver.resolveRedefinedFeature(owner, joinQualifiedName([names[0]]), this.indexes);
+        return [first, ...segments.slice(1, last), { symbol: target, ambiguous: false }];
     }
 
     /**
