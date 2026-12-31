@@ -268,7 +268,8 @@ export interface SysMLElementDTO {
      *                   (`not`, SysML 7.20.3, 7.21.4) or KerML invariant (`inv false`,
      *                   KerML 8.2.5.7.4); absent when not negated
      *   isReturn      – true for a result parameter (`return`, SysML 8.2.2.19
-     *                   `ReturnParameterMember`); its direction is 'out'
+     *                   `ReturnParameterMember`, KerML 8.2.5.7.1 `ReturnFeatureMember`);
+     *                   its direction is 'out'
      *   multiplicity  – Multiplicity string (e.g., "0..1", "1..*")
      *   ordered       – true when declared `ordered`
      *   nonunique     – true when declared `nonunique`
@@ -544,7 +545,7 @@ export interface ResolvedFeatureDTO {
     type?: string;
     multiplicity?: string;
     direction?: 'in' | 'out' | 'inout';
-    /** True for a result parameter (`return`, SysML 8.2.2.19); its direction is 'out'. */
+    /** True for a result parameter (`return`, SysML 8.2.2.19, KerML 8.2.5.7.1); its direction is 'out'. */
     isReturn?: boolean;
     visibility?: 'public' | 'private' | 'protected';
     isDerived: boolean;

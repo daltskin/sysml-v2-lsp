@@ -290,10 +290,13 @@ export interface SysMLSymbol {
     prefixKeywords?: string[];
     /**
      * True for a result parameter: the usage owned by a `ReturnParameterMember`
-     * (SysML 8.2.2.19, also in a case body, 7.23.2), whose direction is `out`
+     * (SysML 8.2.2.19, also in a case body, 7.23.2), or the feature owned by a
+     * `ReturnFeatureMember` (KerML 8.2.5.7.1), whose direction is `out`
      * (KerML 8.3.4.7.8).
      */
     isReturn?: boolean;
+    /** The direction keyword written in a result parameter's own prefix (`return in r`), and where; absent if none is. */
+    resultDirection?: { readonly keyword: string; readonly range: Range };
     /**
      * The specializations of the element's own declaration, one per target in
      * written order: a usage's typings, subsettings, reference and cross
