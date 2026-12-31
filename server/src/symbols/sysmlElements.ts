@@ -316,9 +316,15 @@ export interface SysMLSymbol {
     flowEndPaths?: { source?: WrittenReferenceChain; target?: WrittenReferenceChain };
     /**
      * The requirement a satisfy requirement usage satisfies, and its `by` subject, as written
-     * (SysML 8.2.2.20, 7.21.4): the typing of its declaration, or its shorthand reference.
+     * (SysML 8.2.2.21.2, 7.21.4): the typing of its declaration, or its shorthand reference.
      */
-    satisfaction?: { requirement?: string; subject?: string; subjectPath?: string[]; subjectChain?: ReferenceChain; negated?: boolean; asserted?: boolean };
+    satisfaction?: { requirement?: string; subject?: string; subjectPath?: string[]; subjectChain?: ReferenceChain; asserted?: boolean };
+    /**
+     * True for an assert constraint usage or a satisfy requirement usage declared with `not`
+     * (SysML 7.20.3, 7.21.4), and a KerML invariant declared with `false` (KerML 8.2.5.7.4):
+     * it asserts that its constraint is false (KerML 8.3.4.7.5 `Invariant::isNegated`).
+     */
+    isNegated?: boolean;
     /**
      * The requirement a verify requirement usage verifies (SysML 7.24.2, 8.2.2.21): the typing of its
      * declaration (`verify requirement q : Q`), or its shorthand reference (`verify Q;`), as written.
