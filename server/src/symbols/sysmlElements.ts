@@ -278,16 +278,26 @@ export interface SysMLSymbol {
      */
     featureValue?: { expression: string; isDefault: boolean; isInitial: boolean };
     /**
+     * The result expression that ends the element's own body, as written, with whitespace and notes
+     * between its parts as one space: the condition of a constraint, the result of a calculation,
+     * case or KerML function or expression (SysML 8.2.2.19, 8.2.2.20, 8.2.2.22, KerML 8.2.5.7.1
+     * `ResultExpressionMember`).
+     */
+    resultExpression?: string;
+    /**
      * Keywords of the element's own prefix and multiplicity part, in written
      * order (`in`, `abstract`, `constant`, `ref`, `end`, `ordered`, ...).
      */
     prefixKeywords?: string[];
     /**
      * True for a result parameter: the usage owned by a `ReturnParameterMember`
-     * (SysML 8.2.2.19, also in a case body, 7.23.2), whose direction is `out`
+     * (SysML 8.2.2.19, also in a case body, 7.23.2), or the feature owned by a
+     * `ReturnFeatureMember` (KerML 8.2.5.7.1), whose direction is `out`
      * (KerML 8.3.4.7.8).
      */
     isReturn?: boolean;
+    /** The direction keyword written in a result parameter's own prefix (`return in r`), and where; absent if none is. */
+    resultDirection?: { readonly keyword: string; readonly range: Range };
     /**
      * The specializations of the element's own declaration, one per target in
      * written order: a usage's typings, subsettings, reference and cross
@@ -310,9 +320,15 @@ export interface SysMLSymbol {
     flowEndPaths?: { source?: WrittenReferenceChain; target?: WrittenReferenceChain };
     /**
      * The requirement a satisfy requirement usage satisfies, and its `by` subject, as written
-     * (SysML 8.2.2.20, 7.21.4): the typing of its declaration, or its shorthand reference.
+     * (SysML 8.2.2.21.2, 7.21.4): the typing of its declaration, or its shorthand reference.
      */
-    satisfaction?: { requirement?: string; subject?: string; subjectPath?: string[]; subjectChain?: ReferenceChain; negated?: boolean; asserted?: boolean };
+    satisfaction?: { requirement?: string; subject?: string; subjectPath?: string[]; subjectChain?: ReferenceChain; asserted?: boolean };
+    /**
+     * True for an assert constraint usage or a satisfy requirement usage declared with `not`
+     * (SysML 7.20.3, 7.21.4), and a KerML invariant declared with `false` (KerML 8.2.5.7.4):
+     * it asserts that its constraint is false (KerML 8.3.4.7.5 `Invariant::isNegated`).
+     */
+    isNegated?: boolean;
     /**
      * The requirement a verify requirement usage verifies (SysML 7.24.2, 8.2.2.21): the typing of its
      * declaration (`verify requirement q : Q`), or its shorthand reference (`verify Q;`), as written.

@@ -3,6 +3,7 @@ package SmartHomeSystem {
      * structural hierarchy, rich type coupling, and extensive documentation.
      * Models sensors, actuators, controllers, subsystems, and the complete
      * home integration with energy, security, climate, and entertainment. */
+    private import ScalarValues::*;
 
     // ═══════════════════════════════════════════════════════════
     // ENUMERATIONS

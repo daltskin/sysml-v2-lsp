@@ -6,15 +6,17 @@ import {
     TextDocumentPositionParams,
 } from 'vscode-languageserver/node';
 import { DocumentManager } from '../documentManager.js';
-import { getLibraryHoverInfo } from '../library/libraryIndex.js';
-import { displayName, isAnonymous, memberNamesOf, toMetaclassName } from '../symbols/sysmlElements.js';
+import { getLibraryFileLine } from '../library/standardLibraryFiles.js';
+import { displayName, isAnonymous, memberNamesOf, SysMLSymbol, toMetaclassName } from '../symbols/sysmlElements.js';
 import { NameReferences } from '../symbols/nameReferences.js';
-import { extractQualifiedNameAt } from '../utils/identUtils.js';
+import { splitQualifiedName } from '../utils/identUtils.js';
 import type { SemanticValidator } from './semanticValidator.js';
 
 /**
  * Provides hover information for SysML elements.
- * Shows element kind, type, and documentation on hover.
+ * Shows element kind, type, and documentation on hover. A standard library
+ * element, referenced or as a type, is the element the name resolves to by ID
+ * (`StandardLibrary`), with its declaration from the library's document.
  */
 export class HoverProvider {
 
@@ -33,73 +35,21 @@ export class HoverProvider {
             return null;
         }
 
-        // Try to extract the word at hover position (for qualified name lookup)
-        const text = this.documentManager.getText(params.textDocument.uri);
         const reference = new NameReferences(this.documentManager).at(params.textDocument.uri, params.position);
         if (reference?.isAmbiguous) return null;
-        const word = reference?.qualifiedName ?? (text
-            ? this.getWordAtPosition(text, params.position.line, params.position.character)
-            : undefined);
 
-        // For qualified names (e.g. ISQ::mass), check the standard
-        // library first — the qualifier strongly suggests a library ref
-        if (word && word.includes('::') && !reference?.symbol) {
-            const libHover = this.buildLibraryHover(word);
-            if (libHover) return libHover;
-        }
+        // Find symbol at hover position: in a standard library document, the library element declared there
+        const library = this.documentManager.getWorkspaceSymbolTable().getElementRegistry().standardLibrary;
+        const symbol = reference?.symbol ?? (library?.isLibraryDocument(params.textDocument.uri)
+            ? library.symbolAt(params.textDocument.uri, params.position)
+            : symbolTable.findSymbolAtPosition(params.textDocument.uri, params.position.line, params.position.character));
 
-        // Find symbol at hover position
-        const symbol = reference?.symbol ?? symbolTable.findSymbolAtPosition(
-            params.textDocument.uri,
-            params.position.line,
-            params.position.character,
-        );
-
-        if (!symbol) {
-            // No local symbol — try unqualified library lookup for
-            // the plain word
-            if (word) {
-                const libHover = this.buildLibraryHover(word);
-                if (libHover) return libHover;
-            }
-            return null;
-        }
+        if (!symbol) return null;
 
         // Build hover content
-        const lines: string[] = [];
-
-        // Header: metaclass name and symbol name
-        const metaclass = toMetaclassName(symbol.kind);
-        lines.push(isAnonymous(symbol) ? `**${metaclass}**` : `**${metaclass}** \`${displayName(symbol)}\``);
-
-        // Qualified name -- an anonymous element, and any member of one, has none (KerML)
-        if (symbol.qualifiedName === undefined) {
-            lines.push('\nNo qualified name');
-        } else if (!memberNamesOf(symbol).includes(symbol.qualifiedName)) {
-            lines.push(`\nQualified name: \`${symbol.qualifiedName}\``);
-        }
-
-        // Type info — also enrich with library info when available
-        if (symbol.typeName) {
-            lines.push(`\nType: \`${symbol.typeName}\``);
-
-            // If the type is a library type, show its declaration
-            const libInfo = getLibraryHoverInfo(symbol.typeName);
-            if (libInfo) {
-                if (libInfo.packageName) {
-                    lines.push(`\nFrom: \`${libInfo.packageName}\``);
-                }
-                lines.push(`\n\`\`\`sysml\n${libInfo.declaration}\n\`\`\``);
-                if (libInfo.documentation) {
-                    lines.push(`\n${libInfo.documentation}`);
-                }
-            }
-        }
-
-        // Documentation from the local symbol
-        if (symbol.documentation) {
-            lines.push(`\n---\n${symbol.documentation}`);
-        }
+        const lines: string[] = this.isStandardLibrarySymbol(symbol)
+            ? this.libraryElementLines(symbol)
+            : this.elementLines(symbol);
 
         // Attach semantic diagnostics near the hovered symbol to provide
         // actionable guidance directly in hover.
@@ -138,53 +88,76 @@ export class HoverProvider {
         };
     }
 
-    /**
-     * Build a hover result from the standard library for a name.
-     */
-    private buildLibraryHover(name: string): Hover | null {
-        const info = getLibraryHoverInfo(name);
-        if (!info) return null;
-
+    /** The hover of a workspace element: metaclass, name, qualified name, type and documentation. */
+    private elementLines(symbol: SysMLSymbol): string[] {
         const lines: string[] = [];
+        const metaclass = toMetaclassName(symbol.kind);
+        lines.push(isAnonymous(symbol) ? `**${metaclass}**` : `**${metaclass}** \`${displayName(symbol)}\``);
 
-        // Header with package context
-        const displayName = name.includes('::')
-            ? name
-            : (info.packageName ? `${info.packageName}::${name}` : name);
-        lines.push(`**Standard Library** \`${displayName}\``);
-
-        // Declaration
-        lines.push(`\n\`\`\`sysml\n${info.declaration}\n\`\`\``);
-
-        if (info.packageName) {
-            lines.push(`\nPackage: \`${info.packageName}\``);
+        // Qualified name -- an anonymous element, and any member of one, has none (KerML)
+        if (symbol.qualifiedName === undefined) {
+            lines.push('\nNo qualified name');
+        } else if (!memberNamesOf(symbol).includes(symbol.qualifiedName)) {
+            lines.push(`\nQualified name: \`${symbol.qualifiedName}\``);
         }
 
-        // Documentation (ISO reference, etc.)
-        if (info.documentation) {
-            lines.push(`\n---\n${info.documentation}`);
+        // Type info — with the library type's declaration and documentation when the typing resolves to one
+        if (symbol.typeName) {
+            lines.push(`\nType: \`${symbol.typeName}\``);
+            const workspace = this.documentManager.getWorkspaceSymbolTable();
+            const declaration = workspace.findSymbolAtPosition(symbol.uri, symbol.selectionRange.start.line, symbol.selectionRange.start.character);
+            const type = declaration && workspace.typeTargetOf(declaration);
+            if (type) {
+                lines.push(...this.libraryDeclarationLines(type));
+                if (type.documentation && this.isStandardLibrarySymbol(type)) lines.push(`\n${type.documentation}`);
+            }
         }
 
-        return {
-            contents: {
-                kind: MarkupKind.Markdown,
-                value: lines.join('\n'),
-            },
-        };
+        // Documentation from the local symbol
+        if (symbol.documentation) {
+            lines.push(`\n---\n${symbol.documentation}`);
+        }
+        return lines;
     }
 
     /**
-     * Extract the word (simple or qualified) at a text position.
-     * Scans for identifier segments separated by '::' without regex.
+     * The hover of a standard library element: marked as such with its qualified name, then its declaration, its
+     * top-level package and its documentation.
      */
-    private getWordAtPosition(text: string, line: number, character: number): string | undefined {
-        const lines = text.split('\n');
-        if (line >= lines.length) return undefined;
+    private libraryElementLines(symbol: SysMLSymbol): string[] {
+        const name = symbol.qualifiedName ?? (isAnonymous(symbol) ? undefined : displayName(symbol));
+        const lines = [name === undefined ? '**Standard Library**' : `**Standard Library** \`${name}\``];
+        const declaration = getLibraryFileLine(symbol.uri, symbol.range.start.line)?.trim();
+        if (declaration) lines.push(`\n\`\`\`sysml\n${declaration}\n\`\`\``);
+        const libraryPackage = this.libraryPackageOf(symbol);
+        if (libraryPackage) lines.push(`\nPackage: \`${libraryPackage}\``);
+        if (symbol.documentation) lines.push(`\n---\n${symbol.documentation}`);
+        return lines;
+    }
 
-        const lineText = lines[line];
-        if (character >= lineText.length) return undefined;
+    /** Whether `symbol` is a standard library element's, not a workspace declaration. */
+    private isStandardLibrarySymbol(symbol: SysMLSymbol): boolean {
+        return this.documentManager.getWorkspaceSymbolTable().getElementRegistry().standardLibrary?.isLibrarySymbol(symbol) === true;
+    }
 
-        return extractQualifiedNameAt(lineText, character);
+    /**
+     * For a standard library element: its top-level package and its declaration's first line, from the
+     * library's document at the element's range; nothing for a workspace element.
+     */
+    private libraryDeclarationLines(symbol: SysMLSymbol): string[] {
+        if (!this.isStandardLibrarySymbol(symbol)) return [];
+        const lines: string[] = [];
+        const libraryPackage = this.libraryPackageOf(symbol);
+        if (libraryPackage) lines.push(`\nFrom: \`${libraryPackage}\``);
+        const declaration = getLibraryFileLine(symbol.uri, symbol.range.start.line)?.trim();
+        if (declaration) lines.push(`\n\`\`\`sysml\n${declaration}\n\`\`\``);
+        return lines;
+    }
+
+    /** The top-level package of a standard library element; undefined for that package itself. */
+    private libraryPackageOf(symbol: SysMLSymbol): string | undefined {
+        const [libraryPackage] = splitQualifiedName(symbol.qualifiedName ?? '');
+        return libraryPackage && libraryPackage !== symbol.qualifiedName ? libraryPackage : undefined;
     }
 
     private rangeContainsPosition(

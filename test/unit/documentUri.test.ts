@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { canonicalUri, isInFolder, isSameDocumentUri } from '../../server/src/utils/documentUri.js';
+import { canonicalLibraryUri, canonicalUri, isInFolder, isSameDocumentUri } from '../../server/src/utils/documentUri.js';
 
 describe('canonicalUri', () => {
     it('maps an encoded-colon and a plain-colon Windows URI to the same key', () => {
@@ -58,5 +58,32 @@ describe('isInFolder', () => {
 
     it('matches the spellings of one Windows folder', () => {
         expect(isInFolder('file:///c%3A/w/x.sysml', 'file:///C:/w')).toBe(true);
+    });
+});
+
+describe('canonicalLibraryUri', () => {
+    it('maps the spellings of one bundled library document to the same key', () => {
+        const key = canonicalLibraryUri('sysml-stdlib:///Kernel%20Libraries/Base.kerml');
+        expect(canonicalLibraryUri('sysml-stdlib:/Kernel%20Libraries/Base.kerml')).toBe(key);
+        expect(canonicalLibraryUri('sysml-stdlib:///Kernel Libraries/Base.kerml')).toBe(key);
+        expect(canonicalLibraryUri('SYSML-STDLIB:Kernel%20Libraries/Base.kerml')).toBe(key);
+        expect(canonicalLibraryUri('sysml-stdlib:///Kernel%20Libraries/base.kerml')).not.toBe(key);
+    });
+
+    it('maps the spellings of one file URI to the same key: encoding, drive letter, dot segments and repeated slashes', () => {
+        const key = canonicalLibraryUri('file:///home/a/my%20lib/Base.kerml');
+        for (const spelling of [
+            'file:///home/a/my lib/Base.kerml',
+            'file:///home/a/x/../my%20lib/Base.kerml',
+            'file:///home//a/./my%20lib/Base.kerml',
+            'file:///home/a/my%20lib/%42ase.kerml',
+        ]) expect(canonicalLibraryUri(spelling)).toBe(key);
+        const windows = canonicalLibraryUri('file:///C:/Program Files (x86)/lib/a%E2%82%AC.kerml');
+        expect(canonicalLibraryUri('file:///c%3A/Program%20Files%20%28x86%29/lib/a%e2%82%ac.kerml')).toBe(windows);
+    });
+
+    it('keeps file URIs of other documents apart: path case and host', () => {
+        expect(canonicalLibraryUri('file:///home/a/lib/base.kerml')).not.toBe(canonicalLibraryUri('file:///home/a/lib/Base.kerml'));
+        expect(canonicalLibraryUri('file://server/lib/Base.kerml')).not.toBe(canonicalLibraryUri('file://other/lib/Base.kerml'));
     });
 });

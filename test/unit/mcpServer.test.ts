@@ -215,6 +215,7 @@ describe('MCP Server Core', () => {
 
         it('should return empty diagnostics for a clean document', () => {
             const code = `package T {
+    private import ScalarValues::*;
     part def Engine { doc /* An engine */ attribute power : Real; }
     part car { doc /* A car */ part engine : Engine[1]; }
 }`;

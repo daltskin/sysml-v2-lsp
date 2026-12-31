@@ -242,6 +242,15 @@ describe('Workspace Symbol Provider', () => {
 // ===================================================================
 
 describe('Linked Editing Range Provider', () => {
+    it('links no references of a standard library element', async () => {
+        const { LinkedEditingRangeProvider } = await import('../../server/src/providers/linkedEditingRangeProvider.js');
+        const text = 'package Test {\n    part p : Parts::Part;\n    part q : Parts::Part;\n}\n';
+        const { dm } = await setup(text);
+        const uri = 'test://test.sysml';
+        const position = { line: 1, character: text.split('\n')[1].lastIndexOf('Part') + 1 };
+        expect(new LinkedEditingRangeProvider(dm).provideLinkedEditingRanges({ textDocument: { uri }, position })).toBeNull();
+    });
+
     it('should return linked ranges for multiply-referenced symbol', async () => {
         const { LinkedEditingRangeProvider } = await import('../../server/src/providers/linkedEditingRangeProvider.js');
         const { SymbolTable } = await import('../../server/src/symbols/symbolTable.js');
@@ -1096,6 +1105,70 @@ describe('Definition Provider', () => {
         });
         expect(def).toBeNull();
     });
+
+    // SysML 7.5.5: a name not visible where it is written names no element there, so it has no definition, even when
+    // another namespace declares an element of that name; the same name imported goes to that element, by ID.
+    describe('a name that resolves to no element', () => {
+        const DOCUMENTS = [
+            { uri: 'test://a.sysml', text: 'package A {\n    attribute def Real;\n}\n' },
+            { uri: 'test://b.sysml', text: 'package B {\n    attribute x : Real;\n    attribute y : A::Nope;\n    attribute z = Real;\n}\n' },
+            { uri: 'test://c.sysml', text: 'package C {\n    private import A::*;\n    attribute x : Real;\n}\n' },
+        ];
+
+        /** Go to definition at the last `name` on `line` of the document `uri`. */
+        async function definitionAt(uri: string, line: number, name: string) {
+            const { DefinitionProvider } = await import('../../server/src/providers/definitionProvider.js');
+            const { dm } = await setupMulti(DOCUMENTS);
+            const text = DOCUMENTS.find(document => document.uri === uri)!.text.split('\n')[line];
+            return new DefinitionProvider(dm).provideDefinition({ textDocument: { uri }, position: { line, character: text.lastIndexOf(name) + 1 } });
+        }
+
+        it.each([
+            ['a type', 1, 'Real'],
+            ['the last name of a qualified type', 2, 'Nope'],
+            ['a name in an expression', 3, 'Real'],
+        ])('has no definition for %s that is not visible, though another namespace declares its name', async (_case, line, name) => {
+            expect(await definitionAt('test://b.sysml', line, name)).toBeNull();
+        });
+
+        it('goes from a declaration whose type resolves to no element to that declaration', async () => {
+            expect(await definitionAt('test://b.sysml', 1, 'x')).toEqual({ uri: 'test://b.sysml', range: { start: { line: 1, character: 14 }, end: { line: 1, character: 15 } } });
+        });
+
+        it('goes to the element an imported name resolves to', async () => {
+            expect(await definitionAt('test://c.sysml', 2, 'Real')).toMatchObject({ uri: 'test://a.sysml', range: { start: { line: 1 } } });
+        });
+    });
+
+    describe('a short name at its declaration', () => {
+        const URI = 'test://short.sysml';
+        const TEXT = "package P {\n    attribute def M;\n    attribute <m> 'dry mass' : M;\n    attribute <b> beta;\n    part def <pd> PD;\n}\n";
+
+        it.each([
+            ['with a type, to its type', 2, '<m>', { start: { line: 1, character: 18 }, end: { line: 1, character: 19 } }],
+            ['without a type, to its declaration', 3, '<b>', { start: { line: 3, character: 18 }, end: { line: 3, character: 22 } }],
+            ['of a definition, to its declaration', 4, '<pd>', { start: { line: 4, character: 18 }, end: { line: 4, character: 20 } }],
+        ])('goes as its name does: %s', async (_case, line, shortName, range) => {
+            const { DefinitionProvider } = await import('../../server/src/providers/definitionProvider.js');
+            const { dm } = await setupMulti([{ uri: URI, text: TEXT }]);
+            const character = TEXT.split('\n')[line].indexOf(shortName) + 1;
+            expect(new DefinitionProvider(dm).provideDefinition({ textDocument: { uri: URI }, position: { line, character } })).toEqual({ uri: URI, range });
+        });
+
+        it.each([
+            ['with a type', 2, '<m>', "'dry", { start: { line: 2, character: 15 }, end: { line: 2, character: 16 } }, '**AttributeUsage** `<m> dry mass`'],
+            ['without a type', 3, '<b>', 'beta', { start: { line: 3, character: 15 }, end: { line: 3, character: 16 } }, '**AttributeUsage** `<b> beta`'],
+            ['of a definition', 4, '<pd>', 'PD', { start: { line: 4, character: 14 }, end: { line: 4, character: 16 } }, '**PartDefinition** `<pd> PD`'],
+        ])('has the hover of its name: %s', async (_case, line, shortName, name, range, header) => {
+            const { HoverProvider } = await import('../../server/src/providers/hoverProvider.js');
+            const { dm } = await setupMulti([{ uri: URI, text: TEXT }]);
+            const hoverAt = (word: string) => new HoverProvider(dm).provideHover({ textDocument: { uri: URI }, position: { line, character: TEXT.split('\n')[line].indexOf(word) + 1 } });
+            const atShortName = hoverAt(shortName);
+            expect(atShortName?.range).toEqual(range);
+            expect((atShortName?.contents as unknown as { value: string }).value.split('\n')[0]).toBe(header);
+            expect(atShortName?.contents).toEqual(hoverAt(name)?.contents);
+        });
+    });
 });
 
 // ===================================================================
@@ -1291,6 +1364,19 @@ package Test {
         // All edits should replace with 'Detector'
         for (const edit of edits) {
             expect(edit.newText).toBe('Detector');
+        }
+    });
+
+    it('offers no rename of a standard library element, from a qualified name or an imported one', async () => {
+        const { RenameProvider } = await import('../../server/src/providers/renameProvider.js');
+        const text = 'package Test {\n    private import ScalarValues::*;\n    part p : Parts::Part;\n    attribute r : Real;\n}\n';
+        const { dm } = await setup(text);
+        const uri = 'test://test.sysml';
+        const provider = new RenameProvider(dm);
+        for (const [line, name] of [[2, 'Part'], [3, 'Real']] as const) {
+            const position = { line, character: text.split('\n')[line].lastIndexOf(name) + 1 };
+            expect(provider.prepareRename({ textDocument: { uri }, position })).toBeNull();
+            expect(() => provider.provideRename({ textDocument: { uri }, position, newName: 'X' })).toThrow(/standard library/);
         }
     });
 });

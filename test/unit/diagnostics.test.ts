@@ -1,5 +1,4 @@
-import { resolve } from 'path';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { TextDocument } from 'vscode-languageserver-textdocument';
 import { DocumentManager } from '../../server/src/documentManager.js';
 import { SysMLModelProvider } from '../../server/src/model/sysmlModelProvider.js';
@@ -792,6 +791,7 @@ package QuotedColonName {
         it('should not flag types that are defined in the document', async () => {
             const text = `
 package Test {
+    private import ScalarValues::*;
     part def Engine {
         attribute power : Real;
     }
@@ -805,9 +805,10 @@ package Test {
             expect(unresolvedDiags.length).toBe(0);
         });
 
-        it('should not flag standard library types (Real, String, Boolean, Integer)', async () => {
+        it('should not flag imported standard library types (Real, String, Boolean, Integer)', async () => {
             const text = `
 package Test {
+    private import ScalarValues::*;
     part def Sensor {
         attribute value : Real[1];
         attribute name : String[1];
@@ -821,9 +822,10 @@ package Test {
             expect(unresolvedDiags.length).toBe(0);
         });
 
-        it('should not flag ISQ quantity value types (LengthValue, MassValue, TorqueValue, etc.)', async () => {
+        it('should not flag ISQ quantity value types (LengthValue, MassValue, TorqueValue, etc.) imported through ISQ', async () => {
             const text = `
 package Test {
+    private import ISQ::*;
     part def Wheel {
         attribute diameter : LengthValue;
     }
@@ -837,8 +839,89 @@ package Test {
 `;
             const diags = await getSemanticDiagnostics(text);
             const unresolvedDiags = diags.filter(d => d.code === 'unresolved-type');
-            // LengthValue, TorqueValue, MassValue are all recognized ISQ types
+            // LengthValue, TorqueValue, MassValue reach the package through ISQ's public imports of ISQBase and ISQMechanics
             expect(unresolvedDiags.length).toBe(0);
+        });
+
+        it('flags a standard library type that is neither imported nor qualified (SysML 7.5.5, KerML 8.2.3.5.4)', async () => {
+            const text = `
+package Test {
+    part def Sensor {
+        attribute value : Real;
+        attribute qualified : ScalarValues::Real;
+        attribute mass : MassValue;
+    }
+}
+`;
+            const diags = await getSemanticDiagnostics(text);
+            expect(diags.filter(d => d.code === 'unresolved-type').map(d => d.data?.typeName)).toEqual(['Real', 'MassValue']);
+        });
+
+        it('resolves a Kernel Semantic Library type imported or qualified, and flags it neither imported nor qualified (SysML 7.5.5, KerML 8.2.3.5.2)', async () => {
+            const text = `
+package Imported {
+    private import Links::*;
+    private import Performances::*;
+    part def L :> Link;
+    action def A :> Performance;
+}
+package Qualified {
+    part def L :> Links::Link;
+    action def A :> Performances::Performance;
+}
+package Bare {
+    part def L :> Link;
+    action def A :> Performance;
+}
+`;
+            const diags = await getSemanticDiagnostics(text);
+            const unresolved = diags.filter(d => d.code === 'unresolved-type');
+            expect(unresolved.map(d => [d.range.start.line, d.data?.typeName])).toEqual([[12, 'Link'], [13, 'Performance']]);
+        });
+
+        it('flags a qualified name whose last segment is no member of the standard library package (KerML 8.2.3.5.4)', async () => {
+            const text = `
+package Test {
+    attribute a : ScalarValues::NoSuch;
+}
+`;
+            const diags = await getSemanticDiagnostics(text);
+            expect(diags.filter(d => d.code === 'unresolved-type').map(d => d.data?.typeName)).toEqual(['ScalarValues::NoSuch']);
+        });
+
+        // KerML 8.2.4.3, 7.2.5.1, 7.2.5.2: a qualified name resolves through its qualifier, a `$::` name from the global
+        // namespace; reported by its full name when it resolves to no element, and only then.
+        it('reports the qualified target of a keyword subsetting, redefinition, reference subsetting, alias or global name only when it is missing', async () => {
+            const text = `
+package Q {
+    part def Big { part inner; }
+    part big : Big;
+}
+package P {
+    part a subsets Parts::parts;
+    part b : Q::Big { part i redefines Q::Big::inner; }
+    part c references Q::big;
+    alias R for ScalarValues::Real;
+    alias B for Q::Big;
+    alias G for $::Q::Big;
+    part d :> $::Q::big;
+    part e : Q::NoSuch;
+    part m1 subsets Q::Nope;
+    part m2 : Q::Big { part i2 redefines Q::Big::nope; }
+    part m3 references Q::Nope;
+    alias M4 for Parts::Nope;
+    part m5 :> $::Nope;
+    part m6 subsets Parts::Nope;
+}
+`;
+            const missing = ['Q::NoSuch', 'Q::Nope', 'Q::Big::nope', 'Q::Nope', 'Parts::Nope', '$::Nope', 'Parts::Nope'];
+            const diags = await getSemanticDiagnostics(text);
+            expect(diags.filter(d => d.code === 'unresolved-type').map(d => d.data?.typeName)).toEqual(missing);
+            const dm = new DocumentManager();
+            dm.parse(TextDocument.create('file:///test.sysml', 'sysml', 1, text));
+            const model = new SysMLModelProvider(dm).getModel('file:///test.sysml', 1, ['diagnostics']);
+            expect(model.diagnostics!.filter(d => d.code === 'unresolved-type').map(d => d.message))
+                .toEqual(missing.map(name => `Type '${name}' could not be resolved in the current scope`));
         });
 
         it('should recognize alias as a valid type definition', async () => {
@@ -1139,6 +1222,26 @@ package Generic {
 
             expect(unresolved.map(d => d.message)).toEqual([
                 "Unresolved constraint reference 'subj.throughput' in scope 'SpecificThroughputRequirement'",
+            ]);
+        });
+
+        it('should not report a reserved word of the body as a reference (a parameter direction)', async () => {
+            const text = `
+package P {
+    private import ScalarValues::*;
+    private import ControlFunctions::*;
+    part def A {
+        attribute n : Natural;
+        constraint { (1..n)->forAll { in i : Natural; i > 0 } }
+        constraint { nosuch > 0 }
+    }
+}
+`;
+            const diags = await getSemanticDiagnostics(text);
+            const unresolved = diags.filter(d => d.code === 'unresolved-constraint-reference');
+
+            expect(unresolved.map(d => d.message)).toEqual([
+                "Unresolved constraint reference 'nosuch' in scope 'A'",
             ]);
         });
 
@@ -4253,13 +4356,7 @@ package Demo {
     });
 });
 
-// Last in this file: loading the standard library changes how later tests' references resolve.
 describe('quoted short names of standard-library elements (SI.sysml: attribute <\'Ω\'> ohm)', () => {
-    beforeAll(async () => {
-        const { initLibraryIndex } = await import('../../server/src/library/libraryIndex.js');
-        initLibraryIndex(resolve(__dirname, '..', '..', 'dist', 'server'));
-    });
-
     /** The `unresolved-type` messages of `member`, declared in a definition whose package imports SI and ISQ. */
     async function unresolved(member: string): Promise<string[]> {
         const text = `
@@ -5152,6 +5249,7 @@ package Demo {
     it('still resolves the conjugate of a standard library port definition', async () => {
         const diags = await getSemanticDiagnostics(`
 package Demo {
+    private import Ports::*;
     part a { port p : ~Port; }
 }
 `);

@@ -1,12 +1,10 @@
 import { Diagnostic, DiagnosticSeverity, Position, Range } from 'vscode-languageserver/node';
 import { DocumentManager } from '../documentManager.js';
 import { languageOf } from '../language/languages.js';
-import { getLibraryPackageNames, resolveLibraryType } from '../library/libraryIndex.js';
-import type { RegistryRelationship } from '../symbols/elementRegistry.js';
 import { NamespaceResolver, SymbolIndexes, buildSymbolIndexes, clashNamesOf, describeConflictingDeclarations, findConflicts, otherDeclarations, ownerOf } from '../symbols/namespaceResolver.js';
 import { conformsTo, KerMLElementKind, SysMLSymbol, ambiguityLabel, clashRange, displayName, isAnonymous, isDefinition, isKerMLClassifier, isKerMLFeature, isMetadataContent, isUsage, memberNamesOf, nameText, SysMLElementKind, verifyingCaseOf } from '../symbols/sysmlElements.js';
-import { describeNamingIssue, NamingIssue, SymbolTable } from '../symbols/symbolTable.js';
-import { occurrenceOf, resolveTypeName } from '../symbols/typeResolution.js';
+import { describeNamingIssue, describeResultDirectionIssue, NamingIssue, SymbolTable } from '../symbols/symbolTable.js';
+import { occurrenceOf, resolveTypeName, unresolvedWrittenTargets } from '../symbols/typeResolution.js';
 import { escapedName, scanFeaturePaths, splitQualifiedName } from '../utils/identUtils.js';
 import { SYSML_RESERVED_KEYWORDS } from '../utils/sysmlKeywords.js';
 import { VERIFY_OUTSIDE_OBJECTIVE_CODE, VERIFY_OUTSIDE_OBJECTIVE_MESSAGE } from '../parser/verifyPlacement.js';
@@ -62,9 +60,6 @@ function isKerMLSpecializingType(kind: SysMLElementKind | KerMLElementKind): boo
  * - Mandatory features with unresolved types
  */
 export class SemanticValidator {
-    /** Cached library package names — never changes after init. */
-    private libraryNamesCache?: Set<string>;
-
     /**
      * Namespace/import-aware name resolution (§7.5): the workspace symbol table's
      * resolver while `validate` runs, shared with every other consumer of its
@@ -111,11 +106,6 @@ export class SemanticValidator {
 
         const allSymbols = symbolTable.getAllSymbols();
 
-        // Library names never change after server init — cache permanently.
-        if (!this.libraryNamesCache) {
-            this.libraryNamesCache = new Set(getLibraryPackageNames());
-        }
-        const libraryNames = this.libraryNamesCache;
 
         const text = this.documentManager.getText(uri) ?? '';
         // The workspace table's indexes and resolver, shared with every other consumer of them.
@@ -126,9 +116,10 @@ export class SemanticValidator {
 
         for (const symbol of symbols) {
             diagnostics.push(
-                ...this.checkUnresolvedType(symbol, indexes, libraryNames),
+                ...this.checkUnresolvedType(symbol, indexes),
                 ...this.checkMetadataUsageType(symbol, indexes),
                 ...this.checkInvalidMultiplicity(symbol),
+                ...this.checkResultDirection(symbol),
                 ...this.checkEmptyEnum(symbol, symbols),
                 ...this.checkNamingConvention(symbol, indexes),
                 ...this.checkMissingDocumentation(symbol),
@@ -164,13 +155,12 @@ export class SemanticValidator {
     private checkUnresolvedType(
         symbol: SysMLSymbol,
         indexes: SymbolIndexes,
-        libraryNames: Set<string>,
     ): Diagnostic[] {
         // Every typing of a usage is checked (SysML 7.6.3, 8.2.2.6.5), as the `sysml/model` diagnostics do.
         const diagnostics: Diagnostic[] = [];
         for (const [index, written] of symbol.typeNames.entries()) {
             const { resolved, strippedTypeName: typeName, conjugatedBase, ambiguousBase } =
-                resolveTypeName(written, symbol, this.namespaceResolver, indexes, libraryNames, occurrenceOf(symbol.typeNames, index));
+                resolveTypeName(written, symbol, this.namespaceResolver, indexes, occurrenceOf(symbol.typeNames, index));
             if (resolved) continue;
 
             const isMandatory = symbol.multiplicityRange &&
@@ -198,6 +188,17 @@ export class SemanticValidator {
                 data: { typeName, elementName: nameText(symbol), symbolId: symbol.symbolId },
             });
         }
+        // The qualified targets written with a keyword, after `$::` or after an alias's `for`, which `typeNames` lacks.
+        for (const typeName of unresolvedWrittenTargets(symbol, this.namespaceResolver, indexes)) {
+            diagnostics.push({
+                severity: DiagnosticSeverity.Warning,
+                range: symbol.selectionRange,
+                message: `Type '${typeName}' is not defined in the current document or standard library`,
+                source: 'sysml',
+                code: 'unresolved-type',
+                data: { typeName, elementName: nameText(symbol), symbolId: symbol.symbolId },
+            });
+        }
         return diagnostics;
     }
 
@@ -215,7 +216,7 @@ export class SemanticValidator {
             if (!relationship) continue;
             const { targetId } = this.namespaceResolver.resolveTarget(relationship, indexes);
             const target = targetId === undefined
-                ? this.packageTypeOf(relationship, symbol, indexes)
+                ? this.namespaceResolver.packageNamedAsType(relationship, symbol, indexes)
                 : indexes.registry.getElement(targetId);
             if (!target || conformsTo(target.kind, KerMLElementKind.Metaclass)) continue;
             const typeName = relationship.target;
@@ -229,17 +230,6 @@ export class SemanticValidator {
             });
         }
         return diagnostics;
-    }
-
-    /**
-     * The package a typing of `symbol` names in place of a type. None for the unqualified name of a standard library
-     * type: library elements are not in the registry, so an import that makes the type visible before the package
-     * (KerML 8.2.3.5.4) can't be seen here.
-     */
-    private packageTypeOf(relationship: RegistryRelationship, symbol: SysMLSymbol, indexes: SymbolIndexes): SysMLSymbol | undefined {
-        const names = relationship.chain?.[0]?.names;
-        if (names?.length === 1 && resolveLibraryType(names[0]) !== undefined) return undefined;
-        return this.namespaceResolver.packageNamedAsType(relationship, symbol, indexes);
     }
 
     /**
@@ -275,6 +265,25 @@ export class SemanticValidator {
         }
 
         return [];
+    }
+
+    /**
+     * Rule: Direction of a result parameter.
+     *
+     * A result parameter must have the direction its membership requires, `out` (KerML 8.3.4.6.4,
+     * 8.3.4.7.8), though the grammar accepts any (SysML 8.2.2.19 `ReturnParameterMember`, KerML
+     * 8.2.5.7.1 `ReturnFeatureMember`). Reported on the direction keyword.
+     * Examples of invalid: `return in r`, `return inout r`
+     */
+    private checkResultDirection(symbol: SysMLSymbol): Diagnostic[] {
+        const issue = describeResultDirectionIssue(symbol);
+        if (!issue) return [];
+        return [{
+            severity: DiagnosticSeverity.Error,
+            source: 'sysml',
+            ...issue,
+            data: { symbolId: symbol.symbolId },
+        }];
     }
 
     /**
@@ -464,9 +473,10 @@ export class SemanticValidator {
 
         for (const symbol of symbolsInUri) {
             diagnostics.push(
-                ...instance.checkUnresolvedType(symbol, indexes, new Set()),
+                ...instance.checkUnresolvedType(symbol, indexes),
                 ...instance.checkMetadataUsageType(symbol, indexes),
                 ...instance.checkInvalidMultiplicity(symbol),
+                ...instance.checkResultDirection(symbol),
                 ...instance.checkEmptyEnum(symbol, symbolsInUri),
             );
 
@@ -1149,6 +1159,9 @@ export class SemanticValidator {
         if (!text) return [];
         const diagnostics: Diagnostic[] = [];
         const blocks = this.extractConstraintBlocks(text);
+        // A reserved word of the document's language is never a reference (`in` of a parameter, `istype`).
+        // `validateSymbols` checks without a document manager: then the language of the URI's extension.
+        const reserved = (this.documentManager?.getLanguage(uri) ?? languageOf(uri)).reservedKeywords;
 
         for (const b of blocks) {
             if (this.hasDocumentationOnlyConstraintBody(b.body)) {
@@ -1176,7 +1189,7 @@ export class SemanticValidator {
 
             for (const reference of scanFeaturePaths(b.body)) {
                 const expr = reference.name;
-                if (this.isConstraintKeyword(expr)) continue;
+                if (this.isConstraintKeyword(expr) || reserved.has(expr)) continue;
                 if (/^\d/.test(expr)) continue;
 
                 const path = [...reference.parts];
@@ -1184,13 +1197,13 @@ export class SemanticValidator {
                 if (ok) continue;
 
                 // For single-segment identifiers (no dots), check if the name
-                // resolves in the broader scope: workspace symbols (covers
-                // imports) or standard library types (covers wildcard imports
-                // like `import USCustomaryUnits::*`).
+                // resolves in the broader scope: workspace symbols, or a name
+                // visible from the constraint's scope, a standard library element
+                // through an import (`import USCustomaryUnits::*`) among them.
                 if (path.length === 1) {
                     const root = path[0];
                     if (indexes.byName.has(root) ||
-                        resolveLibraryType(root) !== undefined) {
+                        this.namespaceResolver.resolveNameIn(parent, root, indexes) !== undefined) {
                         continue;
                     }
                 }

@@ -1,8 +1,7 @@
-import { dirname, resolve } from 'path';
-import { fileURLToPath } from 'url';
 import { describe, expect, it } from 'vitest';
 import { TextDocument } from 'vscode-languageserver-textdocument';
 import { DocumentManager } from '../../server/src/documentManager.js';
+import { getStandardLibrary } from '../../server/src/library/standardLibrary.js';
 import { SemanticValidator } from '../../server/src/providers/semanticValidator.js';
 import { SysMLModelProvider } from '../../server/src/model/sysmlModelProvider.js';
 import { HoverProvider } from '../../server/src/providers/hoverProvider.js';
@@ -186,7 +185,7 @@ describe('metadata usage symbols (SysML 7.27.2, 8.2.2.27)', () => {
     }
 
     it('resolves a body feature typed by a name its metadata body imports', () => {
-        const lib = 'package Lib { part def Engine; }\nmetadata def MD { attribute level : Integer; }\n';
+        const lib = 'package Lib { part def Engine; }\nmetadata def MD { attribute level : ScalarValues::Integer; }\n';
         expect(unresolvedTypes(`package Demo {\n${lib}@MD { :>> level : Engine; }\n}`)).toHaveLength(1);
         expect(unresolvedTypes(`package Demo {\n${lib}@MD { private import Lib::Engine; :>> level : Engine; }\n}`)).toEqual([]);
         expect(unresolvedTypes(`package Demo {\n${lib}metadata m : MD { private import Lib::Engine; ref :>> level : Engine; }\n}`)).toEqual([]);
@@ -222,7 +221,7 @@ describe('metadata usage symbols (SysML 7.27.2, 8.2.2.27)', () => {
     });
 
     it('keeps the imports of a metadata body from its owner and from sibling usages', () => {
-        const lib = 'package Lib { part def Engine; }\nmetadata def MD { attribute level : Integer; }\n';
+        const lib = 'package Lib { part def Engine; }\nmetadata def MD { attribute level : ScalarValues::Integer; }\n';
         expect(unresolvedTypes(`package Demo {\n${lib}part p {\n@MD { private import Lib::Engine; }\nattribute e : Engine;\n}\n}`)).toHaveLength(1);
         expect(unresolvedTypes(`package Demo {\n${lib}part p {\n@MD { private import Lib::Engine; }\n@MD { :>> level : Engine; }\n}\n}`)).toHaveLength(1);
     });
@@ -750,10 +749,8 @@ describe('type of a metadata usage (SysML 8.3.27.3)', () => {
         expect(invalidTypes('package Tag { metadata def Other; part p { @Tag; } }')).toHaveLength(1);
     });
 
-    it('accepts an imported library metadata definition inside a package of the same name', async () => {
-        const { initLibraryIndex } = await import('../../server/src/library/libraryIndex.js');
-        const testDir = dirname(fileURLToPath(import.meta.url));
-        expect(initLibraryIndex(resolve(testDir, '..', '..', 'dist', 'server'))).toBeGreaterThan(0);
+    it('accepts an imported library metadata definition inside a package of the same name', () => {
+        expect(getStandardLibrary()).toBeDefined();
         expect(invalidTypes('package Risk { private import RiskMetadata::*; part def PD; part p { @Risk; metadata x : PD; } }')).toEqual([
             expect.stringContaining("'PD' is not a metadata definition"),
         ]);

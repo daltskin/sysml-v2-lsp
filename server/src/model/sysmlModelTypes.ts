@@ -264,8 +264,12 @@ export interface SysMLElementDTO {
      *   direction     – Feature direction: 'in' | 'out' | 'inout'
      *   requirementKind – 'assumption' | 'requirement' for an assumed or required
      *                   constraint of a requirement (SysML 8.3.21.6, `assume` / `require`)
+     *   isNegated     – true for a negated assert constraint or satisfy requirement usage
+     *                   (`not`, SysML 7.20.3, 7.21.4) or KerML invariant (`inv false`,
+     *                   KerML 8.2.5.7.4); absent when not negated
      *   isReturn      – true for a result parameter (`return`, SysML 8.2.2.19
-     *                   `ReturnParameterMember`); its direction is 'out'
+     *                   `ReturnParameterMember`, KerML 8.2.5.7.1 `ReturnFeatureMember`);
+     *                   its direction is 'out'
      *   multiplicity  – Multiplicity string (e.g., "0..1", "1..*")
      *   ordered       – true when declared `ordered`
      *   nonunique     – true when declared `nonunique`
@@ -277,6 +281,10 @@ export interface SysMLElementDTO {
      *                   (whitespace and comments between its parts as one space)
      *   isDefault     – true for a default feature value (`default`, `default =`, `default :=`)
      *   isInitial     – true for an initial feature value (`:=`, `default :=`)
+     *   resultExpression – The expression that ends the body of a constraint, calculation, case or
+     *                   KerML function or expression, as written, without the body's braces
+     *                   (whitespace and notes between its parts as one space)
+     *                   (SysML 8.2.2.19, 8.2.2.20, 8.2.2.22, KerML 8.2.5.7.1 `ResultExpressionMember`)
      *   visibility    – 'public' | 'private' | 'protected'
      *   isAnonymous   – true for an element without a name (its `name` is empty)
      */
@@ -338,8 +346,8 @@ export interface RelationshipDTO {
 
     /**
      * For a specialization: the `symbolId` of the element its target resolves
-     * to (its general); absent when unresolved or ambiguous, and when it is a
-     * standard library element, which has no `symbolId`. `target` stays the
+     * to (its general), or for a standard library element its standard ID
+     * (KerML 9.1); absent when unresolved or ambiguous. `target` stays the
      * text as written.
      */
     targetId?: string;
@@ -409,9 +417,9 @@ export interface ReferencePathHopDTO {
     status: 'resolved' | 'unresolved' | 'ambiguous';
 
     /**
-     * The `symbolId` of the declaration a resolved hop resolves to; absent for
-     * any other hop, never a guess, and for a standard library element, which
-     * has no `symbolId`.
+     * The `symbolId` of the declaration a resolved hop resolves to, or for a
+     * standard library element its standard ID (KerML 9.1); absent for any
+     * other hop, never a guess.
      */
     targetId?: string;
 }
@@ -546,7 +554,7 @@ export interface ResolvedFeatureDTO {
     type?: string;
     multiplicity?: string;
     direction?: 'in' | 'out' | 'inout';
-    /** True for a result parameter (`return`, SysML 8.2.2.19); its direction is 'out'. */
+    /** True for a result parameter (`return`, SysML 8.2.2.19, KerML 8.2.5.7.1); its direction is 'out'. */
     isReturn?: boolean;
     visibility?: 'public' | 'private' | 'protected';
     isDerived: boolean;

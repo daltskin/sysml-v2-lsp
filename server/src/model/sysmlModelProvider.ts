@@ -10,12 +10,11 @@
 import { Range } from 'vscode-languageserver/node';
 import { analyseComplexity, type ComplexityReport } from '../analysis/complexityAnalyzer.js';
 import { DocumentManager } from '../documentManager.js';
-import { getLibraryPackageNames } from '../library/libraryIndex.js';
 import type { Declaration, RegistryElement } from '../symbols/elementRegistry.js';
 import { clashNamesOf, describeConflictingDeclarations, findConflicts, otherDeclarations } from '../symbols/namespaceResolver.js';
-import { describeNamingIssue, SymbolTable } from '../symbols/symbolTable.js';
+import { describeNamingIssue, describeResultDirectionIssue, SymbolTable } from '../symbols/symbolTable.js';
 import { OwnedSpecialization, KerMLElementKind, SysMLSymbol, ambiguityLabel, clashRange, declaredNamesOf, isDefinition, displayName, ReferenceChain, WrittenReferenceChain, isAnonymous, isFlow, isUsage, nameText, toMetaclassName, SysMLElementKind, getKind, specializationLanguage, referenceSubsettingOf, verifyingCaseOf } from '../symbols/sysmlElements.js';
-import { occurrenceOf, resolveTypeName } from '../symbols/typeResolution.js';
+import { occurrenceOf, resolveTypeName, unresolvedWrittenTargets } from '../symbols/typeResolution.js';
 
 import type {
     ActivityActionDTO,
@@ -211,9 +210,6 @@ interface ModelContext {
  */
 export class SysMLModelProvider {
     /** Namespace/import-aware name resolution (§7.5), shared with SemanticValidator. */
-
-    /** Cached library package names — never changes after init. */
-    private libraryNamesCache?: Set<string>;
 
     constructor(private readonly documentManager: DocumentManager) { }
 
@@ -440,6 +436,9 @@ export class SysMLModelProvider {
         if (symbol.requirementKind) {
             attributes['requirementKind'] = symbol.requirementKind;
         }
+        if (symbol.isNegated) {
+            attributes['isNegated'] = true;
+        }
 
         // Multiplicity from the element's own declaration, never a nested element's
         if (symbol.multiplicity) {
@@ -466,6 +465,11 @@ export class SysMLModelProvider {
             attributes['value'] = symbol.featureValue.expression;
             if (symbol.featureValue.isDefault) attributes['isDefault'] = true;
             if (symbol.featureValue.isInitial) attributes['isInitial'] = true;
+        }
+
+        // The result expression is parsed from the element's own body.
+        if (symbol.resultExpression) {
+            attributes['resultExpression'] = symbol.resultExpression;
         }
 
         // Inline relationships for this element
@@ -1488,10 +1492,6 @@ export class SysMLModelProvider {
         // for why this is shared with SemanticValidator rather than duplicated).
         const workspaceIndexes = symbolTable.getIndexes();
         const resolver = symbolTable.getResolver();
-        if (!this.libraryNamesCache) {
-            this.libraryNamesCache = new Set(getLibraryPackageNames());
-        }
-        const libraryNames = this.libraryNamesCache;
 
         // Ambiguous namespace names (two symbols of the *same* kind sharing a
         // qualifiedName, e.g. two `part def A` -- see
@@ -1530,7 +1530,7 @@ export class SysMLModelProvider {
             // Check for unresolved type references (check all typeNames)
             for (const [index, tn] of symbol.typeNames.entries()) {
                 const { resolved, strippedTypeName, conjugatedBase, ambiguousBase } =
-                    resolveTypeName(tn, symbol, resolver, workspaceIndexes, libraryNames, occurrenceOf(symbol.typeNames, index));
+                    resolveTypeName(tn, symbol, resolver, workspaceIndexes, occurrenceOf(symbol.typeNames, index));
                 if (!resolved) {
                     diagnostics.push({
                         code: 'unresolved-type',
@@ -1544,6 +1544,29 @@ export class SysMLModelProvider {
                         id: symbol.symbolId,
                     });
                 }
+            }
+            // The qualified targets written with a keyword, after `$::` or after an alias's `for`, which `typeNames` lacks.
+            for (const typeName of unresolvedWrittenTargets(symbol, resolver, workspaceIndexes)) {
+                diagnostics.push({
+                    code: 'unresolved-type',
+                    message: `Type '${typeName}' could not be resolved in the current scope`,
+                    severity: 'warning',
+                    range: this.rangeToDTO(symbol.selectionRange),
+                    elementName: nameText(symbol),
+                    id: symbol.symbolId,
+                });
+            }
+
+            // A result parameter written with a direction other than `out`, as `SemanticValidator.checkResultDirection` reports it.
+            const directionIssue = describeResultDirectionIssue(symbol);
+            if (directionIssue) {
+                diagnostics.push({
+                    ...directionIssue,
+                    severity: 'error',
+                    range: this.rangeToDTO(directionIssue.range),
+                    elementName: nameText(symbol),
+                    id: symbol.symbolId,
+                });
             }
 
             // Enum definitions without any enum values
@@ -1648,7 +1671,7 @@ export class SysMLModelProvider {
         const requirement = symbol.satisfaction?.requirement;
         if (!requirement) return undefined;
         // A negated satisfy asserts that the requirement is not satisfied, so it is no satisfy relationship (7.21.4).
-        if (symbol.satisfaction?.negated) return undefined;
+        if (symbol.isNegated) return undefined;
         // The requirement resolves as the usage's typing, or its shorthand reference, resolves (7.21.4).
         const targetId = context.satisfiedRequirementIdOf(symbol);
         const target = { target: requirement, ...(targetId !== undefined ? { targetId } : {}) };

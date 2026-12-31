@@ -3,8 +3,8 @@
  * Update the SysML v2 standard library copy in `sysml.library/` to a release.
  *
  * Replaces the copy with the `sysml.library/` of a release tag of `Systems-Modeling/SysML-v2-Release`,
- * records the tag, and extracts the element IDs of the new library (`.element-ids.json`) from the
- * release's XMI files. Called by
+ * records the tag, extracts the element IDs of the new library (`.element-ids.json`) from the release's XMI
+ * files, and builds its model (`.sysml-library-model.json`, `library-model.ts`) from them. Called by
  * `make update-library`, which then regenerates the DFA snapshots. A failed download, a tag that is
  * not a release or a failed extraction leaves the copy as it was. The release is downloaded and
  * prepared in `.sysml-library-cache/`, which is emptied before the run and, unless `--keep-cache` is
@@ -21,12 +21,11 @@
  *   npx tsx scripts/update-library.ts --newer --through YYYY-MM
  *                                                     limit discovery to an explicitly approved release
  */
-import { spawnSync } from 'node:child_process';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { writeLibraryElementIds } from './libraryElementIds.js';
-import { LIBRARY_REPO, isReleaseTag, latestRelease, newerRelease, recordedRelease, replaceLibrary, withCache } from './libraryRelease.js';
+import { writeLibraryModel } from './library-model.js';
+import { LIBRARY_REPO, downloadRelease, isReleaseTag, latestRelease, newerRelease, recordedRelease, replaceLibrary, withCache } from './libraryRelease.js';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const libraryDir = join(root, 'sysml.library');
@@ -46,39 +45,17 @@ async function fetchTags(): Promise<string[]> {
     }
 }
 
-/**
- * Download release `release` into the (empty) cache directory: its `sysml.library/` is `library` and its
- * `sysml.library.xmi/` `xmi`.
- */
-async function downloadRelease(release: string): Promise<{ library: string; xmi: string }> {
-    const dir = join(cacheDir, release);
-    const files = join(dir, 'files');
-    const result = { library: join(files, 'sysml.library'), xmi: join(files, 'sysml.library.xmi') };
-    const response = await fetch(`https://github.com/${LIBRARY_REPO}/archive/refs/tags/${release}.tar.gz`);
-    if (!response.ok) throw new Error(`could not download release ${release} of ${LIBRARY_REPO}: HTTP ${response.status}`);
-    mkdirSync(files, { recursive: true });
-    try {
-        const archive = join(dir, 'release.tar.gz');
-        writeFileSync(archive, Buffer.from(await response.arrayBuffer()));
-        const unpacked = spawnSync('tar', ['xzf', archive, '-C', files, '--strip-components=1', '--wildcards', '*/sysml.library/*', '*/sysml.library.xmi/*'], { encoding: 'utf8' });
-        if (unpacked.status !== 0) throw new Error(`could not unpack release ${release}: ${unpacked.stderr}`);
-        rmSync(archive);
-    } catch (error) {
-        rmSync(dir, { recursive: true, force: true });
-        throw error;
-    }
-    return result;
-}
-
 /** Replace the copy by release `release` (the latest when undefined) and extract its element IDs. */
 async function update(release: string | undefined, keepCache: boolean): Promise<void> {
     const tag = release ?? latestRelease(await fetchTags());
     if (!isReleaseTag(tag)) throw new Error(`'${tag}' is not a release of ${LIBRARY_REPO} (YYYY-MM or YYYY-MM.N): a branch or another tag is not taken`);
     const before = recordedRelease(libraryDir);
     await withCache(cacheDir, keepCache, async () => {
-        const downloaded = await downloadRelease(tag);
+        const downloaded = await downloadRelease(tag, cacheDir);
         replaceLibrary(libraryDir, downloaded.library, tag, cacheDir, prepared => {
             console.log(`Extracted the IDs of ${writeLibraryElementIds(downloaded.xmi, prepared, tag)} library elements.`);
+            const counts = writeLibraryModel(downloaded.xmi, prepared, tag);
+            console.log(`Built the library model: ${counts.elements} elements.`);
         });
     });
     console.log(`The standard library is that of SysML v2 release ${tag}${before ? `; it was ${before}` : ''}.`);
