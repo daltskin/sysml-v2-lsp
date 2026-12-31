@@ -462,8 +462,13 @@ interface ResolverCache {
 interface WorkspaceCache extends ResolverCache {
     /** The element each alias is for, by the alias's ID (`aliasedElementOf`). */
     aliasedElements: Map<string, AliasResolution>;
-    /** The IDs of the aliases whose element is being resolved, whose names are pending (KerML 8.2.3.5.1). */
-    aliasesInProgress: Set<string>;
+    /**
+     * The aliases whose element is being resolved, whose names are pending (KerML 8.2.3.5.1), outermost first: by ID,
+     * the number of results that were in progress when each was begun.
+     */
+    aliasesInProgress: Map<string, number>;
+    /** The results computed without the element of an alias in progress: kept until the outermost one is resolved (`dropIncomplete`). */
+    incomplete: Set<CacheKey>;
     /** How many of them were in progress when the innermost member table or relationship target was begun: they don't count for the chains of its aliases. */
     aliasesBefore: number;
     /** Why resolving the outermost of them stopped, if it did. */
@@ -587,13 +592,15 @@ export class NamespaceResolver {
         const cache = this.cacheOf(indexes);
         const key = relationship.symbolId;
         const cached = cache.targets.get(key);
-        if (cached) return cached;
+        if (cached) {
+            this.noteIncompleteRead(cache, key);
+            return cached;
+        }
         // KerML 8.2.3.5.1: a name pending resolution is not resolved again, so a target whose
         // resolution comes back to itself (`part a :>> a.x;`) is unresolved there.
         cache.targets.set(key, { ambiguous: false });
         this.begin(cache, key);
-        const { aliasesBefore } = cache;
-        cache.aliasesBefore = cache.aliasesInProgress.size;
+        const endAliases = this.beginAliases(cache);
         try {
             const owner = indexes.registry.getElement(relationship.ownerId);
             const declaring = owner && indexes.registry.symbolsOf(owner)
@@ -605,7 +612,7 @@ export class NamespaceResolver {
             cache.targets.set(key, resolution);
             return resolution;
         } finally {
-            cache.aliasesBefore = aliasesBefore;
+            endAliases();
             this.end(cache, key);
         }
     }
@@ -629,11 +636,13 @@ export class NamespaceResolver {
         if (indexed) return indexed;
         const key = `specific ${relationship.symbolId}`;
         const cached = cache.targets.get(key);
-        if (cached) return cached;
+        if (cached) {
+            this.noteIncompleteRead(cache, key);
+            return cached;
+        }
         cache.targets.set(key, { ambiguous: false });
         this.begin(cache, key);
-        const { aliasesBefore } = cache;
-        cache.aliasesBefore = cache.aliasesInProgress.size;
+        const endAliases = this.beginAliases(cache);
         try {
             const owner = indexes.registry.getElement(relationship.ownerId);
             const declaring = owner && indexes.registry.symbolsOf(owner)
@@ -648,7 +657,7 @@ export class NamespaceResolver {
             cache.targets.set(key, resolution);
             return resolution;
         } finally {
-            cache.aliasesBefore = aliasesBefore;
+            endAliases();
             this.end(cache, key);
         }
     }
@@ -746,17 +755,19 @@ export class NamespaceResolver {
                 const issue = pending.has(alias.symbolId) ? 'circular'
                     : pending.size - cache.aliasesBefore >= MAX_ALIASES_FOLLOWED ? 'tooDeep' : undefined;
                 if (issue) {
+                    if (issue === 'circular') this.markIncomplete(cache, pending.get(alias.symbolId)!);
                     cache.aliasIssue ??= issue;
                     resolution = { ambiguous: false };
                     break;
                 }
                 this.prepareTarget(alias, indexes);
-                pending.add(alias.symbolId);
+                pending.set(alias.symbolId, cache.inProgress.length);
                 followed.push(alias);
                 resolution = this.namedByAlias(alias, indexes);
             }
         } finally {
             for (const { symbolId } of followed) pending.delete(symbolId);
+            if (pending.size === 0) this.dropIncomplete(cache);
         }
         // Of an alias that qualifies the target of another one, the issue is that other one's.
         let result: AliasResolution = resolution;
@@ -957,7 +968,7 @@ export class NamespaceResolver {
     private cacheOf(indexes: SymbolIndexes): WorkspaceCache {
         let cache = this.cacheByIndexes.get(indexes);
         if (!cache) {
-            cache = { tables: new Map(), ownedOnly: new Set(), targets: new Map(), aliasedElements: new Map(), aliasesInProgress: new Set(), aliasesBefore: 0, inProgress: [], sources: new Map(), dependents: new Map(), standaloneBySpecific: new Map() };
+            cache = { tables: new Map(), ownedOnly: new Set(), targets: new Map(), aliasedElements: new Map(), aliasesInProgress: new Map(), incomplete: new Set(), aliasesBefore: 0, inProgress: [], sources: new Map(), dependents: new Map(), standaloneBySpecific: new Map() };
             this.cacheByIndexes.set(indexes, cache);
             this.indexStandalone(cache, indexes);
         }
@@ -1017,6 +1028,7 @@ export class NamespaceResolver {
         cache.ownedOnly.clear();
         cache.targets.clear();
         cache.aliasedElements.clear();
+        cache.incomplete.clear();
         cache.sources.clear();
         cache.dependents.clear();
         cache.standaloneBySpecific = bySpecific;
@@ -1055,15 +1067,54 @@ export class NamespaceResolver {
     private end(cache: ResolverCache, key: CacheKey): void {
         cache.inProgress.pop();
         for (const dependent of cache.dependents.get(key) ?? []) {
-            if (typeof dependent === 'string') cache.targets.delete(dependent);
-            else {
-                // delete both, as a mark left without its table would make the next table lack the members the namespace owns.
-                cache.tables.delete(dependent);
-                cache.ownedOnly.delete(dependent);
-            }
-            cache.sources.delete(dependent);
+            this.drop(cache, dependent);
         }
         cache.dependents.delete(key);
+    }
+
+    /** Drop the result `key`, so the next read computes it again. */
+    private drop(cache: ResolverCache, key: CacheKey): void {
+        if (typeof key === 'string') cache.targets.delete(key);
+        else {
+            // delete both, as a mark left without its table would make the next table lack the members the namespace owns.
+            cache.tables.delete(key);
+            cache.ownedOnly.delete(key);
+        }
+        cache.sources.delete(key);
+    }
+
+    /**
+     * Start computing a table or target: the aliases it goes through count for their own chains, not for that of an
+     * alias being resolved, and have issues of their own. Returns what to call when it is done.
+     */
+    private beginAliases(cache: WorkspaceCache): () => void {
+        const { aliasIssue, aliasesBefore } = cache;
+        cache.aliasesBefore = cache.aliasesInProgress.size;
+        return () => {
+            cache.aliasIssue = aliasIssue;
+            cache.aliasesBefore = aliasesBefore;
+        };
+    }
+
+    /** Record that the results in progress from index `first` on lack the element of an alias in progress. */
+    private markIncomplete(cache: WorkspaceCache, first: number): void {
+        for (const key of cache.inProgress.slice(first)) cache.incomplete.add(key);
+    }
+
+    /** Record that `key` was read: what is computed from an incomplete result is incomplete too. */
+    private noteIncompleteRead(cache: WorkspaceCache, key: CacheKey): void {
+        if (!cache.incomplete.has(key)) return;
+        const [outermost] = cache.aliasesInProgress.values();
+        this.markIncomplete(cache, outermost);
+    }
+
+    /**
+     * No alias is in progress any more: drop the results computed without the element of one. Only now, not at the end
+     * of each alias, as computing them again within one another takes exponential time.
+     */
+    private dropIncomplete(cache: WorkspaceCache): void {
+        for (const key of cache.incomplete) this.drop(cache, key);
+        cache.incomplete.clear();
     }
 
     /**
@@ -1361,6 +1412,7 @@ export class NamespaceResolver {
         const cached = cache.tables.get(scope);
         if (cached && !cache.ownedOnly.has(scope)) {
             if (copying) this.noteRead(cache, scope);
+            this.noteIncompleteRead(this.cacheOf(indexes), scope);
             return cached;
         }
         // Created, if need be, before the table is begun: it resolves names itself (`indexStandalone`).
@@ -1372,16 +1424,12 @@ export class NamespaceResolver {
         const members: MemberTable = cached ?? new Map();
         cache.tables.set(scope, members);
         this.begin(cache, scope);
-        // The aliases this table's imports go through have issues of their own, not those of the alias being resolved.
-        // Nor do they count for its chain.
-        const { aliasIssue, aliasesBefore } = workspace;
-        workspace.aliasesBefore = workspace.aliasesInProgress.size;
+        const endAliases = this.beginAliases(workspace);
         try {
             if (!cache.ownedOnly.delete(scope)) this.addOwnedMembers(scope, members, indexes);
             this.fillTable(scope, members, indexes);
         } finally {
-            workspace.aliasIssue = aliasIssue;
-            workspace.aliasesBefore = aliasesBefore;
+            endAliases();
             this.end(cache, scope);
         }
         return members;

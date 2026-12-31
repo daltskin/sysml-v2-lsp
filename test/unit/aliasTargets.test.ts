@@ -550,6 +550,32 @@ describe('names that go through an alias', () => {
             expect(issues()).toEqual([]);
         });
 
+        it('is no reason to lose what a package imports through it, when the alias is resolved first', () => {
+            const { dm, issues } = sysml(`
+                package Lib { part def D { part f; } }
+                package P0 { alias A for P1::D; }
+                package P1 { public import Lib::*; public import P0::A::*; part g :> P1::f; }`);
+            const table = dm.getWorkspaceSymbolTable();
+            const indexes = table.getIndexes();
+            for (const aliasFirst of [true, false]) {
+                const resolver = new NamespaceResolver();
+                if (aliasFirst) expect(resolver.aliasedElementOf(table.getSymbol('P0::A')!, indexes).symbol?.qualifiedName).toBe('Lib::D');
+                expect(resolver.resolveNameIn(table.getSymbol('P1'), 'f', indexes)?.qualifiedName).toBe('Lib::D::f');
+            }
+            expect(issues()).toEqual([]);
+        });
+
+        it('is not an alias whose target is not visible, when a type around it goes through circular ones', () => {
+            const { dm, uri } = sysml(`package P {
+                alias L for M; alias M for L;
+                part def Outer :> L { part def Sub { part def D { protected part def prot; } alias A for D::prot; } }
+            }`);
+            // Validated before anything else resolves `Outer`'s general, which the check of the protected `prot` does then.
+            const codes = ['circular-alias', 'unresolved-type'];
+            expect(new SemanticValidator(dm).validate(uri).filter(d => codes.includes(String(d.code))).map(d => `${d.code} ${d.data.elementName}`).sort())
+                .toEqual(['circular-alias L', 'circular-alias M', 'unresolved-type A']);
+        });
+
         it('resolves a name in the first of 1500 packages that each import the next one\'s definition through an alias', () => {
             const last = 1499;
             const { dm } = sysml(Array.from({ length: last + 1 }, (_, i) => `package P${i} { part def D { part T${i}; } ${
