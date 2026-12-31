@@ -4,9 +4,14 @@
 
 ### Added
 
+- Error `then-without-occurrence-usage` for a `then` before a usage that is no occurrence usage, in place of the parser's generic syntax message (SysML 7.13.5).
+- Error `succession-without-source` for a `then` with no source before it in its body (SysML 7.13.5, 7.17.4).
+- Error `variant-outside-variation` for a `variant` whose owner is no variation (SysML 7.6.7, 8.3.6.5).
+- Symbols, and elements in `sysml/model`, for send, accept, assignment, terminate, if, while, loop and for actions, of types `send`, `accept`, `assign`, `terminate`, `if`, `while` and `for` (SysML 7.17.7 to 7.17.12). They are action nodes in `activityDiagrams`; one without a name is shown by its keyword.
+
 - A metadata usage (`metadata m : MD { ... }`, `@MD { ... }`) is an element of the new kind `metadata`, in `sysml/model` and the outline, with its typing, the features its body redefines and the imports of its body (SysML 7.27.2, 8.2.2.27). An anonymous one is shown as `@MD`.
 - A metadata usage typed by an element that is no metadata definition is an error, diagnostic `invalid-metadata-type` (SysML 8.3.27.3).
-- A metadata usage has an `annotation` relationship in `sysml/model` to each element it annotates, by `sourceId` and `targetId`: the elements of its `about` list, else its owner (SysML 7.27.2, KerML 8.3.2.3). The one to the owner is not in the text and has the new field `isImplied: true` (KerML 8.3.2.1.3). An `about` name that resolves to no element gives none, and so does a malformed `about` list, or a usage without `about` in a construct that is no element in `sysml/model`, such as an `if` node.
+- A metadata usage has an `annotation` relationship in `sysml/model` to each element it annotates, by `sourceId` and `targetId`: the elements of its `about` list, else its owner (SysML 7.27.2, KerML 8.3.2.3). The one to the owner is not in the text and has the new field `isImplied: true` (KerML 8.3.2.1.3). An `about` name that resolves to no element gives none, and so does a malformed `about` list, or a usage without `about` in a construct that is no element in `sysml/model`, such as an unrepresented structured action-body namespace.
 - A KerML metadata feature has a `typing` relationship in `sysml/model` to its metaclass (KerML 8.2.5.12).
 
 - Standard library elements and relationships have their standard IDs (KerML 9.1, SysML 9.1), as the release's XMI gives them; a relationship or end path hop resolving to one reports it as `targetId` (SysML 7.6.6). Workspace IDs are unchanged.
@@ -31,6 +36,22 @@
 - A usage that subsets or redefines a feature whose name starts with an uppercase letter no longer gets an `unresolved-type` diagnostic for it when the relationship has a target: `part x :>> Alias;`, where the redefined feature is no longer inherited (KerML 8.2.3.5.1, 8.3.3.1.10).
 - An alias that shares its name with another member of its namespace is compared by the kind of the element it is for (KerML 8.3.2.4.3): `ambiguous-namespace-name` for an indistinguishable kind (`part def A; part def B; alias B for A;`), which was a `duplicate-definition` warning, and that warning for a distinguishable one, which was an error between two aliases.
 - `circular-specialization` follows the resolved elements in SysML too, no longer names: a cycle through an alias or a qualified name is found, and `calc def '*' :> DataFunctions::'*'` is not reported.
+- A `then` before an occurrence usage outside an action body, or before a part, event or other structure usage in one, gets a `succession` symbol and relationship (SysML 7.13.5).
+- A `then` that names a state after an entry action gets a `succession` symbol and relationship (SysML 7.18.2).
+- The `succession` relationship of a `then`, before a declaration or before a name, has the `sourceId` and `targetId` of its ends, in action bodies too.
+- The source of a `then` in an action body is the nearest occurrence usage before it, also when that is no action (SysML 7.17.4). Departure: parameters, transitions, and flows with a source and a target, are skipped.
+- A `then` after an item with a syntax error that may declare its source gets no relationship, instead of one from an earlier usage.
+- `activityDiagrams` has flows only between action and control nodes, so none from or to a part or its port; an action whose succession leads to another usage gets no start or done flow in its place.
+- `activityDiagrams` lists an inherited action that a succession reaches, and its flows have its ID (SysML 7.17.2).
+- An end of a flow in `activityDiagrams` that is written as an alias is the action it is for (SysML 7.5.2).
+- An inherited action in `activityDiagrams` gets no start or done flow when an inherited succession reaches or leaves it (SysML 7.17.2).
+- An unnamed decision in `activityDiagrams` has its `symbolId` and its own range, and each one its own node and branches.
+- The MCP action flow view (diagram type `activity`) draws each action that a succession relates once, told apart by its ID: also one without a name, named by an alias, or inside another action. A step of two usages of one type is drawn for each.
+- What an accept or send action declares, such as its payload, belongs to that action, no longer to the action around it.
+- The general Mermaid diagram no longer draws a succession as a class.
+- The MCP `preview` tool counts the new action nodes when it picks a diagram type, but not the entry, do and exit actions of a state that have no steps of their own.
+- A succession shorthand in the body of a private or protected action no longer reports that action's `visibility` as its own.
+- Default metadata in a structured action-body namespace is omitted until that body is represented as its own action (SysML 8.2.2.17.7), rather than annotating its enclosing if/loop node (KerML 8.3.2.3.2). Explicit `about` targets and metadata on represented nested elements remain supported.
 - SysML's `metadata def MD`, with or without a body, in a KerML document, a syntax error there, no longer gives a metadata feature typed by `def`, nor elements from its body. A metadata feature typed by or named `def`, which is a name in KerML, is unchanged (KerML 8.2.5.12).
 - The qualified target of a keyword subsetting, redefinition, reference subsetting or alias (`subsets Parts::parts`, `redefines Q::Big::inner`, `alias R for ScalarValues::Real`) is no longer reported as an `unresolved-type` by its last names. Such a target that resolves to no element, and a global `$::` one, is reported by its name (KerML 8.2.3.4.1, 7.2.5.1).
 - `sysml/model` no longer reports that target as an element's `partType` or `portType`, nor hover as its `Type:`: only a typing (`:`, `defined by`) gives a usage its type (SysML 8.2.2.6.2). The text of the declaration had been read as the type (`part rb redefines 'Chassis Assembly'::rb`, `alias Torque for ISQ::TorqueValue`), so `stats.resolvedElements` falls and `unresolvedElements` rises by the elements concerned.

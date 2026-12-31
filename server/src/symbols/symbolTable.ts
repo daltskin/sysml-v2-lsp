@@ -10,8 +10,42 @@ import { ParseResult } from '../parser/parseDocument.js';
 import { contextToRange, tokenToRange } from '../parser/positionUtils.js';
 import { conjugatePrefixKeywords, escapedName, joinQualifiedName, joinReference, scanQualifiedNames, splitFeatureChain, splitQualifiedName, unquoteName as decodeName } from '../utils/identUtils.js';
 import { ElementRegistry, type RegistryElement, type RegistryRelationship } from './elementRegistry.js';
+import { bodyItemOf, bodyOf, hasDeclarationError, isReadUsage, isTargetSuccession, itemSourceOf, occurrenceUsageOf, shorthandSourceOf, startsWithBareThen, UNREAD, type ShorthandSource } from './successionShorthand.js';
+import { rejectedThen } from '../parser/thenShorthand.js';
 import { buildSymbolIndexes, NamespaceResolver, type SymbolIndexes } from './namespaceResolver.js';
-import { FilterExpr, ImportTarget, OwnedSpecialization, ReferenceChain, WrittenReferenceChain, KerMLElementKind, SysMLSymbol, displayName, isAnonymous, isDefinition, isFlow, isPayloadFeature, isUsage as isUsageKind, memberNamesOf, nameText, SysMLElementKind, isKerMLClassifier, isKerMLFeature, isType, kindLanguage, referenceSubsettingOf, verifyingCaseOf } from './sysmlElements.js';
+import { FilterExpr, ImportTarget, OwnedSpecialization, ReferenceChain, WrittenReferenceChain, KerMLElementKind, SysMLSymbol, type ControlFlow, displayName, isActionStep, isAnonymous, isDefinition, isFlow, isPayloadFeature, isUsage as isUsageKind, memberNamesOf, nameText, SysMLElementKind, isKerMLClassifier, isKerMLFeature, isType, kindLanguage, referenceSubsettingOf, verifyingCaseOf } from './sysmlElements.js';
+
+/** The ends of a succession, as the elements declared next to it, or as the names it gives them (`SymbolTable.shorthandEndsOf`). */
+export interface ShorthandEnds {
+    source?: SysMLSymbol;
+    /** The name a `first` item gives the source, where it isn't a declaration. */
+    sourceChain?: ReferenceChain;
+    target?: SysMLSymbol;
+    /** The name of the target, where the `then` names it instead of declaring it. */
+    targetChain?: ReferenceChain;
+}
+
+/**
+ * The action nodes other than control nodes (SysML 8.2.2.17.4 to 8.2.2.17.7), also as a state's action (8.2.2.18.1). Those of `STRUCTURED_NODE_RULES` hold the
+ * items of other actions, their bodies.
+ */
+const ACTION_NODE_RULES = RuleSet.matching(ruleName => ['sendNode', 'acceptNode', 'assignmentNode', 'terminateNode',
+    'ifNode', 'whileLoopNode', 'forLoopNode', 'stateSendActionUsage', 'stateAcceptActionUsage', 'stateAssignmentActionUsage'].includes(ruleName));
+const STRUCTURED_NODE_RULES = RuleSet.matching(ruleName => ['ifNode', 'whileLoopNode', 'forLoopNode'].includes(ruleName));
+
+/** The parameters and bodies an action node owns inside its declaration: other elements, with declarations of their own. */
+const ACTION_NODE_PARAMETER_RULES = RuleSet.matching(ruleName => ['payloadParameterMember', 'nodeParameterMember',
+    'emptyParameterMember', 'assignmentTargetMember', 'expressionParameterMember', 'actionBodyParameterMember',
+    'ifNodeParameterMember', 'forVariableDeclarationMember'].includes(ruleName));
+
+/** The keywords that make an action an action node of `ACTION_NODE_RULES`. */
+const ACTION_NODE_KEYWORD_TOKENS = new TokenSet({
+    kerml: [KerMLLexer.IF, KerMLLexer.FOR],
+    sysml: [SysMLv2Lexer.SEND, SysMLv2Lexer.ACCEPT, SysMLv2Lexer.ASSIGN, SysMLv2Lexer.TERMINATE, SysMLv2Lexer.WHILE, SysMLv2Lexer.LOOP],
+});
+
+/** The rules between an action node and the declaration of its own name and type (SysML 8.2.2.17.2 `ActionNodeUsageDeclaration`). */
+const ACTION_NODE_DECLARATION_RULES = RuleSet.matching(ruleName => ['actionNodeUsageDeclaration', 'actionUsageDeclaration'].includes(ruleName));
 
 // ── ruleIndex-based lookup tables ───────────────────────────────────
 // These replace the toLowerCase() + string-comparison chains with O(1)
@@ -439,6 +473,11 @@ const PREFIX_PATH_RULES = new RuleSet({
         SysMLv2Parser.RULE_occurrenceUsagePrefix,      // 225
         SysMLv2Parser.RULE_portionKind,                // 229
         SysMLv2Parser.RULE_controlNodePrefix,          // 295
+        SysMLv2Parser.RULE_actionNodePrefix,           // 293
+        SysMLv2Parser.RULE_actionNodeUsageDeclaration, // 292
+        SysMLv2Parser.RULE_acceptNodeDeclaration,      // 301
+        SysMLv2Parser.RULE_assignmentNodeDeclaration,  // 316
+        SysMLv2Parser.RULE_sendNodeDeclaration,        // 309
         SysMLv2Parser.RULE_definitionPrefix,           // 184
         SysMLv2Parser.RULE_basicDefinitionPrefix,      // 182
         SysMLv2Parser.RULE_occurrenceDefinitionPrefix, // 221
@@ -658,6 +697,16 @@ export class SymbolTable {
     private allSymbolsCache: { all: SysMLSymbol[]; byQualifiedName: Map<string, SysMLSymbol> } | undefined;
     /** Each package declared more than once's view of all its declarations, while they don't change (`viewOf`) */
     private mergedPackages = new WeakMap<RegistryElement, { declarations: readonly SysMLSymbol[]; merged: SysMLSymbol }>();
+    /** The symbol each parse tree node last gave, to find the ends of a succession shorthand (`relateShorthandEnds`) */
+    private walkedSymbols = new WeakMap<ParserRuleContext, SysMLSymbol>();
+    /** The ends of each succession shorthand, whose IDs are assigned when its document is built (`shorthandEndIdsOf`) */
+    private shorthandEnds = new WeakMap<SysMLSymbol, ShorthandEnds>();
+    /** The usages a control flow relates, where its succession doesn't name them (`flowEndsOf`) */
+    private flowUsages = new WeakMap<ControlFlow, { source?: ParserRuleContext; target?: ParserRuleContext }>();
+    /** The successions in the body of a loop or an if action, which are no steps of the action that lists them (`isStepOfOwner`) */
+    private structuredSuccessions = new WeakSet<SysMLSymbol>();
+    /** Each document's syntax errors that hide what is written, as the indexes of the tokens the parser rejected */
+    private unreadTokens = new Map<string, number[]>();
     /** Each document's parse tree, to build it again with other effective names (`refreshNamingFeatures`) */
     private trees = new Map<string, ParserRuleContext>();
     /** Each document's language, whose grammar built its tree. */
@@ -713,6 +762,7 @@ export class SymbolTable {
         this.clearUri(uri);
         this.trees.delete(uri);
         this.languages.delete(uri);
+        this.unreadTokens.delete(uri);
         this.effectiveNamesByUri.delete(uri);
 
         if (!parseResult.tree) {
@@ -721,6 +771,10 @@ export class SymbolTable {
 
         this.trees.set(uri, parseResult.tree);
         this.languages.set(uri, parseResult.language);
+        const { errors, tokenStream, language: { grammar } } = parseResult;
+        // A `then` before a usage that is no occurrence usage is rejected, but what is written is known.
+        this.unreadTokens.set(uri, errors.map(error => error.offendingSymbol?.tokenIndex ?? -1)
+            .filter(index => index >= 0 && !rejectedThen(grammar, tokenStream, index)));
         this.collect(uri, parseResult.tree);
     }
 
@@ -964,11 +1018,14 @@ export class SymbolTable {
         return ambiguous ? undefined : subject;
     }
 
-    /** Whether `symbol` is, or is owned by, a library package (`library package`, `standard library package`). */
-    private isInLibraryPackage(symbol: SysMLSymbol): boolean {
+    /**
+     * Whether `symbol` is, or is owned by, a library package (`library package`, `standard library package`), or, with
+     * `isStandard`, one of the standard library.
+     */
+    private isInLibraryPackage(symbol: SysMLSymbol, isStandard = false): boolean {
         const seen = new Set<SysMLSymbol>();
         for (let current: SysMLSymbol | undefined = symbol; current && !seen.has(current); current = current.parentId ? this.getSymbolById(current.parentId) : undefined) {
-            if (current.isLibraryPackage) return true;
+            if (isStandard ? current.isStandardLibraryPackage : current.isLibraryPackage) return true;
             seen.add(current);
         }
         return false;
@@ -1123,21 +1180,32 @@ export class SymbolTable {
 
     /**
      * The action a succession end reaches, from its owning action `owner` by ID (SysML 7.6.1): the element a
-     * qualified name or feature chain such as `p.q` resolves to, when that element is an action usage. A single
-     * name, an unresolved chain, or a chain to another kind of feature (a port, say) gives none.
+     * qualified name or feature chain such as `p.q` resolves to, when that element is an action usage of any kind.
+     * A single name, an unresolved chain, or a chain to another kind of feature (a port, say) gives none.
      */
     actionAtEnd(owner: SysMLSymbol, chain: ReferenceChain | undefined): SysMLSymbol | undefined {
+        return this.actionPathAtEnd(owner, chain)?.at(-1);
+    }
+
+    /**
+     * The features a succession end passes through to the action it reaches (`actionAtEnd`), that action last. Two paths
+     * to one declared action are two actions: `n` of `p` and `n` of `q`, typed by one definition (SysML 7.6.1).
+     */
+    private actionPathAtEnd(owner: SysMLSymbol, chain: ReferenceChain | undefined): SysMLSymbol[] | undefined {
         if (!chain || chain.length < 2) return undefined;
         const [first, ...rest] = chain;
         if (first.global || first.names.length !== 1) return undefined;
         const indexes = this.getIndexes();
         // The first segment is a member of the owner, each later one a feature of the one before (SysML 7.6.1).
-        let node = this.resolver.resolveNameIn(owner, first.names[0], indexes);
+        let node = this.memberAtEnd(owner, [first]);
+        const path = node ? [node] : [];
         for (const link of rest) {
             if (!node || link.global || link.names.length !== 1) return undefined;
-            node = this.resolver.resolveFeatureReference(node, link.names[0], indexes).symbol;
+            const feature = this.resolver.resolveFeatureReference(node, link.names[0], indexes).symbol;
+            node = feature && this.resolver.aliasedElementOf(feature, indexes).symbol;
+            if (node) path.push(node);
         }
-        return node && (node.kind === SysMLElementKind.ActionUsage || node.kind === SysMLElementKind.PerformActionUsage) ? node : undefined;
+        return node && isActionStep(node.kind) ? path : undefined;
     }
 
     /**
@@ -1355,6 +1423,7 @@ export class SymbolTable {
         this.trees.delete(uri);
         this.languages.delete(uri);
         this.effectiveNamesByUri.delete(uri);
+        this.unreadTokens.delete(uri);
         this.refresh();
     }
 
@@ -1469,10 +1538,11 @@ export class SymbolTable {
         }
         const firstChild = (this.symbolsByUri.get(uri) ?? []).length;
 
-        // Walk children. A bare `then` item's succession is not the owner of the action it declares.
-        const childOwner = ctx.ruleIndex === this.language.grammar.sysmlRule(SysMLv2Parser.RULE_actionBodyItem)
-            ? owner
-            : symbol ?? owner;
+        // Walk children. A bare `then` item's succession is not the owner of the usage it declares.
+        const bareThen = symbol !== undefined && this.isBareThenItem(ctx);
+        // The items in the body of a loop or an if action stay members of the action that holds it.
+        const isTransparent = bareThen || STRUCTURED_NODE_RULES.has(this.language.grammar, ctx.ruleIndex);
+        const childOwner = isTransparent ? owner : symbol ?? owner;
         for (let i = 0; i < ctx.getChildCount(); i++) {
             const child = ctx.getChild(i);
             if (child instanceof ParserRuleContext) {
@@ -1480,9 +1550,168 @@ export class SymbolTable {
             }
         }
 
+        if (symbol) this.walkedSymbols.set(ctx, symbol);
+        if (symbol && bareThen) this.relateShorthandEnds(symbol, ctx);
+        else if (symbol) this.relateNamedTarget(symbol, ctx);
+        if (symbol?.kind === SysMLElementKind.SuccessionAsUsage && this.isInStructuredBody(ctx)) this.structuredSuccessions.add(symbol);
+
         if (symbol?.kind === SysMLElementKind.PortDef) {
             this.addConjugatedPortDefinition(symbol, (this.symbolsByUri.get(uri) ?? []).slice(firstChild), uri);
         }
+    }
+
+    /**
+     * Give the succession of a bare `then` item its ends (SysML 7.13.5): the source the search of `successionShorthand.ts`
+     * finds and the usage it declares, which are both walked by now. The end names of one between two action nodes
+     * are read by `extractConnectorEnds`, as its flow's are.
+     */
+    private relateShorthandEnds(succession: SysMLSymbol, item: ParserRuleContext): void {
+        const grammar = this.language.grammar;
+        const source = this.knownSource(succession, item, shorthandSourceOf(grammar, item));
+        const targetUsage = occurrenceUsageOf(grammar, item);
+        const target = targetUsage && this.symbolOfUsage(targetUsage);
+        const end = source && this.shorthandSourceEnd(source);
+        this.shorthandEnds.set(succession, { ...end, target });
+        if (succession.ends || !source || !target) return;
+        const sourceName = 'reference' in source ? this.referenceName(source.reference.getText())
+            : end?.source && this.endName(end.source);
+        // A usage without an element of its own is still the nearest one: no other takes its place.
+        if (!sourceName) return;
+        succession.ends = [sourceName, this.endName(target)];
+    }
+
+    /**
+     * Give a shorthand that names its target its ends (SysML 7.17.4, 7.17.5, 7.18.2). `extractConnectorEnds` reads the names of
+     * one from an action node.
+     */
+    private relateNamedTarget(succession: SysMLSymbol, ctx: ParserRuleContext): void {
+        if (!isTargetSuccession(this.language.grammar, ctx)) return;
+        const found = this.knownSource(succession, ctx, this.targetSuccessionSource(ctx));
+        const end = found && this.shorthandSourceEnd(found);
+        const target = this.shorthandTarget(ctx);
+        this.shorthandEnds.set(succession, { ...end, targetChain: this.shorthandTargetChain(ctx) });
+        if (!succession.ends && end?.source && target) succession.ends = [this.endName(end.source), target];
+    }
+
+    /**
+     * The source found for a shorthand, if it is known. A shorthand without one is marked, unless a syntax error comes
+     * before it in its body: what the parser could not read there may be the source.
+     */
+    private knownSource(succession: SysMLSymbol, shorthand: ParserRuleContext, found: ShorthandSource | typeof UNREAD | undefined): ShorthandSource | undefined {
+        if (found) return found === UNREAD ? undefined : found;
+        const item = bodyItemOf(this.language.grammar, shorthand) ?? shorthand;
+        const from = bodyOf(this.language.grammar, item)?.start?.tokenIndex ?? 0;
+        const to = shorthand.start?.tokenIndex ?? 0;
+        succession.lacksSource = !this.unreadTokens.get(succession.uri)?.some(index => index >= from && index <= to);
+        return undefined;
+    }
+
+    /** The name a succession shows for an end declared next to it: its own, that of its node, or how it is displayed. */
+    private endName(end: SysMLSymbol): string {
+        return end.name || end.nodeName || displayName(end);
+    }
+
+    /**
+     * The source of a target succession: the usage or `first` of its own item, else that of the items before it.
+     * It is written directly after that usage, so a parameter is its source too.
+     */
+    private targetSuccessionSource(succession: ParserRuleContext): ShorthandSource | typeof UNREAD | undefined {
+        const g = this.language.grammar;
+        const item = bodyItemOf(g, succession);
+        if (!item) return undefined;
+        const usage = occurrenceUsageOf(g, item);
+        return itemSourceOf(g, item) ?? (usage && isReadUsage(g, usage) ? { usage } : shorthandSourceOf(g, item));
+    }
+
+    /** A shorthand's source as an element, or, where a `first` item names it, as the reference it is resolved by. */
+    private shorthandSourceEnd(source: ShorthandSource): Pick<ShorthandEnds, 'source' | 'sourceChain'> {
+        return 'usage' in source ? { source: this.symbolOfUsage(source.usage) } : { sourceChain: this.referenceChainOf(source.reference.getText()) };
+    }
+
+    /** The symbol of a usage walked before: its own, or that of the usage a state's action member holds. */
+    private symbolOfUsage(usage: ParserRuleContext): SysMLSymbol | undefined {
+        const own = this.walkedSymbols.get(usage);
+        if (own || usage.ruleIndex !== this.language.grammar.sysmlRule(SysMLv2Parser.RULE_stateActionUsage)) return own;
+        for (const child of usage.children) {
+            const symbol = child instanceof ParserRuleContext ? this.walkedSymbols.get(child) : undefined;
+            if (symbol) return symbol;
+        }
+        return undefined;
+    }
+
+    /**
+     * The IDs of the elements a succession shorthand relates, one before a declaration or one that names its target
+     * (SysML 7.13.5, 7.17.4, 7.17.5, 7.18.2): its declared ends, and a target, or the source a `first` item gives, as
+     * its name resolves. An end without an element, or whose name doesn't resolve to one feature, has none. Undefined
+     * for a succession that writes both ends.
+     */
+    shorthandEndIdsOf(succession: SysMLSymbol): { sourceId?: string; targetId?: string } | undefined {
+        const ends = this.shorthandEnds.get(succession);
+        if (!ends) return undefined;
+        const idOf = (chain: ReferenceChain | undefined, declared: SysMLSymbol | undefined) => chain
+            ? this.resolver.resolveChainPath(succession, chain, this.getIndexes()).at(-1)?.targetId
+            : declared?.symbolId;
+        return { sourceId: idOf(ends.sourceChain, ends.source), targetId: idOf(ends.targetChain, ends.target) };
+    }
+
+    /** The ends of a succession shorthand (SysML 7.13.5, 7.17.4, 7.17.5, 7.18.2); undefined for any other succession. */
+    shorthandEndsOf(succession: SysMLSymbol): ShorthandEnds | undefined {
+        return this.shorthandEnds.get(succession);
+    }
+
+    /** The elements a control flow relates, where its succession is a shorthand that doesn't name them. */
+    flowEndsOf(flow: ControlFlow): Pick<ShorthandEnds, 'source' | 'target'> {
+        const usages = this.flowUsages.get(flow);
+        return {
+            source: usages?.source && this.symbolOfUsage(usages.source),
+            target: usages?.target && this.symbolOfUsage(usages.target),
+        };
+    }
+
+    /**
+     * The elements a control flow of `owner` relates, however its succession writes them: next to it, or by a name, an
+     * alias or a feature chain, which gives the action it reaches, else the member it starts with (SysML 7.5.2, 7.6.1).
+     * Each as a path: the features the end passes through, the element last. None for an end that resolves to no element.
+     */
+    elementPathsAtFlowEnds(owner: SysMLSymbol, flow: ControlFlow): { source?: SysMLSymbol[]; target?: SysMLSymbol[] } {
+        const { source, target } = this.flowEndsOf(flow);
+        const pathAt = (declared: SysMLSymbol | undefined, chain: ReferenceChain | undefined): SysMLSymbol[] | undefined => {
+            const element = declared ?? this.memberAtEnd(owner, chain);
+            return (declared ? undefined : this.actionPathAtEnd(owner, chain)) ?? (element && [element]);
+        };
+        return { source: pathAt(source, flow.sourceChain), target: pathAt(target, flow.targetChain) };
+    }
+
+    /** Whether a succession orders the steps of the action that lists it, not those of a loop or an if action in it (SysML 7.17.11, 7.17.12). */
+    isStepOfOwner(succession: SysMLSymbol): boolean {
+        return !this.structuredSuccessions.has(succession);
+    }
+
+    /** The member of `owner` a succession end names, by the first name of its chain (SysML 7.6.1): for an alias, its element (SysML 7.5.2). */
+    memberAtEnd(owner: SysMLSymbol, chain: ReferenceChain | undefined): SysMLSymbol | undefined {
+        const first = chain?.[0];
+        if (!first || first.global || first.names.length !== 1) return undefined;
+        const indexes = this.getIndexes();
+        const member = this.resolver.resolveNameIn(owner, first.names[0], indexes);
+        return member && this.resolver.aliasedElementOf(member, indexes).symbol;
+    }
+
+    /** The types `type` inherits from, directly or indirectly, each once (SysML 7.6.1); none of the standard library. */
+    inheritedTypesOf(type: SysMLSymbol): SysMLSymbol[] {
+        const indexes = this.getIndexes();
+        const reached = new Set<SysMLSymbol>([type]);
+        for (const current of reached) {
+            for (const general of this.resolver.generalsOf(current, indexes)) {
+                if (!this.isInLibraryPackage(general, true)) reached.add(general);
+            }
+        }
+        reached.delete(type);
+        return [...reached];
+    }
+
+    /** The `symbolId` of a feature, and those of the features it redefines, directly or indirectly (SysML 7.6.1). */
+    redefinitionIdsOf(feature: SysMLSymbol): string[] {
+        return [...this.resolver.allRedefinedFeaturesOf(feature, this.getIndexes())].map(redefined => redefined.symbolId);
     }
 
     /**
@@ -1670,6 +1899,9 @@ export class SymbolTable {
             return undefined;
         }
 
+        // A name the parser took for the start of an action node, with no keyword after it, declares nothing: it may be
+        // the target of an unfinished shorthand (SysML 7.17.4).
+        if (this.lacksActionNodeKeyword(ctx)) return undefined;
         // A body usage made of what error recovery left was never declared.
         if (ctx.ruleIndex === this.language.grammar.sysmlRule(SysMLv2Parser.RULE_metadataBodyUsage) && this.isRecoveredMetadataBodyUsage(ctx)) {
             return undefined;
@@ -1698,12 +1930,15 @@ export class SymbolTable {
             ? this.requirementConstraintKindOf(ctx)
             : undefined;
 
-        const effectiveName = this.effectiveNames?.get(rangeKey(range));
-        const declaredName = effectiveName ? effectiveName.name
+        // A bare `then` item's succession has no declaration of its own: the names, visibility and specializations
+        // written after it are those of the usage it declares (SysML 7.13.5, 7.17.4).
+        const bareThen = this.isBareThenItem(ctx);
+        const effectiveName = bareThen ? undefined : this.effectiveNames?.get(rangeKey(range));
+        const declaredName = bareThen ? undefined : effectiveName ? effectiveName.name
             : transition ? transition.declaredName : this.extractName(ctx);
         // The short name of the element's own declaration only: never one of a member,
         // a body element, or an inline-owned payload, end or parameter.
-        const shortName = effectiveName ? effectiveName.shortName
+        const shortName = bareThen ? undefined : effectiveName ? effectiveName.shortName
             : transition ? transition.shortName
                 : kind === KerMLElementKind.Alias ? this.aliasIdentification(ctx).shortName
                     : this.ownIdentification(ctx)?.shortName;
@@ -1752,7 +1987,6 @@ export class SymbolTable {
         // only a textual representation is a symbol whose declaration is read, so this suffices.
         // A bare `then` item is its succession only: the type, multiplicity and documentation of the behavior
         // member it declares are that member's, not the succession's (an element's property comes only from its own declaration).
-        const bareThen = ctx.ruleIndex === this.language.grammar.sysmlRule(SysMLv2Parser.RULE_actionBodyItem) && this.hasBareThen(ctx);
         const declaresFeatures = kind !== KerMLElementKind.TextualRepresentation && !bareThen;
         // Extract type names for both usages (typing) and definitions (specialization)
         const typeNames = !declaresFeatures ? []
@@ -1769,7 +2003,7 @@ export class SymbolTable {
         const namingReference = naming?.reference.getText();
         const typeName = typeNames[0];
         const documentation = declaresFeatures ? this.extractDocumentation(ctx) : undefined;
-        const visibility = this.extractVisibility(ctx);
+        const visibility = bareThen ? undefined : this.extractVisibility(ctx);
         const featureValue = declaresFeatures ? this.extractFeatureValue(ctx) : undefined;
         const resultExpression = declaresFeatures ? this.extractResultExpression(ctx) : undefined;
         const prefixTokens = declaresFeatures ? this.extractPrefixTokens(ctx) : [];
@@ -1784,12 +2018,13 @@ export class SymbolTable {
         const isView = kind === SysMLElementKind.ViewUsage || kind === SysMLElementKind.ViewDef;
         const isPackage = kind === KerMLElementKind.Package;
         // A perform action is an action usage (SysML 7.17.2), so its body's successions are its control flows.
-        const isAction = kind === SysMLElementKind.ActionDef || kind === SysMLElementKind.ActionUsage || kind === SysMLElementKind.PerformActionUsage;
+        // So is an action node with a body of its own; the steps in a loop or an if action are those of the action that holds it.
+        const isAction = kind === SysMLElementKind.ActionDef || kind === SysMLElementKind.ActionUsage || kind === SysMLElementKind.PerformActionUsage
+            || (ACTION_NODE_RULES.has(this.language.grammar, ctx.ruleIndex) && !STRUCTURED_NODE_RULES.has(this.language.grammar, ctx.ruleIndex));
         const exposeTargets = isView ? this.extractExposeTargets(ctx) : undefined;
         const viewFilters = (isView || isPackage) ? this.extractViewFilters(ctx) : undefined;
         const viewRendering = isView ? this.extractViewRendering(ctx) : undefined;
         const controlFlows = isAction ? this.extractControlFlows(ctx) : undefined;
-        const chainedFlows = isAction ? this.extractChainedFlows(ctx) : undefined;
         // §7.5.1: definitions and usages are namespaces too, as are KerML's
         // namespaces and types, so their own body can contain `import`
         // statements, not just a package's -- `filter` (§7.5.4), by contrast,
@@ -1799,6 +2034,7 @@ export class SymbolTable {
         const connectorEndParts = this.extractConnectorEnds(ctx, kind);
         const connectorEnds = connectorEndParts?.ends;
 
+        const isLibraryPackage = ctx.ruleIndex === this.language.grammar.kermlRule(KerMLParser.RULE_libraryPackage);
         return {
             name,
             declaration,
@@ -1813,7 +2049,8 @@ export class SymbolTable {
             shortName,
             kind,
             language: kindLanguage(kind),
-            isLibraryPackage: ctx.ruleIndex === this.language.grammar.kermlRule(KerMLParser.RULE_libraryPackage) || undefined,
+            isLibraryPackage: isLibraryPackage || undefined,
+            isStandardLibraryPackage: (isLibraryPackage && ctx.getChild(0)?.getText() === 'standard') || undefined,
             qualifiedName,
             range,
             selectionRange,
@@ -1847,7 +2084,10 @@ export class SymbolTable {
             requirementKind,
             transitionTrigger: transition?.trigger,
             controlFlows: controlFlows && controlFlows.length > 0 ? controlFlows : undefined,
-            chainedFlows: chainedFlows && chainedFlows.length > 0 ? chainedFlows : undefined,
+            nodeName: bareThen ? undefined : this.actionNodeName(ctx),
+            terminatesOwner: ctx.ruleIndex === this.language.grammar.sysmlRule(SysMLv2Parser.RULE_terminateNode)
+                && this.childRule(ctx, this.language.grammar.sysmlRule(SysMLv2Parser.RULE_nodeParameterMember)) === undefined || undefined,
+            isVariant: (!bareThen && this.isVariant(ctx)) || undefined,
             children: [],
             multiplicity,
             multiplicityRange,
@@ -1886,6 +2126,9 @@ export class SymbolTable {
         let body: ParserRuleContext | undefined;
         for (let node = ctx.parent; node; node = node.parent) {
             if (this.language.declaresElement(node.ruleIndex)) return undefined;
+            // A structured body is a separate ActionUsage (SysML 8.2.2.17.7), not its if/loop node.
+            // Until represented, its metadata has no namespace target here (KerML 8.3.2.3.2).
+            if (node.ruleIndex === g.sysmlRule(SysMLv2Parser.RULE_actionBodyParameter)) return body ?? node;
             if (g.token(node, g.kermlToken(KerMLLexer.LBRACE)) === null) continue;
             if (body) return body;
             body = node;
@@ -2024,8 +2267,8 @@ export class SymbolTable {
         _ruleName: string,
         ctx: ParserRuleContext,
     ): SysMLElementKind | KerMLElementKind | undefined {
-        // A bare `then` before a behavior member is a succession from the action before it (SysML 7.17.4).
-        if (ctx.ruleIndex === this.language.grammar.sysmlRule(SysMLv2Parser.RULE_actionBodyItem) && this.hasBareThen(ctx)) {
+        // A bare `then` before an occurrence usage is a succession from the one before it (SysML 7.13.5, 7.17.4).
+        if (this.isBareThenItem(ctx)) {
             return SysMLElementKind.SuccessionAsUsage;
         }
         return this.language.kindOf(ctx.ruleIndex);
@@ -2124,7 +2367,7 @@ export class SymbolTable {
      * The references of a metadata usage's `about` list, in order (SysML 8.2.2.27 MetadataUsage), read
      * from its own declaration, never from its body. Undefined without an `about` clause: the usage then
      * annotates its owner. Empty for a malformed list, whose valid entries are not known to be what was meant, and
-     * without a clause in a construct that is no element here, such as an `if` node: the usage then annotates
+     * without a clause in a construct that is no element here, such as a structured action-body parameter: the usage then annotates
      * no element, nor the one around that construct (`annotatedElementIdsOf`).
      */
     private extractAnnotatedElements(ctx: ParserRuleContext): ReferenceChain[] | undefined {
@@ -2357,18 +2600,24 @@ export class SymbolTable {
     /** Extract explicit first/then successions owned by an action body. */
     private extractControlFlows(
         ctx: ParserRuleContext,
-    ): { source: string; target: string; guard?: string; branch?: boolean; sourceChain?: ReferenceChain; targetChain?: ReferenceChain }[] {
-        const flows: { source: string; target: string; guard?: string; branch?: boolean; sourceChain?: ReferenceChain; targetChain?: ReferenceChain }[] = [];
+    ): ControlFlow[] {
+        const flows: ControlFlow[] = [];
         const seen = new Set<string>();
 
         // `branch`: a guarded or an `else` succession, a branch of a decision (SysML 7.17.5), not a plain flow.
         // `chains`: the ends as feature chains, where an end is a qualified name or a feature chain (SysML 7.6.1).
-        const addFlow = (source?: string, target?: string, guard?: string, branch = false, chains: { sourceChain?: ReferenceChain; targetChain?: ReferenceChain } = {}): void => {
+        // `usages`: the ends a shorthand doesn't name, which tell two unnamed nodes of one kind apart.
+        const addFlow = (
+            source?: string, target?: string, guard?: string, branch = false,
+            chains: Pick<ControlFlow, 'sourceChain' | 'targetChain'> = {}, usages: { source?: ParserRuleContext; target?: ParserRuleContext } = {},
+        ): void => {
             if (!source || !target) return;
-            const key = `${source}->${target}:${guard ?? ''}:${branch}`;
+            const key = `${source}@${usages.source?.start?.start ?? ''}->${target}@${usages.target?.start?.start ?? ''}:${guard ?? ''}:${branch}`;
             if (seen.has(key)) return;
             seen.add(key);
-            flows.push({ source, target, ...(guard ? { guard } : {}), ...(branch ? { branch } : {}), ...chains });
+            const flow: ControlFlow = { source, target, ...(guard ? { guard } : {}), ...(branch ? { branch } : {}), ...chains };
+            this.flowUsages.set(flow, usages);
+            flows.push(flow);
         };
 
         const visit = (node: ParserRuleContext): void => {
@@ -2392,22 +2641,24 @@ export class SymbolTable {
                     node,
                     this.language.grammar.kermlRule(KerMLParser.RULE_ownedReferenceSubsetting),
                 );
-                addFlow(source, target, this.guardText(node), true);
+                const [sourceChain, targetChain] = this.extractEndChains(node);
+                addFlow(source, target, this.guardText(node), true, { sourceChain, targetChain });
                 return;
             }
 
             if (node.ruleIndex === this.language.grammar.sysmlRule(SysMLv2Parser.RULE_actionBodyItem)) {
                 const bare = this.bareThenFlow(node);
-                if (bare) addFlow(bare.source, bare.target);
+                if (bare) addFlow(bare.source, bare.target, undefined, false, { sourceChain: this.shorthandSourceChain(node) }, bare.usages);
             }
 
             // A shorthand succession (SysML 7.17.4, 7.17.5): its source comes from the body's order, its target from its connector end.
             if (node.ruleIndex === this.language.grammar.sysmlRule(SysMLv2Parser.RULE_actionTargetSuccession)) {
-                const source = this.shorthandSources(node).get(node);
+                const source = this.shorthandSourceNode(node);
                 const target = this.shorthandTarget(node);
+                const usages = { source: this.shorthandSourceUsage(node) };
                 const branch = this.childRule(node, this.language.grammar.sysmlRule(SysMLv2Parser.RULE_guardedTargetSuccession)) !== undefined
                     || this.childRule(node, this.language.grammar.sysmlRule(SysMLv2Parser.RULE_defaultTargetSuccession)) !== undefined;
-                addFlow(source, target, this.guardText(node), branch, { targetChain: this.shorthandTargetChain(node) });
+                addFlow(source, target, this.guardText(node), branch, { sourceChain: this.shorthandSourceChain(node), targetChain: this.shorthandTargetChain(node) }, usages);
                 return;
             }
 
@@ -2432,37 +2683,6 @@ export class SymbolTable {
         if (!guard) return undefined;
         // The first token of a guard is its `if` keyword.
         return this.cleanTransitionText(this.sourceTextOf(guard, true));
-    }
-
-    /**
-     * The shorthand successions among an action's own body items, as source and target
-     * (SysML 7.17.4, 7.17.5), in written order: a chain's start and done flows come from them.
-     */
-    private extractChainedFlows(ctx: ParserRuleContext): { source: string; target: string; targetChain?: ReferenceChain }[] {
-        const flows: { source: string; target: string; targetChain?: ReferenceChain }[] = [];
-        const visit = (node: ParserRuleContext): void => {
-            // The successions of the action's own body only: a nested body owns its own.
-            if (this.isBodyRule(node) && node.parent !== ctx) return;
-
-            if (node.ruleIndex === this.language.grammar.sysmlRule(SysMLv2Parser.RULE_actionBodyItem)) {
-                const bare = this.bareThenFlow(node);
-                if (bare) flows.push(bare);
-            }
-
-            if (node.ruleIndex === this.language.grammar.sysmlRule(SysMLv2Parser.RULE_actionTargetSuccession)) {
-                const source = this.shorthandSources(node).get(node);
-                const target = this.shorthandTarget(node);
-                if (source && target && source !== target) flows.push({ source, target, targetChain: this.shorthandTargetChain(node) });
-                return;
-            }
-
-            for (let i = 0; i < node.getChildCount(); i++) {
-                const child = node.getChild(i);
-                if (child instanceof ParserRuleContext) visit(child);
-            }
-        };
-        visit(ctx);
-        return flows;
     }
 
     /**
@@ -2685,6 +2905,7 @@ export class SymbolTable {
             if (this.language.declaresElement(child.ruleIndex) || BODY_RULES.has(this.language.grammar, child.ruleIndex)
                 || child.ruleIndex === this.language.grammar.kermlRule(KerMLParser.RULE_valuePart) || FLOW_PART_RULES.has(this.language.grammar, child.ruleIndex)
                 || child.ruleIndex === this.language.grammar.kermlRule(KerMLParser.RULE_ownedCrossMultiplicityMember)
+                || ACTION_NODE_PARAMETER_RULES.has(this.language.grammar, child.ruleIndex)
                 || this.isPrefixOrExtensionContext(child)) continue;
             this.findOwnHeaderRules(child, ruleIndex, matches, firstOnly);
             if (firstOnly && matches.length > 0) return;
@@ -2707,6 +2928,9 @@ export class SymbolTable {
      */
     private extractConnectorEnds(ctx: ParserRuleContext, kind: SysMLElementKind | KerMLElementKind): { ends: string[]; paths?: WrittenReferenceChain[] } | undefined {
         const g = this.language.grammar;
+        // A bare `then` outside an action body gets its ends from its body (`relateShorthandEnds`): an end written in
+        // its item is one of the usage it declares, or of a transition after that (SysML 7.13.5, 8.2.2.18.1).
+        if (ctx.ruleIndex !== g.sysmlRule(SysMLv2Parser.RULE_actionBodyItem) && this.isBareThenItem(ctx)) return undefined;
         // SysML 8.2.2.13.2 `BindingConnectorAsUsage`: its two `connectorEndMember`s are its own
         // children, never those of its declaration or body.
         if (kind === SysMLElementKind.BindingConnectorAsUsage) {
@@ -2728,8 +2952,8 @@ export class SymbolTable {
             const target = this.shorthandTarget(ctx);
             return source && target ? { ends: [source, target] } : undefined;
         }
-        if (ctx.ruleIndex === g.sysmlRule(SysMLv2Parser.RULE_actionTargetSuccession)) {
-            const source = this.shorthandSources(ctx).get(ctx);
+        if (isTargetSuccession(g, ctx)) {
+            const source = this.shorthandSourceNode(ctx);
             const target = this.shorthandTarget(ctx);
             return source && target ? { ends: [source, target] } : undefined;
         }
@@ -2796,21 +3020,13 @@ export class SymbolTable {
         });
     }
 
-    /**
-     * Whether an action body item starts with a bare `then`, which has no source written (SysML 7.17.3,
-     * 7.17.4): the `then` token itself, or a source succession member. A source end holds no name
-     * (SysML `sourceEnd` is an optional multiplicity only), so that member is a bare `then` too.
-     * An item with error recovery is not a succession: the parser did not read it as one.
-     */
-    private hasBareThen(item: ParserRuleContext): boolean {
-        if (this.hasErrorNode(item)) return false;
-        const sourceMember = this.language.grammar.sysmlRule(SysMLv2Parser.RULE_sourceSuccessionMember);
-        for (let i = 0; i < item.getChildCount(); i++) {
-            const child = item.getChild(i);
-            if (child instanceof TerminalNode && child.symbol.type === SysMLv2Lexer.THEN) return true;
-            if (child instanceof ParserRuleContext && child.ruleIndex === sourceMember) return true;
-        }
-        return false;
+    /** Whether `ctx` is an item of any body that starts with a bare `then`, with no syntax error before the body of its usage (SysML 7.13.5, 7.17.4). */
+    private isBareThenItem(ctx: ParserRuleContext): boolean {
+        const grammar = this.language.grammar;
+        // After a rejected usage, error recovery leaves an item that holds the `then` alone.
+        if (!startsWithBareThen(grammar, ctx)) return false;
+        const usage = occurrenceUsageOf(grammar, ctx);
+        return usage !== undefined && isReadUsage(grammar, usage) && !hasDeclarationError(grammar, ctx);
     }
 
     /**
@@ -2845,43 +3061,34 @@ export class SymbolTable {
         return ends.map(end => this.headOfName(end));
     }
 
-    /**
-     * Whether a behavior member declares an occurrence: an action usage or a control node (SysML 7.17.3,
-     * 7.17.4), whatever prefixes it has, not a bare name.
-     */
-    private declaresOccurrence(part: ParserRuleContext): boolean {
-        return this.declaredNodeOf(part) !== undefined;
+    /** The part of an action node that declares its own name and type, if it has one: `action t : T` in `action t : T accept s : Sig;`. */
+    private actionNodeDeclaration(ctx: ParserRuleContext): ParserRuleContext | undefined {
+        const pending = [ctx];
+        for (const node of pending) {
+            for (const child of node.children) {
+                if (!(child instanceof ParserRuleContext) || ACTION_NODE_PARAMETER_RULES.has(this.language.grammar, child.ruleIndex)
+                    || BODY_RULES.has(this.language.grammar, child.ruleIndex)) continue;
+                if (ACTION_NODE_DECLARATION_RULES.has(this.language.grammar, child.ruleIndex)) return child;
+                pending.push(child);
+            }
+        }
+        return undefined;
     }
 
-    /**
-     * The node a behavior member declares, read from its parse tree: the outermost action usage, perform
-     * action or control node in it (SysML 7.17.2 to 7.17.4). Prefixes (visibility, occurrence keywords such
-     * as `ref`) are not nodes, so they are walked past. Undefined for a bare name.
-     */
-    private declaredNodeOf(part: ParserRuleContext): ParserRuleContext | undefined {
+    /** Whether `ctx` is an action node of `ACTION_NODE_RULES` that the document gives no keyword: the parser expected one there. */
+    private lacksActionNodeKeyword(ctx: ParserRuleContext): boolean {
         const g = this.language.grammar;
-        const nodeRules = new Set([
-            g.sysmlRule(SysMLv2Parser.RULE_actionUsage),
-            g.sysmlRule(SysMLv2Parser.RULE_performActionUsage),
-            g.sysmlRule(SysMLv2Parser.RULE_decisionNode),
-            g.sysmlRule(SysMLv2Parser.RULE_mergeNode),
-            g.sysmlRule(SysMLv2Parser.RULE_forkNode),
-            g.sysmlRule(SysMLv2Parser.RULE_joinNode),
-        ]);
-        // The outermost node of the member, in written order: an action's own body holds nodes of its own,
-        // which the walk does not enter.
-        const visit = (node: ParserRuleContext): ParserRuleContext | undefined => {
-            if (nodeRules.has(node.ruleIndex)) return node;
-            if (this.isBodyRule(node)) return undefined;
-            for (let i = 0; i < node.getChildCount(); i++) {
-                const child = node.getChild(i);
-                if (!(child instanceof ParserRuleContext)) continue;
-                const found = visit(child);
-                if (found) return found;
+        if (!ACTION_NODE_RULES.has(g, ctx.ruleIndex)) return false;
+        const keywords = ACTION_NODE_KEYWORD_TOKENS.in(g);
+        const pending = [ctx];
+        for (const node of pending) {
+            for (const child of node.children) {
+                if (child instanceof TerminalNode && child.symbol.tokenIndex >= 0 && keywords.has(child.symbol.type)) return false;
+                if (child instanceof ParserRuleContext && !ACTION_NODE_PARAMETER_RULES.has(g, child.ruleIndex)
+                    && !BODY_RULES.has(g, child.ruleIndex)) pending.push(child);
             }
-            return undefined;
-        };
-        return visit(part);
+        }
+        return true;
     }
 
     /** Whether a parse tree node is the body of an action, a definition or a usage (SysML 7.13.4, 7.17.2). */
@@ -2920,30 +3127,72 @@ export class SymbolTable {
     }
 
     /**
-     * The name of the node a behavior member declares: an action (its name), a decision (`decide;`
-     * is named `decide`, as the flows of its branches refer to it, SysML 7.17.3) or a named merge
-     * node (`merge m;`, SysML 7.17.3).
+     * The name of a node of an action flow view (SysML 7.17.2, 7.17.3), by which its flows refer to it: an action's own,
+     * else its keyword. Undefined for a usage that is no step of an action (`isActionStep`).
      */
-    private behaviorNodeName(part: ParserRuleContext): string | undefined {
+    private actionNodeName(usage: ParserRuleContext): string | undefined {
         const g = this.language.grammar;
-        const node = this.declaredNodeOf(part);
-        if (!node) return undefined;
-        if (node.ruleIndex === g.sysmlRule(SysMLv2Parser.RULE_actionUsage)
-            || node.ruleIndex === g.sysmlRule(SysMLv2Parser.RULE_performActionUsage)) return this.extractName(node);
-        // An unnamed fork, join or merge is named by its keyword, as an unnamed decision is `decide`.
-        if (node.ruleIndex === g.sysmlRule(SysMLv2Parser.RULE_decisionNode)) return this.extractName(node) || 'decide';
-        if (node.ruleIndex === g.sysmlRule(SysMLv2Parser.RULE_forkNode)) return this.extractName(node) || 'fork';
-        if (node.ruleIndex === g.sysmlRule(SysMLv2Parser.RULE_joinNode)) return this.extractName(node) || 'join';
-        return this.extractName(node) || 'merge';
+        const kind = this.language.kindOf(usage.ruleIndex);
+        if (kind === undefined || !isActionStep(kind) || this.lacksActionNodeKeyword(usage)) return undefined;
+        const name = this.extractName(usage) || this.ownIdentification(usage)?.shortName;
+        if (name) return name;
+        if (usage.ruleIndex === g.sysmlRule(SysMLv2Parser.RULE_whileLoopNode)) {
+            return usage.children.some(child => child instanceof TerminalNode && child.symbol.type === g.sysmlToken(SysMLv2Lexer.LOOP)) ? 'loop' : 'while';
+        }
+        return kind.keyword;
     }
 
-    /** The flow a bare `then` before a behavior member gives: the node the action before it flows to. */
-    private bareThenFlow(item: ParserRuleContext): { source: string; target: string } | undefined {
-        if (!this.hasBareThen(item)) return undefined;
-        const part = this.childRule(item, this.language.grammar.sysmlRule(SysMLv2Parser.RULE_actionBehaviorMember));
-        const source = this.shorthandSources(item).get(item);
-        const target = part ? this.behaviorNodeName(part) : undefined;
-        return source && target ? { source, target } : undefined;
+    /** The flow a bare `then` between two action nodes gives: none when its source or the usage it declares is another usage. */
+    private bareThenFlow(item: ParserRuleContext): { source: string; target: string; usages: { source?: ParserRuleContext; target?: ParserRuleContext } } | undefined {
+        if (!this.isBareThenItem(item)) return undefined;
+        const source = this.shorthandSourceNode(item);
+        const usage = occurrenceUsageOf(this.language.grammar, item);
+        const target = usage && this.actionNodeName(usage);
+        return source && target ? { source, target, usages: { source: this.shorthandSourceUsage(item), target: usage } } : undefined;
+    }
+
+    /** What the search of `successionShorthand.ts` finds for a shorthand, a bare `then` item or a target succession. */
+    private sourceOfShorthand(shorthand: ParserRuleContext): ShorthandSource | undefined {
+        const g = this.language.grammar;
+        const source = isTargetSuccession(g, shorthand) ? this.targetSuccessionSource(shorthand) : shorthandSourceOf(g, shorthand);
+        return source === UNREAD ? undefined : source;
+    }
+
+    /** The usage a shorthand starts at; undefined where a `first` item names it. */
+    private shorthandSourceUsage(shorthand: ParserRuleContext): ParserRuleContext | undefined {
+        const source = this.sourceOfShorthand(shorthand);
+        return source && 'usage' in source ? source.usage : undefined;
+    }
+
+    /** The reference a shorthand's source is named by, where a `first` item gives it. */
+    private shorthandSourceChain(shorthand: ParserRuleContext): ReferenceChain | undefined {
+        const source = this.sourceOfShorthand(shorthand);
+        return source && 'reference' in source ? this.referenceChainOf(source.reference.getText()) : undefined;
+    }
+
+    /**
+     * The name of the action node a succession shorthand starts at (SysML 7.17.4, 7.17.5). Undefined when its source is
+     * no action node: no earlier action takes its place.
+     */
+    private shorthandSourceNode(shorthand: ParserRuleContext): string | undefined {
+        const source = this.sourceOfShorthand(shorthand);
+        if (!source) return undefined;
+        return 'reference' in source ? this.referenceName(source.reference.getText()) : this.actionNodeName(source.usage);
+    }
+
+    /** Whether `ctx` is in the body of a loop or an if action, not of an action declared in that body. */
+    private isInStructuredBody(ctx: ParserRuleContext): boolean {
+        for (let node = ctx.parent; node instanceof ParserRuleContext && !this.isBodyRule(node); node = node.parent) {
+            if (node.ruleIndex === this.language.grammar.sysmlRule(SysMLv2Parser.RULE_actionBodyParameterMember)) return true;
+        }
+        return false;
+    }
+
+    /** Whether `ctx` is the usage a `variant` member declares (SysML 8.2.2.6.1 `VariantUsageMember`), itself or as a behavior usage. */
+    private isVariant(ctx: ParserRuleContext): boolean {
+        const g = this.language.grammar;
+        const element = g.is(ctx.parent, g.sysmlRule(SysMLv2Parser.RULE_behaviorUsageElement)) ? ctx.parent.parent : ctx.parent;
+        return g.is(element, g.sysmlRule(SysMLv2Parser.RULE_variantUsageElement));
     }
 
     /**
@@ -2993,6 +3242,11 @@ export class SymbolTable {
     /** The two ends of a succession usage as feature chains, in order (SysML 8.2.2.13.3), from its header. */
     private extractEndChains(ctx: ParserRuleContext): (ReferenceChain | undefined)[] {
         const g = this.language.grammar;
+        if (ctx.ruleIndex === g.sysmlRule(SysMLv2Parser.RULE_guardedSuccession)) {
+            // A conditional succession writes its source as a feature chain after `first` (SysML 7.17.5).
+            const source = this.childRule(ctx, g.kermlRule(KerMLParser.RULE_featureChainMember));
+            return [source && this.referenceChainOf(source.getText()), this.shorthandTargetChain(ctx)];
+        }
         const members: ParserRuleContext[] = [];
         this.findOwnHeaderRules(ctx, g.kermlRule(KerMLParser.RULE_connectorEndMember), members);
         if (members.length === 0) {
@@ -3006,65 +3260,13 @@ export class SymbolTable {
         });
     }
 
-    /**
-     * The source of each succession shorthand among the items of the action body holding
-     * `ctx` (SysML 7.17.4, 7.17.5): the nearest occurrence lexically before it, which is the action a
-     * `first` item names or a declaration before it, or the node the succession before it declares. A
-     * succession is no occurrence, so a conditional or default succession, and a `then` naming an
-     * action, is not the source of the next one: several in a row share their source.
-     * A shorthand whose source the body doesn't give is missing from the map.
-     */
-    private shorthandSources(ctx: ParserRuleContext): Map<ParserRuleContext, string> {
-        const g = this.language.grammar;
-        const sources = new Map<ParserRuleContext, string>();
-        const item = this.enclosingRule(ctx, g.sysmlRule(SysMLv2Parser.RULE_actionBodyItem));
-        const body = item?.parent instanceof ParserRuleContext ? item.parent : undefined;
-        if (!body) return sources;
-
-        let last: string | undefined;
-        for (let i = 0; i < body.getChildCount(); i++) {
-            const bodyItem = body.getChild(i);
-            if (!(bodyItem instanceof ParserRuleContext) || bodyItem.ruleIndex !== g.sysmlRule(SysMLv2Parser.RULE_actionBodyItem)) continue;
-            for (let j = 0; j < bodyItem.getChildCount(); j++) {
-                const part = bodyItem.getChild(j);
-                if (!(part instanceof ParserRuleContext)) continue;
-                if (part.ruleIndex === g.sysmlRule(SysMLv2Parser.RULE_initialNodeMember)) {
-                    // `first x;` is a member of the body naming `x`: the nearest occurrence before the `then` that follows.
-                    const names: ParserRuleContext[] = [];
-                    this.collectDescendantRules(part, g.kermlRule(KerMLParser.RULE_qualifiedName), names);
-                    last = names[0] ? this.referenceName(names[0].getText()) : undefined;
-                } else if (part.ruleIndex === g.sysmlRule(SysMLv2Parser.RULE_actionBehaviorMember)) {
-                    // `then decide d;` (a bare `then`, empty source): the node is the target of the
-                    // succession from the action before it, as a shorthand target is (SysML 7.17.4).
-                    if (this.hasBareThen(bodyItem) && last !== undefined) sources.set(bodyItem, last);
-                    // A declaration is an occurrence; a bare name after `then` is a succession's target, which is not.
-                    if (!this.hasBareThen(bodyItem) || this.declaresOccurrence(part)) last = this.behaviorNodeName(part);
-                } else if (part.ruleIndex === g.sysmlRule(SysMLv2Parser.RULE_actionTargetSuccessionMember)) {
-                    const succession = this.childRule(part, g.sysmlRule(SysMLv2Parser.RULE_actionTargetSuccession));
-                    if (!succession) continue;
-                    // A succession is not an occurrence usage, so its target is not the source of the next shorthand (SysML 7.17.4).
-                    if (last !== undefined) sources.set(succession, last);
-                }
-            }
-        }
-        return sources;
-    }
-
     /** Whether `ctx` is a succession usage, a shorthand or a long conditional succession (SysML 8.2.2.13.3, 7.17.4, 7.17.5). */
     private isSuccessionRule(ctx: ParserRuleContext): boolean {
         const g = this.language.grammar;
         return ctx.ruleIndex === g.sysmlRule(SysMLv2Parser.RULE_successionAsUsage)
-            || ctx.ruleIndex === g.sysmlRule(SysMLv2Parser.RULE_actionTargetSuccession)
+            || isTargetSuccession(g, ctx)
             || ctx.ruleIndex === g.sysmlRule(SysMLv2Parser.RULE_guardedSuccession)
-            || (ctx.ruleIndex === g.sysmlRule(SysMLv2Parser.RULE_actionBodyItem) && this.hasBareThen(ctx));
-    }
-
-    /** The nearest ancestor of `ctx`, itself included, of rule `ruleIndex`. */
-    private enclosingRule(ctx: ParserRuleContext, ruleIndex: number): ParserRuleContext | undefined {
-        for (let node: ParserRuleContext | null = ctx; node; node = node.parent instanceof ParserRuleContext ? node.parent : null) {
-            if (node.ruleIndex === ruleIndex) return node;
-        }
-        return undefined;
+            || this.isBareThenItem(ctx);
     }
 
     /** Whether the parser's error recovery left an error node anywhere below `ctx`. */
@@ -3106,7 +3308,8 @@ export class SymbolTable {
                     tokens.push(child.symbol);
                 } else if (child instanceof ParserRuleContext) {
                     if (skipPrefixes && this.isPrefixOrExtensionContext(child)) continue;
-                    if (BODY_RULES.has(this.language.grammar, child.ruleIndex) || visit(child)) return true;
+                    if (BODY_RULES.has(this.language.grammar, child.ruleIndex)
+                        || child.ruleIndex === this.language.grammar.sysmlRule(SysMLv2Parser.RULE_actionBodyParameterMember) || visit(child)) return true;
                 }
             }
             return false;
@@ -3454,14 +3657,17 @@ export class SymbolTable {
     /**
      * The keyword tokens of `ctx`'s own prefix and multiplicity part, in written
      * order (`in`, `abstract`, `constant`, `ref`, `end`, `ordered`, ...),
-     * read only from the rules in `PREFIX_PATH_RULES`.
+     * read only from the rules in `PREFIX_PATH_RULES`. An action node's own tokens are no prefix: the `in` of
+     * a for loop comes before what it loops over (SysML 8.2.2.17.7).
      */
     private extractPrefixTokens(ctx: ParserRuleContext): TerminalNode[] {
         const tokens: TerminalNode[] = [];
+        const isActionNodeRule = ACTION_NODE_RULES.has(this.language.grammar, ctx.ruleIndex);
         const visit = (node: ParserRuleContext): void => {
             for (let i = 0; i < node.getChildCount(); i++) {
                 const child = node.getChild(i);
                 if (child instanceof TerminalNode) {
+                    if (isActionNodeRule && node === ctx) continue;
                     if (PREFIX_KEYWORD_TOKENS.in(this.language.grammar).has(child.symbol.type)) tokens.push(child);
                     continue;
                 }
@@ -3636,7 +3842,7 @@ export class SymbolTable {
         // shorthand's or conditional succession's target, are not part of it (SysML 8.2.2.13.3).
         const declaration = this.isSuccessionRule(ctx)
             ? this.childRule(ctx, this.language.grammar.sysmlRule(SysMLv2Parser.RULE_usageDeclaration))
-            : ctx;
+            : ACTION_NODE_RULES.has(this.language.grammar, ctx.ruleIndex) ? this.actionNodeDeclaration(ctx) : ctx;
         const masked = (declaration ? this.declarationTokens(declaration, true) : [])
             .filter(token => valueStart === undefined || token.tokenIndex < valueStart)
             .map(token => {
@@ -3711,6 +3917,7 @@ export class SymbolTable {
             const child = ctx.getChild(i);
             if (!(child instanceof ParserRuleContext)) continue;
             const ri = child.ruleIndex;
+            if (ACTION_NODE_PARAMETER_RULES.has(this.language.grammar, ri)) continue;
             if (extractionRules.has(this.language.grammar, ri)) {
                 this.collectQualifiedTypeNames(child, names);
             } else if (
@@ -3764,6 +3971,7 @@ export class SymbolTable {
                 // A mapped child starts a contained element with independent
                 // documentation ownership. Do not cross that boundary.
                 if (this.language.declaresElement(child.ruleIndex)) continue;
+                if (child.ruleIndex === this.language.grammar.sysmlRule(SysMLv2Parser.RULE_actionBodyParameterMember)) continue;
 
                 const nested = this.extractDocumentation(child);
                 if (nested) return nested;

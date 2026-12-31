@@ -639,11 +639,32 @@ describe('metadata usage in a construct that is no element (KerML 8.3.2.3.3)', (
 
     it.each([
         ['if and else', 'if true { @MD; } else { @MD; }', 2], ['while', 'while true { @MD; }', 1], ['for', 'for i in (1, 2) { @MD; }', 1],
-        ['accept', 'accept x { @MD; }', 1], ['send', 'send 1 via y { @MD; }', 1], ['assign', 'assign z := 1 { @MD; }', 1],
-    ])('annotates nothing in the body of an action node: %s', (_, node, count) => {
+    ])('annotates nothing in an unrepresented structured action-body namespace: %s', (_, node, count) => {
         const { annotations, usages } = analyse(`package Demo { ${members} action act { ${node} } }`);
         expect(usages).toHaveLength(count);
         expect(annotations).toEqual([]);
+    });
+
+    it.each([
+        { label: 'accept', node: 'accept x { @MD; }', kind: SysMLElementKind.AcceptActionUsage },
+        { label: 'send', node: 'send 1 via y { @MD; }', kind: SysMLElementKind.SendActionUsage },
+        { label: 'assign', node: 'assign z := 1 { @MD; }', kind: SysMLElementKind.AssignmentActionUsage },
+    ])('annotates the modeled $label node, not its enclosing action', ({ node, kind }) => {
+        const { annotations, symbols, usages } = analyse(`package Demo { ${members} action act { ${node} } }`);
+        const owners = symbols.filter(symbol => symbol.kind === kind);
+        expect(owners).toHaveLength(1);
+        expect(usages).toHaveLength(1);
+        expect(annotations.map(annotation => [annotation.targetId, annotation.isImplied]))
+            .toEqual([[owners[0].symbolId, true]]);
+    });
+
+    it.each(['action', 'part'])('annotates a represented %s nested in a structured action body', kind => {
+        const { annotations, named } = analyse(`package Demo {
+    metadata def MD;
+    action act { if true { ${kind} nested { @MD; } } }
+}`);
+        expect(annotations.map(annotation => [annotation.targetId, annotation.isImplied]))
+            .toEqual([[named('nested').symbolId, true]]);
     });
 
     it('annotates nothing in the body of a definition or usage declared by a user-defined keyword alone', () => {

@@ -195,10 +195,10 @@ describe('library model', () => {
         expect(() => checkLibraryModel(moved, xmiFiles)).toThrow(/P::Base: the model's owner is Q, the XMI's P/);
     });
 
-    it('gives each metaclass its element kind, an action usage without a kind of its own that of an action usage', () => {
+    it('gives each metaclass its element kind', () => {
         expect(elementKindOf('LibraryPackage')).toBe(KerMLElementKind.Package);
         expect(elementKindOf('PartDefinition')).toBe(SysMLElementKind.PartDef);
-        expect(elementKindOf('AcceptActionUsage')).toBe(SysMLElementKind.ActionUsage);
+        expect(elementKindOf('AcceptActionUsage')).toBe(SysMLElementKind.AcceptActionUsage);
         expect(elementKindOf('MultiplicityRange')).toBe(KerMLElementKind.Multiplicity);
         expect(elementKindOf('RequirementUsage', 'ObjectiveMembership')).toBe(SysMLElementKind.ObjectiveRequirementUsage);
         expect(elementKindOf('RequirementUsage')).toBe(SysMLElementKind.RequirementUsage);
@@ -249,7 +249,7 @@ describe('the committed library model', () => {
     it('selects each element at its name or short name in the textual library', () => {
         const lines = model.files.map(file => readFileSync(join(LIBRARY, ...file.split('/')), 'utf8').split('\n'));
         const selectable = model.elements.filter(element => element.selectionRange);
-        expect(selectable).toHaveLength(10068);
+        expect(selectable).toHaveLength(10070);
         const elsewhere: string[] = [];
         for (const element of selectable) {
             const [startLine, start, endLine, end] = element.selectionRange!;
