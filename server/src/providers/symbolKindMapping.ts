@@ -136,6 +136,7 @@ export function toSysMLSymbolKind(kind: SysMLElementKind | KerMLElementKind): Sy
 
         // Metadata → TypeParameter
         case SysMLElementKind.MetadataDef:
+        case SysMLElementKind.MetadataUsage:
             return SymbolKind.TypeParameter;
 
         // Package

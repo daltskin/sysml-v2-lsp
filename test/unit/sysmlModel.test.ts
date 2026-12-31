@@ -189,6 +189,36 @@ package Test {
             expect(engine!.attributes['partType']).toBe('Engine');
         });
 
+        // SysML 8.2.2.6.2: only a typing (`:`, `defined by`) gives a usage its type; the qualified name after
+        // `subsets`, `redefines`, `references` or `alias ... for` is the target of another relationship.
+        it('gives no part or port type for the target of a keyword subsetting, redefinition, reference subsetting or alias', async () => {
+            const model = await getModelForText(`
+package Q {
+    part def Big { part inner; port pp; }
+    part big : Big;
+    port def P;
+}
+package T {
+    part t : Q::Big;
+    port tp : Q::P;
+    part b : Q::Big { part i redefines Q::Big::inner; port pr redefines Q::Big::pp; }
+    part s subsets Q::big;
+    part r references Q::big;
+    alias A for Q::Big;
+}
+`, ['elements']);
+            const all: any[] = [];
+            const walk = (elements: any[]) => elements.forEach(element => { all.push(element); walk(element.children ?? []); });
+            walk(model.elements!);
+            const types = (name: string) => {
+                const { partType, portType } = all.find(element => element.name === name)!.attributes;
+                return { partType, portType };
+            };
+            expect(types('t')).toEqual({ partType: 'Q::Big', portType: undefined });
+            expect(types('tp')).toEqual({ partType: undefined, portType: 'Q::P' });
+            for (const name of ['i', 'pr', 's', 'r', 'A']) expect(types(name)).toEqual({ partType: undefined, portType: undefined });
+        });
+
         it('should derive visibility from membership syntax, not documentation prose', async () => {
             const model = await getModelForText(`
 package Demo {
@@ -3130,6 +3160,294 @@ package Demo {
             });
         });
 
+        describe('result expression (SysML 8.2.2.19, 8.2.2.22 ResultExpressionMember, KerML 8.2.5.7.1)', () => {
+            const KERML_URI = 'test://result-expression.kerml';
+
+            /** Every element with a result expression, as `<type> <name>`, with the expression, in document order. */
+            async function resultsOf(text: string, uri?: string): Promise<[string, unknown][]> {
+                const model = await getModelForText(text, ['elements'], uri);
+                const results: [string, unknown][] = [];
+                const pending = [...model.elements!];
+                for (let element = pending.shift(); element; element = pending.shift()) {
+                    if ('resultExpression' in element.attributes) {
+                        results.push([`${element.type} ${element.name}`.trim(), element.attributes['resultExpression']]);
+                    }
+                    pending.unshift(...element.children);
+                }
+                return results;
+            }
+
+            it('reports it for a constraint, named or not, and a calculation, apart from a feature value', async () => {
+                const text = `
+package Demo {
+    part def Tank {
+        attribute level : ScalarValues::Real;
+        attribute limit : ScalarValues::Real;
+        constraint {level < limit}
+        assert constraint {level < limit}
+        constraint notFull {level < limit}
+        constraint isLow = level < limit;
+        constraint both = isLow {level < limit}
+    }
+    calc def Sum { in a; in b; return r; a + b }
+}
+`;
+                expect(await resultsOf(text)).toEqual([
+                    ['constraint', 'level < limit'],
+                    ['assert constraint', 'level < limit'],
+                    ['constraint notFull', 'level < limit'],
+                    ['constraint both', 'level < limit'],
+                    ['calc def Sum', 'a + b'],
+                ]);
+                const model = await getModelForText(text, ['elements']);
+                const tank = model.elements![0].children.find(e => e.name === 'Tank')!;
+                const valueOf = (name: string) => tank.children.find(e => e.name === name)!.attributes['value'];
+                expect(valueOf('isLow')).toBe('level < limit');
+                expect(valueOf('both')).toBe('isLow');
+                expect(valueOf('notFull')).toBeUndefined();
+            });
+
+            it('reports it for every kind of definition and usage with such a body', async () => {
+                expect(await resultsOf(`
+package Demo {
+    attribute x;
+    constraint def C1 { x > 1 }
+    constraint c2 : C1 { x > 2 }
+    assert constraint c3 { x > 3 }
+    assert not constraint c4 { x > 4 }
+    assert c2 { x > 5 }
+    requirement def R {
+        assume constraint r1 { x > 6 }
+        require constraint { x > 7 }
+    }
+    calc def K1 { x + 1 }
+    calc k2 : K1 { x + 2 }
+    calc { x + 3 }
+    case def S1 { x + 4 }
+    case s2 { x + 5 }
+    analysis def A1 { x + 6 }
+    analysis a2 { x + 7 }
+    verification def V1 { x + 8 }
+    verification v2 { x + 9 }
+    use case def U1 { x + 10 }
+    use case u2 { x + 11 }
+    use case u3 {
+        include use case u4 { x + 12 }
+        include u2 { x + 13 }
+    }
+}
+`)).toEqual([
+                    ['constraint def C1', 'x > 1'],
+                    ['constraint c2', 'x > 2'],
+                    ['assert constraint c3', 'x > 3'],
+                    ['assert constraint c4', 'x > 4'],
+                    ['assert constraint', 'x > 5'],
+                    ['requirement constraint r1', 'x > 6'],
+                    ['requirement constraint', 'x > 7'],
+                    ['calc def K1', 'x + 1'],
+                    ['calc k2', 'x + 2'],
+                    ['calc', 'x + 3'],
+                    ['case def S1', 'x + 4'],
+                    ['case s2', 'x + 5'],
+                    ['analysis case def A1', 'x + 6'],
+                    ['analysis case a2', 'x + 7'],
+                    ['verification def V1', 'x + 8'],
+                    ['verification v2', 'x + 9'],
+                    ['use case def U1', 'x + 10'],
+                    ['use case u2', 'x + 11'],
+                    ['include use case u4', 'x + 12'],
+                    ['include use case u2', 'x + 13'],
+                ]);
+            });
+
+            it('reports it for the KerML functions and expressions', async () => {
+                expect(await resultsOf(`
+package Demo {
+    feature x;
+    function F { x + 1 }
+    predicate P { x > 2 }
+    expr e { x + 3 }
+    bool b { x > 4 }
+    inv i { x > 5 }
+    inv false { x > 6 }
+}
+`, KERML_URI)).toEqual([
+                    ['function F', 'x + 1'],
+                    ['predicate P', 'x > 2'],
+                    ['expr e', 'x + 3'],
+                    ['bool b', 'x > 4'],
+                    ['inv i', 'x > 5'],
+                    ['inv', 'x > 6'],
+                ]);
+            });
+
+            it('reports it for every such kind without a name', async () => {
+                expect(await resultsOf(`
+package Demo {
+    attribute x;
+    constraint def { x > 1 }
+    constraint { x > 2 }
+    assert constraint { x > 3 }
+    assert not constraint { x > 4 }
+    requirement def R {
+        assume constraint { x > 5 }
+        require constraint { x > 6 }
+    }
+    calc def { x + 1 }
+    calc { x + 2 }
+    case def { x + 3 }
+    case { x + 4 }
+    analysis def { x + 5 }
+    analysis { x + 6 }
+    verification def { x + 7 }
+    verification { x + 8 }
+    use case def { x + 9 }
+    use case { x + 10 }
+    use case u {
+        include use case { x + 11 }
+    }
+}
+`)).toEqual([
+                    ['constraint def', 'x > 1'],
+                    ['constraint', 'x > 2'],
+                    ['assert constraint', 'x > 3'],
+                    ['assert constraint', 'x > 4'],
+                    ['requirement constraint', 'x > 5'],
+                    ['requirement constraint', 'x > 6'],
+                    ['calc def', 'x + 1'],
+                    ['calc', 'x + 2'],
+                    ['case def', 'x + 3'],
+                    ['case', 'x + 4'],
+                    ['analysis case def', 'x + 5'],
+                    ['analysis case', 'x + 6'],
+                    ['verification def', 'x + 7'],
+                    ['verification', 'x + 8'],
+                    ['use case def', 'x + 9'],
+                    ['use case', 'x + 10'],
+                    ['include use case', 'x + 11'],
+                ]);
+            });
+
+            it('reports it for the KerML functions and expressions without a name', async () => {
+                expect(await resultsOf(`
+package Demo {
+    feature x;
+    function G;
+    predicate H;
+    function { x + 1 }
+    predicate { x > 2 }
+    expr : G { x + 3 }
+    bool : H { x > 4 }
+    inv { x > 5 }
+}
+`, KERML_URI)).toEqual([
+                    ['function', 'x + 1'],
+                    ['predicate', 'x > 2'],
+                    ['expr', 'x + 3'],
+                    ['bool', 'x > 4'],
+                    ['inv', 'x > 5'],
+                ]);
+            });
+
+            it('reports it after other members and a visibility, a bare name included', async () => {
+                expect(await resultsOf(`
+package Demo {
+    attribute expression1;
+    calc def Bare { expression1 }
+    calc def Members {
+        doc /* { documentation } */
+        attribute k = 3;
+        in a;
+        return r;
+        a * k
+    }
+    calc def Private { in a; private a }
+}
+`)).toEqual([
+                    ['calc def Bare', 'expression1'],
+                    ['calc def Members', 'a * k'],
+                    ['calc def Private', 'a'],
+                ]);
+            });
+
+            it('reports it as written, with whitespace and notes as one space', async () => {
+                expect(await resultsOf(`
+package Demo {
+    attribute 'my x';
+    calc def Lines {
+        'my x' // first
+            + // second
+            1
+    }
+    constraint def Text { 'my x' == "a } b { c" }
+    calc def Nested { (1, 2)->ControlFunctions::collect { in y; y + 1 } }
+}
+`)).toEqual([
+                    ['calc def Lines', '\'my x\' + 1'],
+                    ['constraint def Text', '\'my x\' == "a } b { c"'],
+                    ['calc def Nested', '(1, 2)->ControlFunctions::collect { in y; y + 1 }'],
+                ]);
+            });
+
+            it('reports it for elements declared inline, not for their owner, and for a constraint with only a metadata keyword', async () => {
+                expect(await resultsOf(`
+package Demo {
+    attribute x;
+    metadata def m;
+    state def S {
+        state a;
+        state b;
+        transition t first a do action act { constraint c1 { x > 1 } } then b;
+    }
+    attribute f = { constraint c2 { x > 2 } x };
+    requirement def R {
+        require #m c3 { x > 3 }
+        assume #m { x > 4 }
+    }
+}
+`)).toEqual([
+                    ['constraint c1', 'x > 1'],
+                    ['constraint c2', 'x > 2'],
+                    ['requirement constraint c3', 'x > 3'],
+                    ['requirement constraint', 'x > 4'],
+                ]);
+            });
+
+            it('reports none for a body without one, a nested element\'s or an inherited one', async () => {
+                expect(await resultsOf(`
+package Demo {
+    attribute x;
+    constraint c1;
+    constraint c2 {}
+    constraint c3 { doc /* text */ }
+    constraint def C4 { in a; }
+    assert c1;
+    calc def K1 { return r = x + 1; }
+    attribute f = { in y; y + 1 };
+    constraint outer { constraint inner { x > 1 } }
+    constraint typed : General;
+    constraint def General { x > 2 }
+}
+`)).toEqual([['constraint inner', 'x > 1'], ['constraint def General', 'x > 2']]);
+            });
+
+            it('reports the new expression after an edit of it alone', async () => {
+                const { DocumentManager } = await import('../../server/src/documentManager.js');
+                const { SysMLModelProvider } = await import('../../server/src/model/sysmlModelProvider.js');
+                const { TextDocument } = await import('vscode-languageserver-textdocument');
+                const uri = 'test://result-expression-edit.sysml';
+                const docManager = new DocumentManager();
+                const provider = new SysMLModelProvider(docManager);
+                const resultAt = (version: number, expression: string) => {
+                    docManager.parse(TextDocument.create(uri, 'sysml', version, `constraint def C { in x; ${expression} }`));
+                    return provider.getModel(uri, version, ['elements']).elements![0].attributes['resultExpression'];
+                };
+                expect(resultAt(1, 'x > 1')).toBe('x > 1');
+                expect(resultAt(2, 'x > 2')).toBe('x > 2');
+                expect(resultAt(3, '')).toBeUndefined();
+            });
+        });
+
         describe('specializations (SysML 8.2.2.6.1 SubclassificationPart, 8.2.2.6.2 FeatureSpecialization)', () => {
             const SPECIALIZATION_TYPES = ['typing', 'specializes', 'subsetting', 'referenceSubsetting', 'crossSubsetting', 'redefinition'];
             const text = `
@@ -3442,7 +3760,7 @@ package Demo {
             it('types a usage by, and specializes a conjugate from, a port definition written through an alias as its conjugate (SysML 8.2.2.12 Note 2, 8.3.12.2)', async () => {
                 const model = await getModelForText(`
 package Demo {
-    port def P { in item f : Anything; }
+    port def P { in item f : Base::Anything; }
     alias AP for P;
     part a : ~AP;
     part b : AP::'~AP';

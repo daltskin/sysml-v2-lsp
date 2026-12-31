@@ -7,7 +7,7 @@
  */
 
 import type { ControlFlow, SysMLSymbol } from '../symbols/sysmlElements.js';
-import { KerMLElementKind, displayName, isActionNode, isActionStep, isAnonymous, isDefinition, isState, isSuccession, memberNamesOf, nameText, SysMLElementKind } from '../symbols/sysmlElements.js';
+import { KerMLElementKind, displayName, isActionNode, isActionStep, isAnonymous, isDefinition, isMetadataContent, isState, isSuccession, memberNamesOf, nameText, SysMLElementKind } from '../symbols/sysmlElements.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -380,7 +380,7 @@ function generateGeneralView(symbols: SysMLSymbol[], lookup: SymbolLookup): Merm
     // Build parent→children index (sym.children is not populated by the parser)
     const childrenOf = buildChildrenIndex([...lookup.byId.values()]);
 
-    // Only render definitions and structural usages (skip attributes, docs, etc.)
+    // Only render definitions and structural usages (skip attributes, docs, metadata, etc.)
     const meaningful = symbols.filter(s =>
         s.kind !== KerMLElementKind.Comment
         && s.kind !== KerMLElementKind.Doc
@@ -392,6 +392,7 @@ function generateGeneralView(symbols: SysMLSymbol[], lookup: SymbolLookup): Merm
         && s.kind !== SysMLElementKind.PortUsage
         // A succession orders two usages and is no class of its own (SysML 7.13.5).
         && !isSuccession(s.kind)
+        && !isMetadataContent(s, id => lookup.byId.get(id))
     );
 
     const displayIds = buildDisplayIds(meaningful, lookup);

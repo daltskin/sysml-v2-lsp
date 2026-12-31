@@ -35,7 +35,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import { TextDocument } from 'vscode-languageserver-textdocument';
 import { DocumentManager } from './documentManager.js';
-import { getLibraryFileContent, initLibraryIndex } from './library/libraryIndex.js';
+import { getStandardLibrary, loadStandardLibrary } from './library/standardLibrary.js';
+import { getLibraryFileContent, initStandardLibraryFiles } from './library/standardLibraryFiles.js';
 import { ElementLookupProvider } from './model/elementLookupProvider.js';
 import type { SysMLElementLookupParams } from './model/elementLookupTypes.js';
 import { SysMLModelProvider } from './model/sysmlModelProvider.js';
@@ -82,6 +83,8 @@ const documents = new TextDocuments<TextDocument>(TextDocument);
 const serverStartTime = Date.now();
 
 // Core services
+// The standard library by ID, before any symbol table: each element registry reads it when created.
+const standardLibraryLoad = loadStandardLibrary(__dirname);
 const documentManager = new DocumentManager();
 const modelProvider = new SysMLModelProvider(documentManager);
 const elementLookupProvider = new ElementLookupProvider(documentManager);
@@ -437,10 +440,13 @@ connection.onInitialized(async () => {
         await pullFolderProjectIds().catch(() => { /* best effort */ });
     }
 
-    // Bootstrap the standard library index for Go-to-Definition on
-    // built-in types (String, Real, Boolean, etc.).
-    const libCount = initLibraryIndex(__dirname);
-    connection.console.log(`SysML v2 Language Server initialized (${libCount} library packages indexed)`);
+    // The standard library's documents, read on first use, for go to definition and hover into the library.
+    initStandardLibraryFiles(__dirname);
+    if (standardLibraryLoad.library) {
+        connection.console.log(`SysML v2 Language Server initialized (standard library ${standardLibraryLoad.library.release}, ${standardLibraryLoad.library.getRootIds().length} library packages)`);
+    } else {
+        connection.console.error(`Standard library model not loaded, library names are unresolved: ${standardLibraryLoad.error}`);
+    }
 
     // Pre-populate the SysML and KerML parsers' ANTLR4 DFAs from their
     // build-time snapshots.
@@ -687,6 +693,8 @@ function dropOtherSpellings(uri: string): void {
 function parseWorkspaceFile(filePath: string, uri: string = pathToFileURL(filePath).toString()): boolean {
     // Don't overwrite documents the editor has open — those are authoritative.
     if (openDocumentFor(uri)) return false;
+    // Nor read the standard library's text: its elements are the library model's.
+    if (isLibraryDocument(uri)) return false;
 
     let content: string;
     try {
@@ -748,6 +756,8 @@ async function scanWorkspaceFoldersAsync(
         if (openDocumentFor(uri)) continue;
         // Nor bring back a document of a folder removed during the scan
         if (!isInWorkspace(uri)) continue;
+        // Nor read the standard library's text, in a folder that holds it: its elements are the library model's.
+        if (isLibraryDocument(uri)) continue;
         const content = fileContents.get(filePath);
         if (content === undefined) continue;
 
@@ -925,8 +935,23 @@ connection.onDidChangeWatchedFiles((params) => {
     }
 });
 
+/**
+ * Whether `uri` is a document of the standard library: opened, it is read only, for its outline, highlighting and
+ * navigation by the library's IDs. It is not part of the workspace and has no diagnostics.
+ */
+function isLibraryDocument(uri: string): boolean {
+    return getStandardLibrary()?.isLibraryDocument(uri) === true;
+}
+
 async function validateDocument(document: TextDocument): Promise<void> {
     if (!documents.get(document.uri)) {
+        return;
+    }
+
+    if (isLibraryDocument(document.uri)) {
+        // Parsed on first use, for its outline and highlighting only.
+        documentManager.cacheTextOnly(document.uri, document.version, document.getText(), document.languageId);
+        publishDiagnostics(document.uri, []);
         return;
     }
 

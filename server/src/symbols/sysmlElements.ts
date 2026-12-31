@@ -154,6 +154,7 @@ export const SysMLElementKind = {
     EventOccurrenceUsage: kindOf('event occurrence', 'EventOccurrenceUsage', 'usage', ['OccurrenceUsage']),
     RefUsage: kindOf('ref', 'ReferenceUsage', 'usage', ['Usage']),
     MetadataDef: kindOf('metadata def', 'MetadataDefinition', 'definition', ['ItemDefinition', 'Metaclass']),
+    MetadataUsage: kindOf('metadata', 'MetadataUsage', 'usage', ['ItemUsage', 'MetadataFeature']),
     RenderingDef: kindOf('rendering def', 'RenderingDefinition', 'definition', ['PartDefinition']),
     RenderingUsage: kindOf('rendering', 'RenderingUsage', 'usage', ['PartUsage']),
     CaseDef: kindOf('case def', 'CaseDefinition', 'definition', ['CalculationDefinition']),
@@ -298,16 +299,26 @@ export interface SysMLSymbol {
      */
     featureValue?: { expression: string; isDefault: boolean; isInitial: boolean };
     /**
+     * The result expression that ends the element's own body, as written, with whitespace and notes
+     * between its parts as one space: the condition of a constraint, the result of a calculation,
+     * case or KerML function or expression (SysML 8.2.2.19, 8.2.2.20, 8.2.2.22, KerML 8.2.5.7.1
+     * `ResultExpressionMember`).
+     */
+    resultExpression?: string;
+    /**
      * Keywords of the element's own prefix and multiplicity part, in written
      * order (`in`, `abstract`, `constant`, `ref`, `end`, `ordered`, ...).
      */
     prefixKeywords?: string[];
     /**
      * True for a result parameter: the usage owned by a `ReturnParameterMember`
-     * (SysML 8.2.2.19, also in a case body, 7.23.2), whose direction is `out`
+     * (SysML 8.2.2.19, also in a case body, 7.23.2), or the feature owned by a
+     * `ReturnFeatureMember` (KerML 8.2.5.7.1), whose direction is `out`
      * (KerML 8.3.4.7.8).
      */
     isReturn?: boolean;
+    /** The direction keyword written in a result parameter's own prefix (`return in r`), and where; absent if none is. */
+    resultDirection?: { readonly keyword: string; readonly range: Range };
     /**
      * The specializations of the element's own declaration, one per target in
      * written order: a usage's typings, subsettings, reference and cross
@@ -330,14 +341,26 @@ export interface SysMLSymbol {
     flowEndPaths?: { source?: WrittenReferenceChain; target?: WrittenReferenceChain };
     /**
      * The requirement a satisfy requirement usage satisfies, and its `by` subject, as written
-     * (SysML 8.2.2.20, 7.21.4): the typing of its declaration, or its shorthand reference.
+     * (SysML 8.2.2.21.2, 7.21.4): the typing of its declaration, or its shorthand reference.
      */
-    satisfaction?: { requirement?: string; subject?: string; subjectPath?: string[]; subjectChain?: ReferenceChain; negated?: boolean; asserted?: boolean };
+    satisfaction?: { requirement?: string; subject?: string; subjectPath?: string[]; subjectChain?: ReferenceChain; asserted?: boolean };
+    /**
+     * True for an assert constraint usage or a satisfy requirement usage declared with `not`
+     * (SysML 7.20.3, 7.21.4), and a KerML invariant declared with `false` (KerML 8.2.5.7.4):
+     * it asserts that its constraint is false (KerML 8.3.4.7.5 `Invariant::isNegated`).
+     */
+    isNegated?: boolean;
     /**
      * The requirement a verify requirement usage verifies (SysML 7.24.2, 8.2.2.21): the typing of its
      * declaration (`verify requirement q : Q`), or its shorthand reference (`verify Q;`), as written.
      */
     verification?: { requirement?: string };
+    /**
+     * The elements a metadata usage names after `about`, as written, each a reference to resolve
+     * (`annotatedElementIdsOf`); undefined without an `about` clause, the usage then annotating its owner
+     * (SysML 7.27.2, 8.2.2.27 MetadataUsage; KerML 8.2.3.3 Annotation).
+     */
+    annotatedElements?: ReferenceChain[];
     /**
      * For an assumed or required constraint usage of a requirement (SysML 8.3.21.6, 8.3.21.7): whether
      * the membership is an `assumption` (`assume`) or a `requirement` (`require`).
@@ -545,6 +568,8 @@ export function clashLabel(symbol: SysMLSymbol, name: string): string {
  * workspace symbols, hierarchies, messages): its short name and name as
  * declared, as the graphical name compartment shows them (8.2.3, Table 4:
  * `<PD2> PartDef2`, `<PD3>`); for an anonymous
+ * metadata usage `@` and its metadata definition, however it is written and
+ * without its `about` list (SysML 8.2.2.27); for another anonymous
  * element its declaration without a name, as the standard's graphical
  * notation shows it (8.2.3.6) -- its specialization part (`: Engine`); else
  * what it connects: a transition's states, a flow's source and target, or a
@@ -554,6 +579,10 @@ export function clashLabel(symbol: SysMLSymbol, name: string): string {
 export function displayName(symbol: SysMLSymbol): string {
     if (symbol.shortName) return symbol.name ? `<${symbol.shortName}> ${symbol.name}` : `<${symbol.shortName}>`;
     if (symbol.name) return symbol.name;
+    if (symbol.kind === SysMLElementKind.MetadataUsage) {
+        const typing = symbol.ownedSpecializations?.find(specialization => specialization.kind === 'typing');
+        if (typing) return `@${typing.target}`;
+    }
     if (symbol.specialization) return symbol.specialization;
     if (symbol.source && symbol.target) return `${symbol.source}→${symbol.target}`;
     const flow = symbol.flowDetails;
@@ -754,6 +783,19 @@ export function verifyingCaseOf(verify: SysMLSymbol, lookup: (symbolId: string) 
     return verificationCase?.kind === SysMLElementKind.VerificationCaseDef || verificationCase?.kind === SysMLElementKind.VerificationCaseUsage
         ? verificationCase
         : undefined;
+}
+
+/**
+ * Whether `symbol` is a metadata usage, or a feature its body gives a value, at any depth (SysML 7.27.2, 8.2.2.27
+ * `MetadataBodyUsage`). They annotate the model: they are no features of it, and the names of the features are
+ * those the metadata definition declares.
+ *
+ * @param lookup resolves an element ID to its symbol, in the table or the document the symbol is in.
+ */
+export function isMetadataContent(symbol: SysMLSymbol, lookup: (symbolId: string) => SysMLSymbol | undefined): boolean {
+    let current: SysMLSymbol | undefined = symbol;
+    while (current?.kind === SysMLElementKind.RefUsage) current = current.parentId ? lookup(current.parentId) : undefined;
+    return current?.kind === SysMLElementKind.MetadataUsage;
 }
 
 /**

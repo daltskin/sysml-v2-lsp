@@ -40,6 +40,7 @@ import {
     COPILOT_SERVER_INSTRUCTIONS,
     isCopilotMode,
 } from './mcpToolResponse.js';
+import { loadStandardLibrary } from './library/standardLibrary.js';
 import { PROJECT_ID_ENV_VAR, setProjectId } from './utils/uuid.js';
 
 // ---------------------------------------------------------------------------
@@ -62,6 +63,9 @@ if (projectId && !setProjectId(projectId)) {
     console.error(`${PROJECT_ID_ENV_VAR} is not a UUID: ${projectId}; symbol IDs are unique only within this workspace`);
 }
 
+// The standard library by ID, before any symbol table: each element registry reads it when created.
+const standardLibraryLoad = loadStandardLibrary(__dirname);
+if (!standardLibraryLoad.library) console.error(`Standard library model not loaded, library names are unresolved: ${standardLibraryLoad.error}`);
 const ctx = new McpContext();
 
 // ---------------------------------------------------------------------------

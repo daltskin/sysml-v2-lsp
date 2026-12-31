@@ -10,12 +10,11 @@
 import { Range } from 'vscode-languageserver/node';
 import { analyseComplexity, type ComplexityReport } from '../analysis/complexityAnalyzer.js';
 import { DocumentManager } from '../documentManager.js';
-import { getLibraryPackageNames } from '../library/libraryIndex.js';
 import type { Declaration, RegistryElement } from '../symbols/elementRegistry.js';
 import { clashNamesOf, describeConflictingDeclarations, findConflicts, otherDeclarations } from '../symbols/namespaceResolver.js';
-import { describeNamingIssue, SymbolTable } from '../symbols/symbolTable.js';
+import { describeNamingIssue, describeResultDirectionIssue, SymbolTable } from '../symbols/symbolTable.js';
 import { type ControlFlow, OwnedSpecialization, KerMLElementKind, SysMLSymbol, ambiguityLabel, clashRange, declaredNamesOf, isActionNode, isControlNode, isActionStep, isDefinition, displayName, ReferenceChain, WrittenReferenceChain, isAnonymous, isFlow, isUsage, nameText, toMetaclassName, SysMLElementKind, getKind, memberNamesOf, specializationLanguage, referenceSubsettingOf, verifyingCaseOf } from '../symbols/sysmlElements.js';
-import { occurrenceOf, resolveTypeName } from '../symbols/typeResolution.js';
+import { occurrenceOf, resolveTypeName, unresolvedWrittenTargets } from '../symbols/typeResolution.js';
 
 import type {
     ActivityActionDTO,
@@ -224,6 +223,10 @@ interface ModelContext {
     subjectIdOf(symbol: SysMLSymbol): string | undefined;
     /** The `symbolId` of the requirement a satisfy requirement usage satisfies (`SymbolTable.satisfiedRequirementIdOf`). */
     satisfiedRequirementIdOf(symbol: SysMLSymbol): string | undefined;
+    /** The `symbolId`s of the elements a metadata usage annotates (`SymbolTable.annotatedElementIdsOf`). */
+    annotatedElementIdsOf(symbol: SysMLSymbol): string[];
+    /** The symbol of the element with `symbolId`, in any document (`SymbolTable.getSymbolById`). */
+    symbolById(symbolId: string): SysMLSymbol | undefined;
     /** The `symbolId` of the requirement a verify requirement usage verifies (`SymbolTable.verifiedRequirementIdOf`). */
     verifiedRequirementIdOf(symbol: SysMLSymbol): string | undefined;
     /** The subject a case inherits from the types it specializes, in any document (`SymbolTable.inheritedSubjectOf`). */
@@ -249,9 +252,6 @@ interface ModelContext {
  */
 export class SysMLModelProvider {
     /** Namespace/import-aware name resolution (§7.5), shared with SemanticValidator. */
-
-    /** Cached library package names — never changes after init. */
-    private libraryNamesCache?: Set<string>;
 
     constructor(private readonly documentManager: DocumentManager) { }
 
@@ -478,6 +478,9 @@ export class SysMLModelProvider {
         if (symbol.requirementKind) {
             attributes['requirementKind'] = symbol.requirementKind;
         }
+        if (symbol.isNegated) {
+            attributes['isNegated'] = true;
+        }
 
         // Multiplicity from the element's own declaration, never a nested element's
         if (symbol.multiplicity) {
@@ -504,6 +507,11 @@ export class SysMLModelProvider {
             attributes['value'] = symbol.featureValue.expression;
             if (symbol.featureValue.isDefault) attributes['isDefault'] = true;
             if (symbol.featureValue.isInitial) attributes['isInitial'] = true;
+        }
+
+        // The result expression is parsed from the element's own body.
+        if (symbol.resultExpression) {
+            attributes['resultExpression'] = symbol.resultExpression;
         }
 
         // Inline relationships for this element
@@ -612,6 +620,8 @@ export class SysMLModelProvider {
             shorthandEndIdsOf: symbol => symbolTable.shorthandEndIdsOf(symbol),
             subjectIdOf: symbol => symbolTable.satisfyingFeatureIdOf(symbol),
             satisfiedRequirementIdOf: symbol => symbolTable.satisfiedRequirementIdOf(symbol),
+            annotatedElementIdsOf: symbol => symbolTable.annotatedElementIdsOf(symbol),
+            symbolById: symbolId => symbolTable.getSymbolById(symbolId),
             verifiedRequirementIdOf: symbol => symbolTable.verifiedRequirementIdOf(symbol),
             inheritedSubjectOf: symbol => symbolTable.inheritedSubjectOf(symbol),
             declarationsOf: symbol => {
@@ -915,6 +925,9 @@ export class SysMLModelProvider {
             // parse tree; its source, the `by` subject, else the usage's owner.
             const satisfy = this.satisfyRelationship(symbol, symbolsById, context);
             if (satisfy) relationships.push(satisfy);
+
+            // A metadata usage annotates the elements of its `about` list, else its owner (SysML 7.27.2).
+            relationships.push(...this.annotationRelationships(symbol, context));
 
             // A verify requirement usage (SysML 7.24.2): its requirement, from its parse tree.
             const verify = this.verifyRelationship(symbol, symbolsById, context);
@@ -1474,8 +1487,9 @@ export class SysMLModelProvider {
 
             // Collect features (child attributes, ports, etc.)
             const children = this.getChildSymbols(symbol, symbolTable);
+            // A metadata usage annotates its owner, it is no feature of it (SysML 7.27.2).
             const features: ResolvedFeatureDTO[] = children
-                .filter(c => isUsage(c.kind))
+                .filter(c => isUsage(c.kind) && c.kind !== SysMLElementKind.MetadataUsage)
                 .map(c => {
                     const prefix = prefixAttributesOf(c);
                     return {
@@ -1529,10 +1543,6 @@ export class SysMLModelProvider {
         // for why this is shared with SemanticValidator rather than duplicated).
         const workspaceIndexes = symbolTable.getIndexes();
         const resolver = symbolTable.getResolver();
-        if (!this.libraryNamesCache) {
-            this.libraryNamesCache = new Set(getLibraryPackageNames());
-        }
-        const libraryNames = this.libraryNamesCache;
 
         // Ambiguous namespace names (two symbols of the *same* kind sharing a
         // qualifiedName, e.g. two `part def A` -- see
@@ -1571,7 +1581,7 @@ export class SysMLModelProvider {
             // Check for unresolved type references (check all typeNames)
             for (const [index, tn] of symbol.typeNames.entries()) {
                 const { resolved, strippedTypeName, conjugatedBase, ambiguousBase } =
-                    resolveTypeName(tn, symbol, resolver, workspaceIndexes, libraryNames, occurrenceOf(symbol.typeNames, index));
+                    resolveTypeName(tn, symbol, resolver, workspaceIndexes, occurrenceOf(symbol.typeNames, index));
                 if (!resolved) {
                     diagnostics.push({
                         code: 'unresolved-type',
@@ -1585,6 +1595,29 @@ export class SysMLModelProvider {
                         id: symbol.symbolId,
                     });
                 }
+            }
+            // The qualified targets written with a keyword, after `$::` or after an alias's `for`, which `typeNames` lacks.
+            for (const typeName of unresolvedWrittenTargets(symbol, resolver, workspaceIndexes)) {
+                diagnostics.push({
+                    code: 'unresolved-type',
+                    message: `Type '${typeName}' could not be resolved in the current scope`,
+                    severity: 'warning',
+                    range: this.rangeToDTO(symbol.selectionRange),
+                    elementName: nameText(symbol),
+                    id: symbol.symbolId,
+                });
+            }
+
+            // A result parameter written with a direction other than `out`, as `SemanticValidator.checkResultDirection` reports it.
+            const directionIssue = describeResultDirectionIssue(symbol);
+            if (directionIssue) {
+                diagnostics.push({
+                    ...directionIssue,
+                    severity: 'error',
+                    range: this.rangeToDTO(directionIssue.range),
+                    elementName: nameText(symbol),
+                    id: symbol.symbolId,
+                });
             }
 
             // Enum definitions without any enum values
@@ -1689,7 +1722,7 @@ export class SysMLModelProvider {
         const requirement = symbol.satisfaction?.requirement;
         if (!requirement) return undefined;
         // A negated satisfy asserts that the requirement is not satisfied, so it is no satisfy relationship (7.21.4).
-        if (symbol.satisfaction?.negated) return undefined;
+        if (symbol.isNegated) return undefined;
         // The requirement resolves as the usage's typing, or its shorthand reference, resolves (7.21.4).
         const targetId = context.satisfiedRequirementIdOf(symbol);
         const target = { target: requirement, ...(targetId !== undefined ? { targetId } : {}) };
@@ -1729,6 +1762,25 @@ export class SysMLModelProvider {
         const subject = subjectByOwner.get(symbol.symbolId) ?? subjectByOwner.get(objective.symbolId) ?? caseSubject;
         if (!subject) return undefined;
         return { type: 'binding', language: 'sysml', source: nameText(symbol), sourceId: symbol.symbolId, target: nameText(subject), targetId: subject.symbolId };
+    }
+
+    /**
+     * The annotation relationships of a metadata usage (SysML 7.27.2, KerML 8.3.2.3): one from the usage to
+     * each element it annotates, by ID, in the order of its `about` list.
+     * The relationship is KerML's `Annotation`, which SysML reuses as it is, so it is tagged `kerml`. Without an
+     * `about` list the usage annotates its owner, which the text doesn't say: that one is implied.
+     */
+    private annotationRelationships(symbol: SysMLSymbol, context: ModelContext): RelationshipDTO[] {
+        const implied = symbol.annotatedElements === undefined;
+        return context.annotatedElementIdsOf(symbol).map(targetId => {
+            const target = context.symbolById(targetId);
+            return {
+                type: 'annotation', language: 'kerml' as const,
+                source: nameText(symbol) || displayName(symbol), sourceId: symbol.symbolId,
+                target: target ? nameText(target) || displayName(target) : targetId, targetId,
+                ...(implied ? { isImplied: true } : {}),
+            };
+        });
     }
 
     /**

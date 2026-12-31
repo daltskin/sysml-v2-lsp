@@ -12,7 +12,7 @@
  */
 
 // Generated at build time by scripts/bundle-library.mjs.
-import { BUNDLED_LIBRARY } from '../library/bundledLibrary.generated.js';
+import { BUNDLED_LIBRARY, BUNDLED_LIBRARY_MODEL } from '../library/bundledLibrary.generated.js';
 
 /** A standard-library source file: its URI and full text content. */
 export interface LibraryFile {
@@ -37,4 +37,18 @@ export function loadLibraryFiles(_serverDir: string, _customPath?: string): Libr
         uri: libraryUriForPath(relPath),
         content: content as string,
     }));
+}
+
+/** The standard library's model as read, and the URI of each of its documents by its path in the library. */
+export interface LibraryModelSource {
+    model: unknown;
+    uriOf: (file: string) => string;
+}
+
+/**
+ * The model of the bundled standard library, from the bundled snapshot; its documents by their
+ * `sysml-stdlib:` URIs, as `loadLibraryFiles` gives them. `serverDir` is ignored in the browser.
+ */
+export function loadLibraryModel(_serverDir: string): LibraryModelSource {
+    return { model: BUNDLED_LIBRARY_MODEL, uriOf: libraryUriForPath };
 }

@@ -9,6 +9,22 @@
 - Error `variant-outside-variation` for a `variant` whose owner is no variation (SysML 7.6.7, 8.3.6.5).
 - Symbols, and elements in `sysml/model`, for send, accept, assignment, terminate, if, while, loop and for actions, of types `send`, `accept`, `assign`, `terminate`, `if`, `while` and `for` (SysML 7.17.7 to 7.17.12). They are action nodes in `activityDiagrams`; one without a name is shown by its keyword.
 
+- A metadata usage (`metadata m : MD { ... }`, `@MD { ... }`) is an element of the new kind `metadata`, in `sysml/model` and the outline, with its typing, the features its body redefines and the imports of its body (SysML 7.27.2, 8.2.2.27). An anonymous one is shown as `@MD`.
+- A metadata usage typed by an element that is no metadata definition is an error, diagnostic `invalid-metadata-type` (SysML 8.3.27.3).
+- A metadata usage has an `annotation` relationship in `sysml/model` to each element it annotates, by `sourceId` and `targetId`: the elements of its `about` list, else its owner (SysML 7.27.2, KerML 8.3.2.3). The one to the owner is not in the text and has the new field `isImplied: true` (KerML 8.3.2.1.3). An `about` name that resolves to no element gives none, and so does a malformed `about` list, or a usage without `about` in a construct that is no element in `sysml/model`, such as an unrepresented structured action-body namespace.
+- A KerML metadata feature has a `typing` relationship in `sysml/model` to its metaclass (KerML 8.2.5.12).
+
+- Standard library elements and relationships have their standard IDs (KerML 9.1, SysML 9.1), as the release's XMI gives them; a relationship or end path hop resolving to one reports it as `targetId` (SysML 7.6.6). Workspace IDs are unchanged.
+- `sysml.library/.sysml-library-model.json`: the standard library elaborated by ID from the release's XMI, built by `make update-library` and `make library-model`, read at start-up. Without it, standard library names are unresolved.
+
+### Changed
+
+- Standard library names resolve by ID only where visible (SysML 7.5.5), no longer by text matching: `Real` without `ScalarValues::` or an import is an `unresolved-type` warning. A workspace top-level element hides a standard library package of its name (KerML 8.2.3.5.4). The examples now name the standard library's namespace: they import `ScalarValues::*`, and call `SequenceFunctions::size`.
+- Hover and go to definition follow the standard library element a name resolves to, by ID. Rename is not offered for a standard library element. A name that resolves to no element where it is written has no definition (SysML 7.5.5): go to definition no longer jumps to an element of that name declared elsewhere.
+- A name in a constraint body resolves through the namespaces, so a qualified one (`engine::cylinders`) is found; a reserved word there (`in`) is not taken for a reference.
+- An opened standard library document is not part of the workspace and gets no diagnostics; its outline and navigation are the library's elements by ID. The server cannot keep it from being edited: a client should open the standard library's `.sysml` and `.kerml` documents read-only.
+- The server reads the elaborated standard library at start-up in place of parsing its text, and an edit resolves none of it.
+
 ### Fixed
 
 - A `then` before an occurrence usage outside an action body, or before a part, event or other structure usage in one, gets a `succession` symbol and relationship (SysML 7.13.5).
@@ -26,6 +42,14 @@
 - The general Mermaid diagram no longer draws a succession as a class.
 - The MCP `preview` tool counts the new action nodes when it picks a diagram type, but not the entry, do and exit actions of a state that have no steps of their own.
 - A succession shorthand in the body of a private or protected action no longer reports that action's `visibility` as its own.
+- Default metadata in a structured action-body namespace is omitted until that body is represented as its own action (SysML 8.2.2.17.7), rather than annotating its enclosing if/loop node (KerML 8.3.2.3.2). Explicit `about` targets and metadata on represented nested elements remain supported.
+- SysML's `metadata def MD`, with or without a body, in a KerML document, a syntax error there, no longer gives a metadata feature typed by `def`, nor elements from its body. A metadata feature typed by or named `def`, which is a name in KerML, is unchanged (KerML 8.2.5.12).
+- The qualified target of a keyword subsetting, redefinition, reference subsetting or alias (`subsets Parts::parts`, `redefines Q::Big::inner`, `alias R for ScalarValues::Real`) is no longer reported as an `unresolved-type` by its last names. Such a target that resolves to no element, and a global `$::` one, is reported by its name (KerML 8.2.3.4.1, 7.2.5.1).
+- `sysml/model` no longer reports that target as an element's `partType` or `portType`, nor hover as its `Type:`: only a typing (`:`, `defined by`) gives a usage its type (SysML 8.2.2.6.2). The text of the declaration had been read as the type (`part rb redefines 'Chassis Assembly'::rb`, `alias Torque for ISQ::TorqueValue`), so `stats.resolvedElements` falls and `unresolvedElements` rises by the elements concerned.
+- `sysml/model` marks a negated element with the attribute `isNegated: true` (KerML 8.3.4.7.5 `Invariant::isNegated`): an assert constraint usage (`assert not c;`, SysML 7.20.3) or a satisfy requirement usage (`not satisfy r;`, `assert not satisfy r;`, SysML 7.21.4) declared with `not`, and a KerML invariant declared with `false` (`inv false {...}`, KerML 8.2.5.7.4). An element that is not negated does not have the attribute.
+- `sysml/model` reports the result expression of a constraint, calculation, case or KerML function or expression as its `resultExpression` attribute, as written (SysML 8.2.2.19, 8.2.2.20, 8.2.2.22; KerML 8.2.5.7.1).
+- A result parameter with a direction other than `out` (`return in r : Mass;`) is reported as an error, `invalid-parameter-direction`, in SysML and KerML (KerML 8.3.4.6.4, 8.3.4.7.8).
+- `sysml/model` reports a KerML result parameter, also one in an expression body in a SysML model, with `isReturn: true` and `direction: 'out'`, as in SysML (KerML 8.2.5.7.1, 8.3.4.7.8).
 
 ## [0.53.1]
 

@@ -174,7 +174,7 @@ export interface SysMLElementDTO {
      *   'view', 'view def',
      *   'viewpoint', 'viewpoint def',
      *   'comment', 'doc', 'import', 'alias',
-     *   'metadata def',
+     *   'metadata', 'metadata def',
      *   'rendering', 'rendering def',
      *   'case', 'case def',
      *   'analysis case def', 'verification def',
@@ -264,8 +264,12 @@ export interface SysMLElementDTO {
      *   direction     – Feature direction: 'in' | 'out' | 'inout'
      *   requirementKind – 'assumption' | 'requirement' for an assumed or required
      *                   constraint of a requirement (SysML 8.3.21.6, `assume` / `require`)
+     *   isNegated     – true for a negated assert constraint or satisfy requirement usage
+     *                   (`not`, SysML 7.20.3, 7.21.4) or KerML invariant (`inv false`,
+     *                   KerML 8.2.5.7.4); absent when not negated
      *   isReturn      – true for a result parameter (`return`, SysML 8.2.2.19
-     *                   `ReturnParameterMember`); its direction is 'out'
+     *                   `ReturnParameterMember`, KerML 8.2.5.7.1 `ReturnFeatureMember`);
+     *                   its direction is 'out'
      *   multiplicity  – Multiplicity string (e.g., "0..1", "1..*")
      *   ordered       – true when declared `ordered`
      *   nonunique     – true when declared `nonunique`
@@ -277,6 +281,10 @@ export interface SysMLElementDTO {
      *                   (whitespace and comments between its parts as one space)
      *   isDefault     – true for a default feature value (`default`, `default =`, `default :=`)
      *   isInitial     – true for an initial feature value (`:=`, `default :=`)
+     *   resultExpression – The expression that ends the body of a constraint, calculation, case or
+     *                   KerML function or expression, as written, without the body's braces
+     *                   (whitespace and notes between its parts as one space)
+     *                   (SysML 8.2.2.19, 8.2.2.20, 8.2.2.22, KerML 8.2.5.7.1 `ResultExpressionMember`)
      *   visibility    – 'public' | 'private' | 'protected'
      *   isAnonymous   – true for an element without a name (its `name` is empty)
      */
@@ -303,7 +311,7 @@ export interface RelationshipDTO {
      *   'referenceSubsetting', 'crossSubsetting',
      *   'conjugation', 'disjoining', 'differencing', 'intersecting', 'unioning',
      *   'connection', 'binding', 'succession', 'allocation',
-     *   'dependency', 'satisfy', 'verify',
+     *   'dependency', 'satisfy', 'verify', 'annotation',
      *   'features', 'flow', 'transition'
      */
     type: string;
@@ -311,7 +319,9 @@ export interface RelationshipDTO {
     /**
      * The language whose abstract syntax defines the relationship (KerML 8.3,
      * SysML 8.3): KerML's specializations, but SysML's conjugated port typing
-     * (`: ~P`, SysML 8.3.12.3) and the relationships its usages give.
+     * (`: ~P`, SysML 8.3.12.3) and the relationships its usages give. The `annotation`
+     * of a metadata usage is KerML's `Annotation` (KerML 8.3.2.3), which SysML takes over
+     * unchanged, so its language is `kerml` in a SysML document too.
      */
     language: 'kerml' | 'sysml';
 
@@ -340,11 +350,18 @@ export interface RelationshipDTO {
 
     /**
      * For a specialization: the `symbolId` of the element its target resolves
-     * to (its general); absent when unresolved or ambiguous, and when it is a
-     * standard library element, which has no `symbolId`. `target` stays the
+     * to (its general), or for a standard library element its standard ID
+     * (KerML 9.1); absent when unresolved or ambiguous. `target` stays the
      * text as written.
      */
     targetId?: string;
+
+    /**
+     * True for a relationship that is not in the text, KerML's `isImplied` (KerML 8.3.2.1.3): so far only the
+     * `annotation` of a metadata usage without an `about` list to its owner (SysML 7.27.2). Absent otherwise, which
+     * doesn't mean that the relationship is in the text.
+     */
+    isImplied?: boolean;
 
     /**
      * For a conjugated port typing (`~P`, `P::'~P'`, SysML 8.3.12.3): true. Its target is then the
@@ -404,9 +421,9 @@ export interface ReferencePathHopDTO {
     status: 'resolved' | 'unresolved' | 'ambiguous';
 
     /**
-     * The `symbolId` of the declaration a resolved hop resolves to; absent for
-     * any other hop, never a guess, and for a standard library element, which
-     * has no `symbolId`.
+     * The `symbolId` of the declaration a resolved hop resolves to, or for a
+     * standard library element its standard ID (KerML 9.1); absent for any
+     * other hop, never a guess.
      */
     targetId?: string;
 }
@@ -541,7 +558,7 @@ export interface ResolvedFeatureDTO {
     type?: string;
     multiplicity?: string;
     direction?: 'in' | 'out' | 'inout';
-    /** True for a result parameter (`return`, SysML 8.2.2.19); its direction is 'out'. */
+    /** True for a result parameter (`return`, SysML 8.2.2.19, KerML 8.2.5.7.1); its direction is 'out'. */
     isReturn?: boolean;
     visibility?: 'public' | 'private' | 'protected';
     isDerived: boolean;
