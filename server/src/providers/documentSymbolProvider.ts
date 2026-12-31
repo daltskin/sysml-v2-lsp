@@ -8,7 +8,8 @@ import { toSysMLSymbolKind } from './symbolKindMapping.js';
 
 /**
  * Provides document symbols for the outline panel and breadcrumbs.
- * Walks the symbol table and builds a hierarchical DocumentSymbol tree.
+ * Walks the symbol table and builds a hierarchical DocumentSymbol tree;
+ * for a standard library document, the library's elements it declares.
  */
 export class DocumentSymbolProvider {
 
@@ -18,7 +19,11 @@ export class DocumentSymbolProvider {
         // The workspace symbol table's: a usage named after a feature in another
         // document is named after it, and named again when that document changes.
         // Conjugates (SysML 8.3.12.2 conjugated port definitions and their features) have no text of their own.
-        const symbols = this.documentManager.getWorkspaceSymbolTable().getSymbolsForUri(params.textDocument.uri)
+        // A standard library document's are the library's elements it declares, by the library model's ranges.
+        const workspace = this.documentManager.getWorkspaceSymbolTable();
+        const library = workspace.getElementRegistry().standardLibrary;
+        const uri = params.textDocument.uri;
+        const symbols = (library?.isLibraryDocument(uri) ? library.symbolsOfDocument(uri) : workspace.getSymbolsForUri(uri))
             .filter(sym => !sym.conjugated);
 
         // Build hierarchical structure

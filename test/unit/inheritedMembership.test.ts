@@ -854,3 +854,29 @@ package Q { private import P::f::x::*; }`;
         expect(referenceTo(text, 'part y', 'c')).toBe('part P::f::x::c');
     });
 });
+
+describe('features inherited from standard library types over a document\'s lifetime', () => {
+    /** The qualified names of the member `self` of `W::D`, resolved by `dm` after `text` is opened. */
+    function selfOf(dm: DocumentManager, text: string): (string | undefined)[] {
+        dm.parse(TextDocument.create('file:///w/lifetime.sysml', 'sysml', 1, text));
+        const symbolTable = dm.getWorkspaceSymbolTable();
+        const members = symbolTable.getResolver().getResolvedMembers(symbolTable.getSymbol('W::D')!, symbolTable.getIndexes());
+        return (members.get('self') ?? []).map(entry => entry.symbol.qualifiedName);
+    }
+
+    // KerML 8.3.3.1.10: a library feature redefined by another inherited one (`Item::self` by `Part::self`) is not
+    // inherited, and an owned redefinition replaces both; the same over open, change, close and reopen as fresh.
+    it('inherits the same members as a fresh server after each open, change, close and reopen', () => {
+        const part = 'package W { part def D :> Parts::Part; }';
+        const item = 'package W { item def D :> Items::Item; }';
+        const owned = 'package W { part def D :> Parts::Part { ref self : D :>> Parts::Part::self; } }';
+        const dm = new DocumentManager();
+        const steps: [string, string[]][] = [[part, ['Parts::Part::self']], [item, ['Items::Item::self']], [owned, ['W::D::self']]];
+        for (const [text, expected] of steps) {
+            expect(selfOf(dm, text)).toEqual(expected);
+            expect(selfOf(new DocumentManager(), text)).toEqual(expected);
+        }
+        dm.remove('file:///w/lifetime.sysml');
+        expect(selfOf(dm, part)).toEqual(['Parts::Part::self']);
+    });
+});

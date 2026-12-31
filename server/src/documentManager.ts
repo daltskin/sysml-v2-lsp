@@ -238,10 +238,15 @@ export class DocumentManager {
      * Incrementally maintained — only re-builds URIs whose text has
      * changed since the last call.  All 6+ providers that
      * previously built their own private tables should use this instead.
+     * A document of the standard library, opened to be read, is not part of
+     * the workspace: the library's elements are the library model's
+     * (`StandardLibrary`), never its text's.
      */
     getWorkspaceSymbolTable(): SymbolTable {
         const changed: Array<[string, ParseResult]> = [];
+        const standardLibrary = this.wsSymbolTable.getElementRegistry().standardLibrary;
         for (const [uri, cached] of this.cache) {
+            if (standardLibrary?.isLibraryDocument(uri)) continue;
             // Ensure lazy-cached entries are parsed before building workspace table
             if (cached.needsParse) {
                 this.ensureParsed(uri);
