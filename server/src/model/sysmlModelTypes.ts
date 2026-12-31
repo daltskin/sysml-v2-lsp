@@ -174,7 +174,7 @@ export interface SysMLElementDTO {
      *   'view', 'view def',
      *   'viewpoint', 'viewpoint def',
      *   'comment', 'doc', 'import', 'alias',
-     *   'metadata def',
+     *   'metadata', 'metadata def',
      *   'rendering', 'rendering def',
      *   'case', 'case def',
      *   'analysis case def', 'verification def',
@@ -311,7 +311,7 @@ export interface RelationshipDTO {
      *   'referenceSubsetting', 'crossSubsetting',
      *   'conjugation', 'disjoining', 'differencing', 'intersecting', 'unioning',
      *   'connection', 'binding', 'succession', 'allocation',
-     *   'dependency', 'satisfy', 'verify',
+     *   'dependency', 'satisfy', 'verify', 'annotation',
      *   'features', 'flow', 'transition'
      */
     type: string;
@@ -319,7 +319,9 @@ export interface RelationshipDTO {
     /**
      * The language whose abstract syntax defines the relationship (KerML 8.3,
      * SysML 8.3): KerML's specializations, but SysML's conjugated port typing
-     * (`: ~P`, SysML 8.3.12.3) and the relationships its usages give.
+     * (`: ~P`, SysML 8.3.12.3) and the relationships its usages give. The `annotation`
+     * of a metadata usage is KerML's `Annotation` (KerML 8.3.2.3), which SysML takes over
+     * unchanged, so its language is `kerml` in a SysML document too.
      */
     language: 'kerml' | 'sysml';
 
@@ -349,6 +351,13 @@ export interface RelationshipDTO {
      * text as written.
      */
     targetId?: string;
+
+    /**
+     * True for a relationship that is not in the text, KerML's `isImplied` (KerML 8.3.2.1.3): so far only the
+     * `annotation` of a metadata usage without an `about` list to its owner (SysML 7.27.2). Absent otherwise, which
+     * doesn't mean that the relationship is in the text.
+     */
+    isImplied?: boolean;
 
     /**
      * For a conjugated port typing (`~P`, `P::'~P'`, SysML 8.3.12.3): true. Its target is then the

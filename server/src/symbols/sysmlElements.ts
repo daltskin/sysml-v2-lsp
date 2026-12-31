@@ -147,6 +147,7 @@ export const SysMLElementKind = {
     EventOccurrenceUsage: kindOf('event occurrence', 'EventOccurrenceUsage', 'usage', ['OccurrenceUsage']),
     RefUsage: kindOf('ref', 'ReferenceUsage', 'usage', ['Usage']),
     MetadataDef: kindOf('metadata def', 'MetadataDefinition', 'definition', ['ItemDefinition', 'Metaclass']),
+    MetadataUsage: kindOf('metadata', 'MetadataUsage', 'usage', ['ItemUsage', 'MetadataFeature']),
     RenderingDef: kindOf('rendering def', 'RenderingDefinition', 'definition', ['PartDefinition']),
     RenderingUsage: kindOf('rendering', 'RenderingUsage', 'usage', ['PartUsage']),
     CaseDef: kindOf('case def', 'CaseDefinition', 'definition', ['CalculationDefinition']),
@@ -333,6 +334,12 @@ export interface SysMLSymbol {
      * declaration (`verify requirement q : Q`), or its shorthand reference (`verify Q;`), as written.
      */
     verification?: { requirement?: string };
+    /**
+     * The elements a metadata usage names after `about`, as written, each a reference to resolve
+     * (`annotatedElementIdsOf`); undefined without an `about` clause, the usage then annotating its owner
+     * (SysML 7.27.2, 8.2.2.27 MetadataUsage; KerML 8.2.3.3 Annotation).
+     */
+    annotatedElements?: ReferenceChain[];
     /**
      * For an assumed or required constraint usage of a requirement (SysML 8.3.21.6, 8.3.21.7): whether
      * the membership is an `assumption` (`assume`) or a `requirement` (`require`).
@@ -536,6 +543,8 @@ export function clashLabel(symbol: SysMLSymbol, name: string): string {
  * workspace symbols, hierarchies, messages): its short name and name as
  * declared, as the graphical name compartment shows them (8.2.3, Table 4:
  * `<PD2> PartDef2`, `<PD3>`); for an anonymous
+ * metadata usage `@` and its metadata definition, however it is written and
+ * without its `about` list (SysML 8.2.2.27); for another anonymous
  * element its declaration without a name, as the standard's graphical
  * notation shows it (8.2.3.6) -- its specialization part (`: Engine`); else
  * what it connects: a transition's states, a flow's source and target, or a
@@ -545,6 +554,10 @@ export function clashLabel(symbol: SysMLSymbol, name: string): string {
 export function displayName(symbol: SysMLSymbol): string {
     if (symbol.shortName) return symbol.name ? `<${symbol.shortName}> ${symbol.name}` : `<${symbol.shortName}>`;
     if (symbol.name) return symbol.name;
+    if (symbol.kind === SysMLElementKind.MetadataUsage) {
+        const typing = symbol.ownedSpecializations?.find(specialization => specialization.kind === 'typing');
+        if (typing) return `@${typing.target}`;
+    }
     if (symbol.specialization) return symbol.specialization;
     if (symbol.source && symbol.target) return `${symbol.source}→${symbol.target}`;
     const flow = symbol.flowDetails;
@@ -706,6 +719,19 @@ export function verifyingCaseOf(verify: SysMLSymbol, lookup: (symbolId: string) 
     return verificationCase?.kind === SysMLElementKind.VerificationCaseDef || verificationCase?.kind === SysMLElementKind.VerificationCaseUsage
         ? verificationCase
         : undefined;
+}
+
+/**
+ * Whether `symbol` is a metadata usage, or a feature its body gives a value, at any depth (SysML 7.27.2, 8.2.2.27
+ * `MetadataBodyUsage`). They annotate the model: they are no features of it, and the names of the features are
+ * those the metadata definition declares.
+ *
+ * @param lookup resolves an element ID to its symbol, in the table or the document the symbol is in.
+ */
+export function isMetadataContent(symbol: SysMLSymbol, lookup: (symbolId: string) => SysMLSymbol | undefined): boolean {
+    let current: SysMLSymbol | undefined = symbol;
+    while (current?.kind === SysMLElementKind.RefUsage) current = current.parentId ? lookup(current.parentId) : undefined;
+    return current?.kind === SysMLElementKind.MetadataUsage;
 }
 
 /**

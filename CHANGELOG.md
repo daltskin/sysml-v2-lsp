@@ -4,6 +4,11 @@
 
 ### Added
 
+- A metadata usage (`metadata m : MD { ... }`, `@MD { ... }`) is an element of the new kind `metadata`, in `sysml/model` and the outline, with its typing, the features its body redefines and the imports of its body (SysML 7.27.2, 8.2.2.27). An anonymous one is shown as `@MD`.
+- A metadata usage typed by an element that is no metadata definition is an error, diagnostic `invalid-metadata-type` (SysML 8.3.27.3).
+- A metadata usage has an `annotation` relationship in `sysml/model` to each element it annotates, by `sourceId` and `targetId`: the elements of its `about` list, else its owner (SysML 7.27.2, KerML 8.3.2.3). The one to the owner is not in the text and has the new field `isImplied: true` (KerML 8.3.2.1.3). An `about` name that resolves to no element gives none, and so does a malformed `about` list, or a usage without `about` in a construct that is no element in `sysml/model`, such as an `if` node.
+- A KerML metadata feature has a `typing` relationship in `sysml/model` to its metaclass (KerML 8.2.5.12).
+
 - Standard library elements and relationships have their standard IDs (KerML 9.1, SysML 9.1), as the release's XMI gives them; a relationship or end path hop resolving to one reports it as `targetId` (SysML 7.6.6). Workspace IDs are unchanged.
 - `sysml.library/.sysml-library-model.json`: the standard library elaborated by ID from the release's XMI, built by `make update-library` and `make library-model`, read at start-up. Without it, standard library names are unresolved.
 
@@ -17,6 +22,7 @@
 
 ### Fixed
 
+- SysML's `metadata def MD`, with or without a body, in a KerML document, a syntax error there, no longer gives a metadata feature typed by `def`, nor elements from its body. A metadata feature typed by or named `def`, which is a name in KerML, is unchanged (KerML 8.2.5.12).
 - The qualified target of a keyword subsetting, redefinition, reference subsetting or alias (`subsets Parts::parts`, `redefines Q::Big::inner`, `alias R for ScalarValues::Real`) is no longer reported as an `unresolved-type` by its last names. Such a target that resolves to no element, and a global `$::` one, is reported by its name (KerML 8.2.3.4.1, 7.2.5.1).
 - `sysml/model` no longer reports that target as an element's `partType` or `portType`, nor hover as its `Type:`: only a typing (`:`, `defined by`) gives a usage its type (SysML 8.2.2.6.2). The text of the declaration had been read as the type (`part rb redefines 'Chassis Assembly'::rb`, `alias Torque for ISQ::TorqueValue`), so `stats.resolvedElements` falls and `unresolvedElements` rises by the elements concerned.
 - `sysml/model` marks a negated element with the attribute `isNegated: true` (KerML 8.3.4.7.5 `Invariant::isNegated`): an assert constraint usage (`assert not c;`, SysML 7.20.3) or a satisfy requirement usage (`not satisfy r;`, `assert not satisfy r;`, SysML 7.21.4) declared with `not`, and a KerML invariant declared with `false` (`inv false {...}`, KerML 8.2.5.7.4). An element that is not negated does not have the attribute.

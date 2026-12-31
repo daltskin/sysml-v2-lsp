@@ -3280,7 +3280,7 @@ describe('imports owned by an element body (SysML 7.5.1, 8.2.2)', () => {
     });
 });
 
-describe('the grammar rules that own imports (SysML 8.2.2, KerML 8.2.4.1.1, 8.2.5.7.1)', () => {
+describe('the grammar rules that own imports (SysML 8.2.2, 8.2.2.27, KerML 8.2.4.1.1, 8.2.5.7.1)', () => {
     /** The rules each rule of a language's grammar references, by name, read from the parser's ATN. */
     function references(language: LanguageDefinition): Map<string, Set<string>> {
         const { atn, ruleNames } = language.grammar;
@@ -3310,17 +3310,15 @@ describe('the grammar rules that own imports (SysML 8.2.2, KerML 8.2.4.1.1, 8.2.
     }
 
     const languages = [['KerML', KERML_LANGUAGE], ['SysML', SYSML_LANGUAGE]] as const;
-    /** Metadata bodies hold imports, but a metadata usage has no symbol to own them (a known problem). */
-    const metadataBodies = ['metadataBody', 'metadataBodyElement'];
 
     it('names only rules that exist in a grammar', () => {
         const all = new Set(languages.flatMap(([, language]) => language.grammar.ruleNames));
         expect(IMPORT_OWNING_BODY_RULE_NAMES.filter(name => !all.has(name))).toEqual([]);
     });
 
-    it.each(languages)('has imports only in item rules and metadata bodies, in %s', (_, language) => {
+    it.each(languages)('has imports only in item rules and listed bodies, in %s', (_, language) => {
         const holders = [...references(language)].filter(([, referenced]) => referenced.has('importRule')).map(([name]) => name);
-        expect(holders.filter(name => !BODY_ITEM_RULE_NAME.test(name) && !metadataBodies.includes(name))).toEqual([]);
+        expect(holders.filter(name => !BODY_ITEM_RULE_NAME.test(name) && !IMPORT_OWNING_BODY_RULE_NAMES.includes(name))).toEqual([]);
     });
 
     it.each(languages)('reaches every item rule holding an import from a listed body, in %s', (_, language) => {
@@ -3332,13 +3330,13 @@ describe('the grammar rules that own imports (SysML 8.2.2, KerML 8.2.4.1.1, 8.2.
                 if (BODY_ITEM_RULE_NAME.test(name) && !reached.has(name)) { reached.add(name); pending.push(name); }
             }
         }
-        const holders = [...graph].filter(([name, referenced]) => referenced.has('importRule') && BODY_ITEM_RULE_NAME.test(name) && !metadataBodies.includes(name)).map(([name]) => name);
+        const holders = [...graph].filter(([name, referenced]) => referenced.has('importRule') && BODY_ITEM_RULE_NAME.test(name)).map(([name]) => name);
         expect(holders.filter(name => !reached.has(name))).toEqual([]);
     });
 
     it.each(languages)('lists every body that holds item rules, in %s', (_, language) => {
         const unlisted = [...references(language)]
-            .filter(([name, referenced]) => name.endsWith('Body') && !metadataBodies.includes(name) && [...referenced].some(rule => BODY_ITEM_RULE_NAME.test(rule)))
+            .filter(([name, referenced]) => name.endsWith('Body') && [...referenced].some(rule => BODY_ITEM_RULE_NAME.test(rule)))
             .map(([name]) => name)
             .filter(name => !IMPORT_OWNING_BODY_RULE_NAMES.includes(name));
         expect(unlisted).toEqual([]);
@@ -3348,7 +3346,7 @@ describe('the grammar rules that own imports (SysML 8.2.2, KerML 8.2.4.1.1, 8.2.
         const { ruleNames } = language.grammar;
         const graph = references(language);
         const declaring = new Set(ruleNames.filter((_name, rule) => language.declaresElement(rule)));
-        /** A body that is no listed one and wraps none (`usageBody` wraps `definitionBody`): relationship, enumeration and metadata bodies, which own no import. */
+        /** A body that is no listed one and wraps none (`usageBody` wraps `definitionBody`): relationship and enumeration bodies, which own no import. */
         const isOtherBody = (name: string): boolean => name.endsWith('Body') && !IMPORT_OWNING_BODY_RULE_NAMES.includes(name)
             && ![...graph.get(name)!].some(rule => IMPORT_OWNING_BODY_RULE_NAMES.includes(rule));
         /** The rule steps from `start` to the nearest listed body, through neither another declaration nor a body that owns no import: its own body (`findOwnBodyRule`). */
