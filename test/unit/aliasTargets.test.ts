@@ -6,6 +6,7 @@ import { handleValidate, McpContext } from '../../server/src/mcpCore.js';
 import { SysMLModelProvider } from '../../server/src/model/sysmlModelProvider.js';
 import { HoverProvider } from '../../server/src/providers/hoverProvider.js';
 import { SemanticValidator } from '../../server/src/providers/semanticValidator.js';
+import { NamespaceResolver } from '../../server/src/symbols/namespaceResolver.js';
 import type { RelationshipDTO, SysMLElementDTO } from '../../server/src/model/sysmlModelTypes.js';
 
 /**
@@ -513,6 +514,62 @@ describe('names that go through an alias', () => {
             }
         });
 
+        // Each package imports the next one's definition through its own alias, so an import is nested in the one before.
+        it.each([
+            ['a chain', 7, false],
+            ['a ring', 7, true],
+        ])('is not one of aliases that the imports of other packages go through, in %s of packages, in any lookup order', (_, count, ring) => {
+            const indices = Array.from({ length: count }, (_unused, i) => i);
+            const next = (i: number) => (i + 1) % count;
+            const importing = ring ? indices : indices.slice(0, -1);
+            const { dm, issues } = sysml(indices.map(i => `package P${i} { part def Actual { part T${i}; } ${
+                importing.includes(i) ? `alias A for P${next(i)}::Actual; public import A::*; ` : ''}}`).join('\n'));
+            const table = dm.getWorkspaceSymbolTable();
+            const indexes = table.getIndexes();
+            for (const first of importing) {
+                // A fresh resolver has nothing cached, so `first` decides what is computed within what.
+                const resolver = new NamespaceResolver();
+                const order = [first, ...importing.filter(i => i !== first)];
+                const found = order.map(i => resolver.resolveNameIn(table.getSymbol(`P${i}`), `T${next(i)}`, indexes)?.qualifiedName);
+                expect(found).toEqual(order.map(i => `P${next(i)}::Actual::T${next(i)}`));
+            }
+            expect(issues()).toEqual([]);
+        });
+
+        it('is not two packages that import each other through aliases, in either lookup order', () => {
+            const { dm, issues } = sysml(`
+                package P0 { part def D0 { part T0; } alias A0 for P1::A1; public import A0::*; }
+                package P1 { part def D1; alias A1 for P0::D0; public import A1::*; }`);
+            const table = dm.getWorkspaceSymbolTable();
+            const indexes = table.getIndexes();
+            for (const order of [['P0', 'P1'], ['P1', 'P0']]) {
+                const resolver = new NamespaceResolver();
+                expect(order.map(name => resolver.resolveNameIn(table.getSymbol(name), 'T0', indexes)?.qualifiedName))
+                    .toEqual(['P0::D0::T0', 'P0::D0::T0']);
+            }
+            expect(issues()).toEqual([]);
+        });
+
+        it('resolves a name in the first of 1500 packages that each import the next one\'s definition through an alias', () => {
+            const last = 1499;
+            const { dm } = sysml(Array.from({ length: last + 1 }, (_, i) => `package P${i} { part def D { part T${i}; } ${
+                i < last ? `alias A for P${i + 1}::D; public import A::*; ` : ''}}`).join('\n'));
+            const table = dm.getWorkspaceSymbolTable();
+            expect(table.getResolver().resolveNameIn(table.getSymbol('P0'), 'T1', table.getIndexes())?.qualifiedName).toBe('P1::D::T1');
+        });
+
+        // Each package has an alias for an alias of every other one. The time grew about threefold with each package.
+        it('ends for 16 packages that all import one another through aliases for aliases', () => {
+            const count = 16;
+            const indices = Array.from({ length: count }, (_, i) => i);
+            const { dm } = sysml(indices.map(i => `package P${i} { part def D${i}; ${indices.filter(j => j !== i)
+                .map(j => `alias A${i}_${j} for P${j}::A${j}_${(j + 1) % count}; public import A${i}_${j}::*;`).join(' ')} }`).join('\n'));
+            const table = dm.getWorkspaceSymbolTable();
+            const resolve = (name: string) => table.getResolver().resolveNameIn(table.getSymbol('P0'), name, table.getIndexes())?.qualifiedName;
+            expect(resolve('Nope')).toBeUndefined();
+            expect(resolve('D0')).toBe('P0::D0');
+        });
+
         describe.each(['sysml', 'kerml'])('in %s', language => {
             const aliases = ['A for B', 'B for A', ...[1, 2, 3, 4, 5, 6].map(i => `C${i} for ${i === 1 ? 'P' : `C${i - 1}`}`)];
             const text = `package P {\n${aliases.map(alias => `alias ${alias};`).join('\n')}\n}`;
@@ -591,5 +648,51 @@ describe('names that go through an alias', () => {
         expect(targets('P::L', 'alias')).toEqual([undefined]);
         open('lib.sysml', 'package Lib { part def T; }', 1);
         expect(targets('P::a', 'typing')).toEqual(['Lib::T']);
+    });
+
+    it('follows the current texts of packages that import one another\'s definitions through aliases, over the files of two folders', () => {
+        const fileOf = (i: number) => `${i % 2 === 0 ? 'folderA' : 'folderB'}/p${i}.sysml`;
+        // Package `i` imports the next one's definition, which has a part `member`, through its own alias.
+        const textOf = (i: number, member = `T${i}`) =>
+            `package P${i} { part def Actual { part ${member}; } ${i < 6 ? `alias A for P${i + 1}::Actual; public import A::*; ` : ''}}`;
+        const current = new Map([0, 1, 2, 3, 4, 5, 6].map(i => [fileOf(i), textOf(i)]));
+        const server = serverOf(Object.fromEntries(current));
+        /** What `T1` to `T6`, and `New1` to `New6`, are in the package before theirs, by the server's own resolver and its cached tables. */
+        const membersOf = ({ dm }: { dm: DocumentManager }) => {
+            const table = dm.getWorkspaceSymbolTable();
+            return [1, 2, 3, 4, 5, 6].flatMap(i => [`T${i}`, `New${i}`].map(name => {
+                const namespace = table.getSymbol(`P${i - 1}`);
+                return namespace && table.getResolver().resolveNameIn(namespace, name, table.getIndexes())?.qualifiedName;
+            })).filter(name => name !== undefined);
+        };
+        const expectMembers = (expected: string[]) => {
+            expect(membersOf(server)).toEqual(expected);
+            expect(membersOf(serverOf(Object.fromEntries(current)))).toEqual(expected);
+        };
+        const open = (i: number, text: string, version: number) => {
+            current.set(fileOf(i), text);
+            server.open(fileOf(i), text, version);
+        };
+        /** Every package's member, `renamed` called `New` in its own. */
+        const all = (renamed?: number) => [1, 2, 3, 4, 5, 6].map(i => `P${i}::Actual::${i === renamed ? 'New' : 'T'}${i}`);
+        expectMembers(all());
+
+        open(3, textOf(3, 'New3'), 2);
+        expectMembers(all(3));
+
+        // Without the packages of the second folder, no alias of the first one has an element.
+        for (const i of [1, 3, 5]) {
+            current.delete(fileOf(i));
+            server.dm.remove(`file:///${fileOf(i)}`);
+        }
+        expectMembers([]);
+        expect(server.targets('P0::A', 'alias')).toEqual([undefined]);
+
+        // Opened again at the version they had, one of them with another text.
+        open(1, textOf(1, 'New1'), 1);
+        open(3, textOf(3), 2);
+        open(5, textOf(5), 1);
+        expectMembers(all(1));
+        expect(server.targets('P0::A', 'alias')).toEqual(['P1::Actual']);
     });
 });

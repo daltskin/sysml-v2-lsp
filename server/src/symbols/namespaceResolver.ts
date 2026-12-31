@@ -434,6 +434,8 @@ type CacheKey = NamespaceScope | string;
  */
 interface ResolverCache {
     tables: Map<NamespaceScope, MemberTable>;
+    /** The namespaces whose table has the members they own only: nothing needed the others yet (`membersNamed`). */
+    ownedOnly: Set<NamespaceScope>;
     targets: Map<string, TargetResolution>;
     inProgress: CacheKey[];
     /** For a provisional result, the results in progress it was computed from. */
@@ -462,6 +464,8 @@ interface WorkspaceCache extends ResolverCache {
     aliasedElements: Map<string, AliasResolution>;
     /** The IDs of the aliases whose element is being resolved, whose names are pending (KerML 8.2.3.5.1). */
     aliasesInProgress: Set<string>;
+    /** How many of them were in progress when the innermost member table or relationship target was begun: they don't count for the chains of its aliases. */
+    aliasesBefore: number;
     /** Why resolving the outermost of them stopped, if it did. */
     aliasIssue?: AliasResolution['issue'];
 }
@@ -541,7 +545,7 @@ export class NamespaceResolver {
     resolveMemberReference(owner: SysMLSymbol, name: string, indexes: SymbolIndexes): NameResolution {
         const namespace = this.aliasedElementOf(owner, indexes).symbol;
         const scope = namespace && this.scopeOf(namespace, indexes);
-        const members = scope && this.tableOf(scope, indexes).get(name);
+        const members = scope && this.membersNamed(scope, name, indexes);
         if (members && this.isAmbiguous(members, indexes)) return { ambiguous: true };
         return { symbol: members?.find(member => member.visibility === 'public')?.symbol, ambiguous: false };
     }
@@ -588,6 +592,8 @@ export class NamespaceResolver {
         // resolution comes back to itself (`part a :>> a.x;`) is unresolved there.
         cache.targets.set(key, { ambiguous: false });
         this.begin(cache, key);
+        const { aliasesBefore } = cache;
+        cache.aliasesBefore = cache.aliasesInProgress.size;
         try {
             const owner = indexes.registry.getElement(relationship.ownerId);
             const declaring = owner && indexes.registry.symbolsOf(owner)
@@ -599,6 +605,7 @@ export class NamespaceResolver {
             cache.targets.set(key, resolution);
             return resolution;
         } finally {
+            cache.aliasesBefore = aliasesBefore;
             this.end(cache, key);
         }
     }
@@ -625,6 +632,8 @@ export class NamespaceResolver {
         if (cached) return cached;
         cache.targets.set(key, { ambiguous: false });
         this.begin(cache, key);
+        const { aliasesBefore } = cache;
+        cache.aliasesBefore = cache.aliasesInProgress.size;
         try {
             const owner = indexes.registry.getElement(relationship.ownerId);
             const declaring = owner && indexes.registry.symbolsOf(owner)
@@ -639,6 +648,7 @@ export class NamespaceResolver {
             cache.targets.set(key, resolution);
             return resolution;
         } finally {
+            cache.aliasesBefore = aliasesBefore;
             this.end(cache, key);
         }
     }
@@ -717,7 +727,7 @@ export class NamespaceResolver {
      * member of that name counting unless the namespace owns one, so the name of several imported members is ambiguous.
      * No symbol when the target doesn't resolve. Resolution stops, with the `issue`, at an ambiguous target, at an alias
      * still being resolved (KerML 8.2.3.5.1) and after `MAX_ALIASES_FOLLOWED` aliases, those that qualify a target
-     * included. Any other element is its own.
+     * included, but not those a member table or relationship target needed on the way goes through. Any other element is its own.
      */
     aliasedElementOf(element: SysMLSymbol, indexes: SymbolIndexes): AliasResolution {
         if (element.kind !== KerMLElementKind.Alias) return { symbol: element, ambiguous: false };
@@ -733,7 +743,8 @@ export class NamespaceResolver {
         try {
             while (resolution.symbol?.kind === KerMLElementKind.Alias) {
                 const alias = resolution.symbol;
-                const issue = pending.has(alias.symbolId) ? 'circular' : pending.size === MAX_ALIASES_FOLLOWED ? 'tooDeep' : undefined;
+                const issue = pending.has(alias.symbolId) ? 'circular'
+                    : pending.size - cache.aliasesBefore >= MAX_ALIASES_FOLLOWED ? 'tooDeep' : undefined;
                 if (issue) {
                     cache.aliasIssue ??= issue;
                     resolution = { ambiguous: false };
@@ -765,7 +776,7 @@ export class NamespaceResolver {
         const target = alias.aliasTarget;
         if (!target || target.global || indexes.registry.standardLibrary?.isLibrarySymbol(alias)) return;
         for (const namespace of this.ancestorsOf(this.owningScope(alias, indexes), indexes)) {
-            if (this.tableOf(namespace, indexes).has(target.names[0])) return;
+            if (this.membersNamed(namespace, target.names[0], indexes)) return;
         }
     }
 
@@ -936,7 +947,7 @@ export class NamespaceResolver {
         if (!library || !isElementScope(scope) || !indexes.registry.isStandardLibraryElement(scope)) return this.cacheOf(indexes);
         let cache = libraryCaches.get(library);
         if (!cache) {
-            cache = { tables: new Map(), targets: new Map(), inProgress: [], sources: new Map(), dependents: new Map(), standaloneBySpecific: new Map() };
+            cache = { tables: new Map(), ownedOnly: new Set(), targets: new Map(), inProgress: [], sources: new Map(), dependents: new Map(), standaloneBySpecific: new Map() };
             libraryCaches.set(library, cache);
         }
         return cache;
@@ -946,7 +957,7 @@ export class NamespaceResolver {
     private cacheOf(indexes: SymbolIndexes): WorkspaceCache {
         let cache = this.cacheByIndexes.get(indexes);
         if (!cache) {
-            cache = { tables: new Map(), targets: new Map(), aliasedElements: new Map(), aliasesInProgress: new Set(), inProgress: [], sources: new Map(), dependents: new Map(), standaloneBySpecific: new Map() };
+            cache = { tables: new Map(), ownedOnly: new Set(), targets: new Map(), aliasedElements: new Map(), aliasesInProgress: new Set(), aliasesBefore: 0, inProgress: [], sources: new Map(), dependents: new Map(), standaloneBySpecific: new Map() };
             this.cacheByIndexes.set(indexes, cache);
             this.indexStandalone(cache, indexes);
         }
@@ -1003,6 +1014,7 @@ export class NamespaceResolver {
             list.push(relationship);
         });
         cache.tables.clear();
+        cache.ownedOnly.clear();
         cache.targets.clear();
         cache.aliasedElements.clear();
         cache.sources.clear();
@@ -1044,7 +1056,11 @@ export class NamespaceResolver {
         cache.inProgress.pop();
         for (const dependent of cache.dependents.get(key) ?? []) {
             if (typeof dependent === 'string') cache.targets.delete(dependent);
-            else cache.tables.delete(dependent);
+            else {
+                // delete both, as a mark left without its table would make the next table lack the members the namespace owns.
+                cache.tables.delete(dependent);
+                cache.ownedOnly.delete(dependent);
+            }
             cache.sources.delete(dependent);
         }
         cache.dependents.delete(key);
@@ -1140,7 +1156,7 @@ export class NamespaceResolver {
 
         let current: PathStep[] = [];
         for (const ancestor of ancestors) {
-            const members = this.tableOf(ancestor, indexes).get(first);
+            const members = this.membersNamed(ancestor, first, indexes);
             const found = excluding ? members?.filter(member => member.symbol !== excluding) : members;
             const candidates = found && withoutShadowedPayload(found);
             if (candidates && candidates.length > 0) {
@@ -1166,7 +1182,7 @@ export class NamespaceResolver {
                 const owner = this.aliasedElementOf(step.symbol, indexes).symbol;
                 if (!owner) continue;
                 const ownerScope = this.scopeOf(owner, indexes);
-                const members = ownerScope && this.tableOf(ownerScope, indexes).get(segment);
+                const members = ownerScope && this.membersNamed(ownerScope, segment, indexes);
                 if (!members) continue;
                 if (this.isAmbiguous(members, indexes)) return { steps: [], ambiguous: true, reached };
                 const visible = withoutShadowedPayload(members.filter(m => m.visibility === 'public'
@@ -1343,50 +1359,64 @@ export class NamespaceResolver {
     private tableOf(scope: NamespaceScope, indexes: SymbolIndexes, copying = false): MemberTable {
         const cache = this.tableCacheOf(scope, indexes);
         const cached = cache.tables.get(scope);
-        if (cached) {
+        if (cached && !cache.ownedOnly.has(scope)) {
             if (copying) this.noteRead(cache, scope);
             return cached;
         }
+        // Created, if need be, before the table is begun: it resolves names itself (`indexStandalone`).
+        const workspace = this.cacheOf(indexes);
         // Cached before inheritance and imports, so a namespace reached again while its table is
         // computed sees what it has so far and a cycle ends (KerML 8.2.3.5.1); a table that
         // copied its members then (`copying`: imported or inherited them) is provisional, and
         // computed again once this one is done.
-        const members: MemberTable = new Map();
+        const members: MemberTable = cached ?? new Map();
         cache.tables.set(scope, members);
         this.begin(cache, scope);
         // The aliases this table's imports go through have issues of their own, not those of the alias being resolved.
-        const workspace = this.cacheByIndexes.get(indexes);
-        const aliasIssue = workspace?.aliasIssue;
+        // Nor do they count for its chain.
+        const { aliasIssue, aliasesBefore } = workspace;
+        workspace.aliasesBefore = workspace.aliasesInProgress.size;
         try {
+            if (!cache.ownedOnly.delete(scope)) this.addOwnedMembers(scope, members, indexes);
             this.fillTable(scope, members, indexes);
         } finally {
-            if (workspace) workspace.aliasIssue = aliasIssue;
+            workspace.aliasIssue = aliasIssue;
+            workspace.aliasesBefore = aliasesBefore;
             this.end(cache, scope);
         }
         return members;
     }
 
-    /** Fill the member table of `scope` (`tableOf`). */
-    private fillTable(scope: NamespaceScope, members: MemberTable, indexes: SymbolIndexes): void {
+    /**
+     * The members of `scope` named `name`. One that a package owns hides every imported one of its name (KerML 7.2.5.4),
+     * so its imports, which may need this very lookup, are resolved only for another name.
+     */
+    private membersNamed(scope: NamespaceScope, name: string, indexes: SymbolIndexes): ResolvedMember[] | undefined {
+        const cache = this.tableCacheOf(scope, indexes);
+        const owner = isElementScope(scope) ? this.symbolOf(scope, indexes) : undefined;
+        if (owner && inheritsFeatures(owner)) return this.tableOf(scope, indexes).get(name);
+        let members = cache.tables.get(scope);
+        if (!members) {
+            members = new Map();
+            this.addOwnedMembers(scope, members, indexes);
+            cache.tables.set(scope, members);
+            cache.ownedOnly.add(scope);
+        }
+        if (cache.ownedOnly.has(scope)) {
+            const owned = members.get(name);
+            // A private member may be imported publicly by its own namespace too.
+            if (owned && hidesImported(owned) && owned.every(member => member.visibility === 'public')) return owned;
+        }
+        return this.tableOf(scope, indexes).get(name);
+    }
 
-        // The same element reaching this namespace through more than one membership has
-        // the most permissive visibility of them, whatever order they're found in.
-        const addMember = (name: string, entry: ResolvedMember) => {
-            const list = members.get(name) ?? [];
-            const existingIndex = list.findIndex(e => e.symbol === entry.symbol);
-            if (existingIndex === -1) {
-                list.push(entry);
-            } else if (VISIBILITY_RANK[entry.visibility] > VISIBILITY_RANK[list[existingIndex].visibility]) {
-                list[existingIndex] = entry;
-            }
-            members.set(name, list);
-        };
+    /** Add the members `scope` owns to its member table: a namespace's, or the top-level elements of the global one. */
+    private addOwnedMembers(scope: NamespaceScope, members: MemberTable, indexes: SymbolIndexes): void {
         const addOwned = (element: RegistryElement) => {
             const owned = this.symbolOf(element, indexes);
             if (!owned || isAnonymous(owned)) return;
-            for (const name of memberNamesOf(owned)) addMember(name, { symbol: owned, visibility: owned.visibility ?? 'public' });
+            for (const name of memberNamesOf(owned)) addMemberTo(members, name, { symbol: owned, visibility: owned.visibility ?? 'public' });
         };
-
         if (!isElementScope(scope)) {
             for (const id of indexes.registry.getRootIds()) addOwned(indexes.registry.getElement(id)!);
             // KerML 8.2.3.5.4: the standard library's top-level packages are in the global namespace too, each
@@ -1397,6 +1427,19 @@ export class NamespaceResolver {
                 const root = library!.symbolOf(id);
                 if (root && !isAnonymous(root) && memberNamesOf(root).every(name => !members.has(name))) addOwned(library!.getElement(id)!);
             }
+            return;
+        }
+        // A flow's payload comes after the other members of its name, as it is numbered after them.
+        const elements = scope.ownedElementIds.map(id => indexes.registry.getElement(id)!);
+        for (const element of elements) if (!isPayloadFeature(element.kind)) addOwned(element);
+        for (const element of elements) if (isPayloadFeature(element.kind)) addOwned(element);
+    }
+
+    /** Add to the member table of `scope`, which has the members it owns, those it inherits and imports (`tableOf`). */
+    private fillTable(scope: NamespaceScope, members: MemberTable, indexes: SymbolIndexes): void {
+        const addMember = (name: string, entry: ResolvedMember) => addMemberTo(members, name, entry);
+
+        if (!isElementScope(scope)) {
             // Every document's top-level imports are memberships of the one root namespace,
             // visible within all its top-level elements (SysML 7.5.5).
             // SysML 7.5.4: an import's filter conditions select the memberships it imports. The
@@ -1407,15 +1450,7 @@ export class NamespaceResolver {
             return;
         }
 
-        // A flow's payload comes after the other members of its name, as it is numbered after them.
-        const payloads: RegistryElement[] = [];
-        for (const id of scope.ownedElementIds) {
-            const element = indexes.registry.getElement(id)!;
-            if (isPayloadFeature(element.kind)) payloads.push(element);
-            else addOwned(element);
-        }
-        payloads.forEach(addOwned);
-
+        const payloads = scope.ownedElementIds.map(id => indexes.registry.getElement(id)!).filter(element => isPayloadFeature(element.kind));
         const owner = this.symbolOf(scope, indexes);
         // A conjugated port definition inherits the features of its original, as a type does (SysML 8.3.12.2).
         if (owner && inheritsFeatures(owner)) this.addInheritedMembers(owner, scope, indexes, addMember);
@@ -1738,6 +1773,26 @@ function filtered(addMember: (name: string, entry: ResolvedMember) => void, filt
 }
 
 /**
+ * Add `entry` to `members` by `name`. The same element reaching a namespace through more than one membership has
+ * the most permissive visibility of them, whatever order they're found in.
+ */
+function addMemberTo(members: MemberTable, name: string, entry: ResolvedMember): void {
+    const list = members.get(name) ?? [];
+    const existingIndex = list.findIndex(e => e.symbol === entry.symbol);
+    if (existingIndex === -1) {
+        list.push(entry);
+    } else if (VISIBILITY_RANK[entry.visibility] > VISIBILITY_RANK[list[existingIndex].visibility]) {
+        list[existingIndex] = entry;
+    }
+    members.set(name, list);
+}
+
+/** Whether `entries`, a namespace's own members of one name, hide an imported one: not if all are named after a feature they reference. */
+function hidesImported(entries: readonly ResolvedMember[]): boolean {
+    return entries.some(entry => entry.symbol.namingReference === undefined || entry.symbol.namedByRedefinition);
+}
+
+/**
  * `addMember` for the imports of a namespace whose owned and inherited members
  * are in `members`: an imported member is left out when one of its names is
  * the name of such a member other than itself (KerML 7.2.5.4, 7.3.2.1), by
@@ -1747,7 +1802,7 @@ function filtered(addMember: (name: string, entry: ResolvedMember) => void, filt
 function unlessHidden(members: MemberTable, addMember: (name: string, entry: ResolvedMember) => void): (name: string, entry: ResolvedMember) => void {
     const hiding = new Map<string, Set<SysMLSymbol>>();
     for (const [name, entries] of members) {
-        if (entries.some(entry => entry.symbol.namingReference === undefined || entry.symbol.namedByRedefinition)) {
+        if (hidesImported(entries)) {
             hiding.set(name, new Set(entries.map(entry => entry.symbol)));
         }
     }
