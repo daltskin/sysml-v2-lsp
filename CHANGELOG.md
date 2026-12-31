@@ -15,6 +15,9 @@
 - A KerML metadata feature has a `typing` relationship in `sysml/model` to its metaclass (KerML 8.2.5.12).
 
 - Standard library elements and relationships have their standard IDs (KerML 9.1, SysML 9.1), as the release's XMI gives them; a relationship or end path hop resolving to one reports it as `targetId` (SysML 7.6.6). Workspace IDs are unchanged.
+- `sysml/model` has a new relationship type `alias`, from an alias to the element it is for (KerML 7.2.5.2), without a `targetId` when it has none. The alias also stays an element.
+- Diagnostics `ambiguous-alias`, for an alias whose target is the name of more than one member of a namespace, such as a name imported from two packages (KerML 8.3.2.4.5), `circular-alias`, for an alias that leads back to an alias, its own name included, and `alias-too-deep`, for one that goes through more than five aliases. Such an alias is not resolved. KerML 7.2.5.2 doesn't limit the number of aliases.
+- Hovering an alias shows the element it is for, or that it is ambiguous or not resolved.
 - `sysml.library/.sysml-library-model.json`: the standard library elaborated by ID from the release's XMI, built by `make update-library` and `make library-model`, read at start-up. Without it, standard library names are unresolved.
 
 ### Changed
@@ -27,6 +30,12 @@
 
 ### Fixed
 
+- A qualified name, import or feature chain that goes through an alias continues in the element the alias is for (KerML 8.2.3.5.1, SysML 7.5.3).
+- A feature redefined through an alias is no longer inherited, nor is an alias for a redefined feature (KerML 8.3.3.1.10).
+- An alias whose target doesn't exist gets an `unresolved-type` diagnostic, also when the target is unqualified. It is not reported when the target may be an element the server doesn't know: one that has no symbol, such as a comment or an accept action, one that a view exposes, or one that a type may inherit by an implied specialization, when a type of the standard library has a member of that name (SysML 8.4.1).
+- A usage that subsets or redefines a feature whose name starts with an uppercase letter no longer gets an `unresolved-type` diagnostic for it when the relationship has a target: `part x :>> Alias;`, where the redefined feature is no longer inherited (KerML 8.2.3.5.1, 8.3.3.1.10).
+- An alias that shares its name with another member of its namespace is compared by the kind of the element it is for (KerML 8.3.2.4.3): `ambiguous-namespace-name` for an indistinguishable kind (`part def A; part def B; alias B for A;`), which was a `duplicate-definition` warning, and that warning for a distinguishable one, which was an error between two aliases.
+- `circular-specialization` follows the resolved elements in SysML too, no longer names: a cycle through an alias or a qualified name is found, and `calc def '*' :> DataFunctions::'*'` is not reported.
 - A `then` before an occurrence usage outside an action body, or before a part, event or other structure usage in one, gets a `succession` symbol and relationship (SysML 7.13.5).
 - A `then` that names a state after an entry action gets a `succession` symbol and relationship (SysML 7.18.2).
 - The `succession` relationship of a `then`, before a declaration or before a name, has the `sourceId` and `targetId` of its ends, in action bodies too.

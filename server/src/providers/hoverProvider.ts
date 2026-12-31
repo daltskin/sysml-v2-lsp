@@ -7,9 +7,9 @@ import {
 } from 'vscode-languageserver/node';
 import { DocumentManager } from '../documentManager.js';
 import { getLibraryFileLine } from '../library/standardLibraryFiles.js';
-import { displayName, isAnonymous, memberNamesOf, SysMLSymbol, toMetaclassName } from '../symbols/sysmlElements.js';
+import { displayName, isAnonymous, KerMLElementKind, memberNamesOf, SysMLSymbol, toMetaclassName } from '../symbols/sysmlElements.js';
 import { NameReferences } from '../symbols/nameReferences.js';
-import { splitQualifiedName } from '../utils/identUtils.js';
+import { splitQualifiedName, writtenQualifiedName } from '../utils/identUtils.js';
 import type { SemanticValidator } from './semanticValidator.js';
 
 /**
@@ -101,6 +101,8 @@ export class HoverProvider {
             lines.push(`\nQualified name: \`${symbol.qualifiedName}\``);
         }
 
+        if (symbol.kind === KerMLElementKind.Alias) lines.push(this.aliasedElementLine(symbol));
+
         // Type info — with the library type's declaration and documentation when the typing resolves to one
         if (symbol.typeName) {
             lines.push(`\nType: \`${symbol.typeName}\``);
@@ -118,6 +120,19 @@ export class HoverProvider {
             lines.push(`\n---\n${symbol.documentation}`);
         }
         return lines;
+    }
+
+    /** What `alias` is for (KerML 7.2.5.2): the element's metaclass and qualified name, or that its target is not resolved. */
+    private aliasedElementLine(alias: SysMLSymbol): string {
+        const workspace = this.documentManager.getWorkspaceSymbolTable();
+        // The workspace's declaration, whose owner the target is resolved from.
+        const declaration = workspace.getSymbolById(alias.symbolId) ?? alias;
+        const { symbol, ambiguous } = workspace.getResolver().aliasedElementOf(declaration, workspace.getIndexes());
+        if (!symbol) {
+            return `\nAlias for: \`${writtenQualifiedName(alias.aliasTarget ?? { names: [] })}\`, which is ${ambiguous ? 'ambiguous' : 'not resolved'}`;
+        }
+        const name = isAnonymous(symbol) ? '' : ` \`${symbol.qualifiedName ?? displayName(symbol)}\``;
+        return `\nAlias for: **${toMetaclassName(symbol.kind)}**${name}`;
     }
 
     /**

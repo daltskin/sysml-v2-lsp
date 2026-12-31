@@ -236,6 +236,11 @@ export function joinQualifiedName(parts: readonly string[]): string {
     return parts.map(part => /::|^:|:$|['\\\r\n\t\b\f]|^\s|\s$|^\$?$/.test(part) ? quoteName(part) : part).join('::');
 }
 
+/** The qualified name `names`, written from the global namespace (`$::`, KerML 7.2.5.1) when `global`. */
+export function writtenQualifiedName({ global, names }: { global?: boolean; names: readonly string[] }): string {
+    return `${global ? '$::' : ''}${joinQualifiedName([...names])}`;
+}
+
 /**
  * A reference in the textual notation: a feature chain (KerML 7.3.4.6) of qualified names, each
  * optionally global (`$::`, KerML 7.2.5.1, 8.2.3.5.1), optionally conjugated (SysML 8.3.12.3), each name as KerML
