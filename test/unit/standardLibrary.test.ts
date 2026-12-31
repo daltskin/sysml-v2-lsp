@@ -4,6 +4,10 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { readLibraryElementIds } from '../../scripts/libraryElementIds.js';
+import { DocumentManager } from '../../server/src/documentManager.js';
+import { SysMLModelProvider } from '../../server/src/model/sysmlModelProvider.js';
+import { SemanticValidator } from '../../server/src/providers/semanticValidator.js';
+import { TextDocument } from 'vscode-languageserver-textdocument';
 import { getStandardLibrary, loadStandardLibrary, setStandardLibrary, StandardLibrary } from '../../server/src/library/standardLibrary.js';
 import { STANDARD_LIBRARY_MODEL_FILE, type StandardLibraryModel } from '../../server/src/library/standardLibraryModel.js';
 import { parseDocument } from '../../server/src/parser/parseDocument.js';
@@ -108,6 +112,33 @@ part p : Parts::Part;`);
     :>> localClock;
 }`);
         expect(targetAt(1, 'redefinition')).toBe(libraryId('Occurrences::Occurrence::localClock'));
+    });
+
+    it('names a perform usage from its inherited library action without a false error (SysML 8.3.17.14)', () => {
+        const uri = 'file:///library-perform.sysml';
+        const dm = new DocumentManager();
+        dm.parse(TextDocument.create(uri, 'sysml', 1, `package LibraryControl {
+    action def Test :> Actions::Action {
+        perform action :>> start;
+        perform action :>> trulyMissing;
+    }
+}`));
+        const table = dm.getWorkspaceSymbolTable();
+        const registry = table.getElementRegistry();
+        const redefinition = registry.getRelationships().find(r => r.kind === 'redefinition' && r.target === 'start')!;
+        expect(table.getResolver().resolveTarget(redefinition, table.getIndexes()).targetId)
+            .toBe(libraryId('Actions::Action::start'));
+        const model = new SysMLModelProvider(dm).getModel(uri, 1, ['elements', 'diagnostics']);
+        const test = model.elements![0].children.find(e => e.name === 'Test')!;
+        expect(test.children[0]).toMatchObject({ name: 'start', declaredName: null });
+        const editor = new SemanticValidator(dm).validate(uri).filter(d => d.code === 'unresolved-redefinition');
+        const reported = model.diagnostics!.filter(d => d.code === 'unresolved-redefinition');
+        expect(editor.map(d => [d.severity, d.message])).toEqual([
+            [1, "Redefined feature 'trulyMissing' is not defined (KerML 8.2.3.5.1)"],
+        ]);
+        expect(reported.map(d => [d.severity, d.message])).toEqual([
+            ['error', "Redefined feature 'trulyMissing' is not defined (KerML 8.2.3.5.1)"],
+        ]);
     });
 
     it('resolves a feature chain through a library type\'s features (KerML 7.3.4.6)', () => {

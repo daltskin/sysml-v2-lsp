@@ -665,8 +665,20 @@ describe('names that go through an alias', () => {
         });
 
         it('answers for redefinitions through aliases on a ring of 30 types', () => {
-            const types = Array.from({ length: 30 }, (_, i) => `part def T${i} :> T${(i + 1) % 30} { part f; alias al for f; part :>> al; }`);
+            // An unnamed redefinition now takes the name f (KerML 8.3.3.3.4), which would clash with its sibling.
+            const types = Array.from({ length: 30 }, (_, i) => `part def T${i} :> T${(i + 1) % 30} { part f; alias al for f; part replacement :>> al; }`);
             expect(sysml(`package P { ${types.join(' ')} }`).targets('P::T0::al', 'alias')).toContain('P::T0::f');
+        });
+
+        it('reports an alias as ambiguous when a redefinition takes a sibling feature\'s name (KerML 8.3.3.3.4)', () => {
+            const { dm, uri, targets } = sysml(`package P {
+    part def Base { part f; alias A for f; }
+    part def T :> Base { part f; alias al for f; part :>> Base::A; }
+}`);
+            expect(dm.getWorkspaceSymbolTable().getAllSymbols().filter(s => s.qualifiedName === 'P::T::f')).toHaveLength(2);
+            expect(targets('P::T::al', 'alias')).toEqual([undefined]);
+            expect(new SemanticValidator(dm).validate(uri).filter(d => d.code === 'ambiguous-alias'))
+                .toHaveLength(1);
         });
     });
 

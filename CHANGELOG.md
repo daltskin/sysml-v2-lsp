@@ -4,6 +4,7 @@
 
 ### Added
 
+- `unresolved-redefinition` error, in the editor and in `sysml/model`, when the feature a perform, exhibit or include usage is named after is not defined or is ambiguous (`perform action :>> a14;` where no general has `a14`); the usage stays anonymous (KerML 8.2.3.5.1, 8.3.3.3.4).
 - Error `then-without-occurrence-usage` for a `then` before a usage that is no occurrence usage, in place of the parser's generic syntax message (SysML 7.13.5).
 - Error `succession-without-source` for a `then` with no source before it in its body (SysML 7.13.5, 7.17.4).
 - Error `variant-outside-variation` for a `variant` whose owner is no variation (SysML 7.6.7, 8.3.6.5).
@@ -30,6 +31,8 @@
 
 ### Fixed
 
+- A perform action, exhibit state or include use case usage without a name or reference (`perform action :>> a5;`) is named after the feature it redefines, resolved from the owner's generals, the global namespace or, in a package, as any name (SysML 8.3.17.14, KerML 8.2.3.5.1, 8.3.3.3.4). It was anonymous; its `symbolId` is unchanged.
+- A redefinition of any usage or feature whose owner has no explicit general resolves to a top-level feature, through the global namespace where the search from every general ends (KerML 8.2.3.5.4, 8.3.3.1.10); it was unresolved. A usage without a name of its own that redefines an alias is named after the alias's member element (KerML 7.2.5.2), so its `symbolId` changes. A feature never redefines itself, also in a type that specializes itself; it was its own redefined feature, with `circular-naming`.
 - A qualified name, import or feature chain that goes through an alias continues in the element the alias is for (KerML 8.2.3.5.1, SysML 7.5.3).
 - A feature redefined through an alias is no longer inherited, nor is an alias for a redefined feature (KerML 8.3.3.1.10).
 - An alias whose target doesn't exist gets an `unresolved-type` diagnostic, also when the target is unqualified. It is not reported when the target may be an element the server doesn't know: one that has no symbol, such as a comment or an accept action, one that a view exposes, or one that a type may inherit by an implied specialization, when a type of the standard library has a member of that name (SysML 8.4.1).
