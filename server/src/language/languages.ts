@@ -155,11 +155,11 @@ const SYSML_RULE_KINDS: RuleKinds = {
         // declaration (8.2.2.6.5 `OwnedFeatureTyping`, `ConjugatedPortTyping`),
         // which are part of their feature's declaration, not elements.
         [KerMLParser.RULE_featureTyping, null],                                     // 107
-        // In SysML these productions declare a Dependency (8.2.2.3) and a
-        // MetadataUsage (8.2.2.27), not KerML's MetadataFeature; neither is
-        // reported as an element of a SysML document.
+        // In SysML this production declares a Dependency (8.2.2.3), which is not reported as an
+        // element of a SysML document.
         [KerMLParser.RULE_dependency, null],                                        // 24
-        [KerMLParser.RULE_metadataFeature, null],                                   // 178
+        // In SysML this production declares a MetadataUsage (SysML 7.27.2, 8.2.2.27).
+        [KerMLParser.RULE_metadataFeature, SysMLElementKind.MetadataUsage],         // 178
     ],
     sysml: [
         [SysMLv2Parser.RULE_partDefinition, SysMLElementKind.PartDef],              // 237
@@ -185,6 +185,8 @@ const SYSML_RULE_KINDS: RuleKinds = {
         [SysMLv2Parser.RULE_viewDefinition, SysMLElementKind.ViewDef],              // 412
         [SysMLv2Parser.RULE_viewpointDefinition, SysMLElementKind.ViewpointDef],    // 423
         [SysMLv2Parser.RULE_metadataDefinition, SysMLElementKind.MetadataDef],      // 427
+        // A feature in a metadata body is a reference usage (SysML 8.2.2.27 MetadataBodyUsage).
+        [SysMLv2Parser.RULE_metadataBodyUsage, SysMLElementKind.RefUsage],          // 430
         [SysMLv2Parser.RULE_partUsage, SysMLElementKind.PartUsage],                 // 238
         [SysMLv2Parser.RULE_attributeUsage, SysMLElementKind.AttributeUsage],       // 215
         [SysMLv2Parser.RULE_portUsage, SysMLElementKind.PortUsage],                 // 242
@@ -198,6 +200,8 @@ const SYSML_RULE_KINDS: RuleKinds = {
         [SysMLv2Parser.RULE_successionAsUsage, SysMLElementKind.SuccessionAsUsage],  // 250
         // A succession shorthand in an action body (`then a2;`, `if g then a2;`, `else a2;`, SysML 7.17.4, 7.17.5).
         [SysMLv2Parser.RULE_actionTargetSuccession, SysMLElementKind.SuccessionAsUsage], // 329
+        // The same shorthand after a state's entry action (`then s;`, `if g then s;`, SysML 7.18.2, 8.2.2.18.1).
+        [SysMLv2Parser.RULE_entryTransitionMember, SysMLElementKind.SuccessionAsUsage], // 340
         // A long conditional succession in an action body (`first a if g then b;`, SysML 7.17.5).
         [SysMLv2Parser.RULE_guardedSuccession, SysMLElementKind.SuccessionAsUsage],  // 333
         [SysMLv2Parser.RULE_actionUsage, SysMLElementKind.ActionUsage],             // 287
@@ -205,6 +209,18 @@ const SYSML_RULE_KINDS: RuleKinds = {
         [SysMLv2Parser.RULE_decisionNode, SysMLElementKind.DecisionNode],           // 297
         [SysMLv2Parser.RULE_joinNode, SysMLElementKind.JoinNode],                   // 298
         [SysMLv2Parser.RULE_forkNode, SysMLElementKind.ForkNode],                   // 299
+        // The other action nodes (SysML 8.2.2.17.4 to 8.2.2.17.7).
+        [SysMLv2Parser.RULE_sendNode, SysMLElementKind.SendActionUsage],            // 308
+        [SysMLv2Parser.RULE_acceptNode, SysMLElementKind.AcceptActionUsage],        // 300
+        [SysMLv2Parser.RULE_assignmentNode, SysMLElementKind.AssignmentActionUsage], // 315
+        [SysMLv2Parser.RULE_terminateNode, SysMLElementKind.TerminateActionUsage],  // 320
+        [SysMLv2Parser.RULE_ifNode, SysMLElementKind.IfActionUsage],                // 321
+        [SysMLv2Parser.RULE_whileLoopNode, SysMLElementKind.WhileLoopActionUsage],  // 326
+        [SysMLv2Parser.RULE_forLoopNode, SysMLElementKind.ForLoopActionUsage],      // 327
+        // A state's `entry`, `do` or `exit` action written as one of them (SysML 8.2.2.18.1).
+        [SysMLv2Parser.RULE_stateSendActionUsage, SysMLElementKind.SendActionUsage], // 344
+        [SysMLv2Parser.RULE_stateAcceptActionUsage, SysMLElementKind.AcceptActionUsage], // 343
+        [SysMLv2Parser.RULE_stateAssignmentActionUsage, SysMLElementKind.AssignmentActionUsage], // 345
         [SysMLv2Parser.RULE_stateUsage, SysMLElementKind.StateUsage],               // 348
         [SysMLv2Parser.RULE_requirementUsage, SysMLElementKind.RequirementUsage],   // 389
         [SysMLv2Parser.RULE_constraintUsage, SysMLElementKind.ConstraintUsage],     // 372

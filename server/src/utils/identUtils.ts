@@ -11,7 +11,7 @@ import { SYSML_KEYWORDS } from './sysmlKeywords.js';
  *
  * Consolidates functions that were previously duplicated across
  * definitionProvider, hoverProvider, signatureHelpProvider,
- * renameProvider, sysmlModelProvider, and libraryIndex.
+ * renameProvider and sysmlModelProvider.
  */
 
 /** Whether `c` can start an identifier (A-Z, a-z, _). */
@@ -234,6 +234,11 @@ export function conjugatePrefixKeywords(keywords: readonly string[] | undefined)
  */
 export function joinQualifiedName(parts: readonly string[]): string {
     return parts.map(part => /::|^:|:$|['\\\r\n\t\b\f]|^\s|\s$|^\$?$/.test(part) ? quoteName(part) : part).join('::');
+}
+
+/** The qualified name `names`, written from the global namespace (`$::`, KerML 7.2.5.1) when `global`. */
+export function writtenQualifiedName({ global, names }: { global?: boolean; names: readonly string[] }): string {
+    return `${global ? '$::' : ''}${joinQualifiedName([...names])}`;
 }
 
 /**

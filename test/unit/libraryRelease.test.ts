@@ -1,6 +1,9 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, sep } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     BACKUP_PREFIX, ELEMENT_IDS_FILE, compareReleases, isReleaseTag, latestRelease, newerRelease, recordedRelease, replaceLibrary,
@@ -38,6 +41,38 @@ describe('library release tags', () => {
         }
     });
 
+    describe('capped library discovery CLI', () => {
+        it('does not propose development tags and preserves uncapped read-only discovery', () => {
+            const root = mkdtempSync(join(tmpdir(), 'library-discovery-'));
+            const mock = join(root, 'fetch.cjs');
+            writeFileSync(mock, `global.fetch = async url => {
+                if (!String(url).startsWith('https://api.github.com/repos/Systems-Modeling/SysML-v2-Release/tags?')) throw new Error('Unexpected request');
+                return { ok: true, json: async () => ['2026-04', '2026-10'].map(name => ({ name })) };
+            };`);
+            const script = fileURLToPath(new URL('../../scripts/update-library.ts', import.meta.url));
+            const tsx = pathToFileURL(createRequire(import.meta.url).resolve('tsx')).href;
+            const run = (...args: string[]) => spawnSync(process.execPath, ['--require', mock, '--import', tsx, script, ...args], { encoding: 'utf8' });
+            try {
+                const capped = run('--newer', '--through', '2026-04');
+                expect(capped.status, capped.stderr).toBe(0);
+                expect(capped.stdout.trim()).toBe('');
+                const uncapped = run('--newer');
+                expect(uncapped.status, uncapped.stderr).toBe(0);
+                expect(uncapped.stdout.trim()).toBe('2026-10');
+                const latest = run('--latest', '--through', '2026-04');
+                expect(latest.status, latest.stderr).toBe(0);
+                expect(latest.stdout.trim()).toBe('2026-04');
+                for (const args of [['--newer', '--through'], ['--newer', '--through', 'master'], ['--recorded', '--through', '2026-04']]) {
+                    const invalid = run(...args);
+                    expect(invalid.status).toBe(1);
+                    expect(invalid.stderr).toContain('--through');
+                }
+            } finally {
+                rmSync(root, { recursive: true, force: true });
+            }
+        });
+    });
+
     it('orders releases by version', () => {
         expect(compareReleases('2026-09.1', '2026-09')).toBeGreaterThan(0);
         expect(compareReleases('2026-09.1', '2026-10')).toBeLessThan(0);
@@ -57,6 +92,16 @@ describe('library release tags', () => {
         expect(newerRelease('2026-10', undefined)).toBe('2026-10');
         expect(newerRelease('2026-10', '2026-10')).toBeUndefined();
         expect(newerRelease('2026-09.1', '2026-10')).toBeUndefined();
+    });
+
+    it('limits scheduled discovery to the approved formal-compatible release', () => {
+        const tags = ['2026-03', '2026-04', '2026-04.1', '2026-10', 'master'];
+        expect(latestRelease(tags, '2026-04')).toBe('2026-04');
+        expect(newerRelease(latestRelease(tags, '2026-04'), '2026-04')).toBeUndefined();
+        expect(newerRelease(latestRelease(tags, '2026-04'), '2026-03')).toBe('2026-04');
+        expect(latestRelease(tags)).toBe('2026-10');
+        expect(() => latestRelease(['2026-10'], '2026-04')).toThrow(/no release tag/);
+        expect(() => latestRelease(tags, 'master')).toThrow(/not a release tag/);
     });
 });
 

@@ -26,3 +26,32 @@ export function isInFolder(uri: string, folderUri: string): boolean {
 export function isSameDocumentUri(a: string, b: string): boolean {
     return a === b || canonicalUri(a) === canonicalUri(b);
 }
+
+/**
+ * Canonical key of the URI of a standard library document, so that the spellings of one document compare
+ * equal. A client opening a bundled `sysml-stdlib:///…` URI may send it back as `sysml-stdlib:/…` (an empty
+ * authority dropped), and percent-encoded differently: the scheme and leading slashes are stripped and the
+ * rest decoded. A `file:` URI likewise, with its path's `.` and `..` segments resolved and repeated slashes
+ * collapsed. Any other URI as `canonicalUri` gives it.
+ */
+export function canonicalLibraryUri(uri: string): string {
+    if (/^file:/i.test(uri)) return canonicalFileUri(uri);
+    if (!/^sysml-stdlib:/i.test(uri)) return canonicalUri(uri);
+    const withoutScheme = uri.replace(/^sysml-stdlib:\/*/i, '');
+    try {
+        return `sysml-stdlib:${decodeURIComponent(withoutScheme)}`;
+    } catch {
+        return `sysml-stdlib:${withoutScheme}`;
+    }
+}
+
+/** A `file:` URI with its path decoded, its `.` and `..` segments resolved and repeated slashes collapsed (see `canonicalUri`). */
+function canonicalFileUri(uri: string): string {
+    try {
+        const url = new URL(uri);
+        const path = decodeURIComponent(url.pathname).replace(/\/{2,}/g, '/');
+        return canonicalUri(`file://${url.host}${path}`);
+    } catch {
+        return canonicalUri(uri);
+    }
+}

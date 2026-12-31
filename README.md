@@ -85,6 +85,12 @@ npm run watch        # recompiles on file changes
 Use the **"Client + Server"** compound debug configuration to debug both sides simultaneously.
 The TypeScript project and build scripts use `clients/vscode/` as the canonical extension source directory.
 
+Build, watch and benchmark type-check scripts invoke the TypeScript 7.1.2 native compiler
+(`@typescript/native`) explicitly. The `typescript` alias retains the TypeScript 6 API
+required by ESLint, following [Microsoft's side-by-side guidance](https://devblogs.microsoft.com/typescript/announcing-typescript-7-0/#running-side-by-side-with-typescript-6-0).
+Use `npm run compile` and `npm run typecheck:benchmarks` rather than relying on which
+package supplies the shared `tsc` executable.
+
 Release packaging downloads the pinned VS Code packaging CLI on demand, keeping its dependency tree out of normal development and CI installs:
 
 ```bash
@@ -183,6 +189,7 @@ make package-server   # Build server tarball for npm
 make web              # Launch web client (http://localhost:3000)
 make update-grammar   # Pull latest grammar, rebuild parsers + DFA snapshots
 make update-library   # Replace the standard library with a SysML v2 release
+make library-model    # Build the standard library's model again from the release's XMI
 make dfa              # Regenerate the SysML and KerML DFA snapshots (after any grammar change)
 make ci               # Full CI pipeline (lint + build + test)
 make clean            # Remove build artifacts and the standard library work folder
@@ -272,18 +279,33 @@ To adopt a newer release, update `GRAMMAR_BRANCH` first. Do not edit downloaded 
 
 ## Standard Library Updates
 
-The standard library in `sysml.library/` is a committed copy of a release tag (`YYYY-MM` or `YYYY-MM.N`) of [Systems-Modeling/SysML-v2-Release](https://github.com/Systems-Modeling/SysML-v2-Release); the release it comes from is recorded in `sysml.library/.element-ids.json`, next to the element IDs of the library. To move it to a release, and regenerate the DFA snapshots:
+The standard library in `sysml.library/` is a committed copy of a release tag (`YYYY-MM` or `YYYY-MM.N`) of [Systems-Modeling/SysML-v2-Release](https://github.com/Systems-Modeling/SysML-v2-Release); the release it comes from is recorded in `sysml.library/.element-ids.json`, next to the element IDs of the library. The server resolves names into the library through the library's model, `sysml.library/.sysml-library-model.json`: the library elaborated by ID from the release's XMI, which the update builds with the library. To move it to a release, and regenerate the DFA snapshots:
 
 ```bash
 make update-library                       # the latest release
 make update-library TAG=2026-10           # a given release
 ```
 
-The release is downloaded into the git-ignored `.sysml-library-cache/` and its element IDs are extracted in a prepared copy there. If either step fails, `sysml.library/` is left as it was. Before replacing the library completely, the update backs up the old library in a `previous-*` directory in the cache and verifies the backup. If installation fails, it attempts to restore the old library and reports any restoration failure, including the backup's location.
+The release is downloaded into the git-ignored `.sysml-library-cache/`, and its element IDs are extracted and its model is built in a prepared copy there. If any step fails, `sysml.library/` is left as it was. Before replacing the library completely, the update backs up the old library in a `previous-*` directory in the cache and verifies the backup. If installation fails, it attempts to restore the old library and reports any restoration failure, including the backup's location.
 
 After a failure, the cache and any prepared copy and backup are retained for inspection and recovery. The next update refuses to start while a `previous-*` backup remains. Inspect the retained files and restore the old library from its backup if needed before deleting the cache and retrying. **`make clean` also deletes this recovery data**, so do not run it before completing recovery. If no backup exists, the next update empties the cache before starting.
 
 After a successful update, the prepared copy and backup are removed, and the cache is removed unless `make update-library KEEP_CACHE=1` (script option `--keep-cache`) keeps the downloaded release.
+
+The scheduled **Library Release** workflow proposes updates only through its explicit `FORMAL_LIBRARY_RELEASE` cap, currently `2026-04`, matching the shipped formal-compatible library. Newer monthly development releases such as `2026-10` are not proposed automatically. Advance that cap only after verifying the release against the formal SysML/KerML specifications; manual `make update-library` remains unchanged and may select development libraries.
+
+This workflow uses `RELEASE_TOKEN` for branch pushes and PR creation so the resulting PR triggers normal CI. The token needs access to this repository and **Contents: write** and **Pull requests: write** permissions (and any required organization approval). Workflow `permissions:` does not grant permissions to a personal access token. If PR creation fails, correct the token's permissions or replace the repository secret, then inspect existing PRs/branches before rerunning. Never share the token value. Switching to `GITHUB_TOKEN` also requires allowing Actions-created PRs in repository settings and handling its suppression of automatic CI triggers; it is not a drop-in permission fix.
+
+To build the standard library model again for the library as it is, after a change of
+the model's schema or of the parser, without replacing the library:
+
+```bash
+make library-model                        # from the recorded release's XMI, downloaded
+make library-model XMI=<dir>              # from a release's sysml.library.xmi/ directory
+make library-model KEEP_CACHE=1           # keep the downloaded XMI
+```
+
+The elaborated standard library model is checked against the element IDs in the XMI reference files; any XMI construct the generator does not handle stops it, named, and leaves the model as it was.
 
 ## Technology Stack
 

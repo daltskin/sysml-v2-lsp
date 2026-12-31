@@ -299,7 +299,7 @@ export function handlePreview(
     }
 
     // Generate the Mermaid diagram
-    const mermaid = generateMermaidDiagram(renderSymbols, allSymbols, opts.diagramType);
+    const mermaid = generateMermaidDiagram(renderSymbols, allSymbols, opts.diagramType, (owner, flow) => ctx.symbolTable.elementPathsAtFlowEnds(owner, flow));
 
     const result: PreviewResult = {
         diagram: mermaid.diagram,

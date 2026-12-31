@@ -2,11 +2,11 @@ import { TextDocument } from 'vscode-languageserver-textdocument';
 import {
     DocumentLink,
     DocumentLinkParams,
+    Position,
     Range,
     TextDocuments,
 } from 'vscode-languageserver/node';
 import { DocumentManager } from '../documentManager.js';
-import { resolveLibraryPackage } from '../library/libraryIndex.js';
 import { readQualifiedNameAt, scanQualifiedNames, splitQualifiedName } from '../utils/identUtils.js';
 
 /**
@@ -78,7 +78,7 @@ export class DocumentLinkProvider {
 
             // Strip trailing ::* for lookup
             const lookupName = stripTrailingWildcard(imp.importPath);
-            const target = this.resolveImportTarget(lookupName, symbolTable);
+            const target = this.resolveImportTarget(lookupName, symbolTable, uri, startPos);
 
             if (target) {
                 links.push({
@@ -98,7 +98,14 @@ export class DocumentLinkProvider {
         return links;
     }
 
-    private resolveImportTarget(qualifiedName: string, symbolTable: ReturnType<DocumentManager['getWorkspaceSymbolTable']>): { uri: string } | undefined {
+    /**
+     * The document of the element an import at `position` of `uri` imports: by its qualified name in the
+     * workspace, else by the name's first segment, else as the import's target resolves from the namespace
+     * the import is written in (SysML 7.5.3), a standard library element's document among them.
+     */
+    private resolveImportTarget(
+        qualifiedName: string, symbolTable: ReturnType<DocumentManager['getWorkspaceSymbolTable']>, uri: string, position: Position,
+    ): { uri: string } | undefined {
         // Try exact qualified name first
         const exact = symbolTable.getSymbol(qualifiedName);
         if (exact) return { uri: exact.uri };
@@ -108,10 +115,10 @@ export class DocumentLinkProvider {
         const matches = symbolTable.findByName(firstSegment);
         if (matches.length > 0) return { uri: matches[0].uri };
 
-        // Fall back to the standard library index
-        const libUri = resolveLibraryPackage(qualifiedName);
-        if (libUri) return { uri: libUri };
-
-        return undefined;
+        const namespace = symbolTable.findSymbolAtPosition(uri, position.line, position.character);
+        const segments = symbolTable.getResolver().resolveSegmentsIn(
+            namespace, splitQualifiedName(qualifiedName), symbolTable.getIndexes(), undefined, 'import');
+        const target = segments[segments.length - 1]?.symbol;
+        return target ? { uri: target.uri } : undefined;
     }
 }

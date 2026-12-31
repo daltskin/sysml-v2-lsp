@@ -1,13 +1,13 @@
 import { Diagnostic, DiagnosticSeverity, Position, Range } from 'vscode-languageserver/node';
 import { DocumentManager } from '../documentManager.js';
 import { languageOf } from '../language/languages.js';
-import { getLibraryPackageNames, resolveLibraryType } from '../library/libraryIndex.js';
-import { NamespaceResolver, SymbolIndexes, buildSymbolIndexes, clashNamesOf, describeConflictingDeclarations, findConflicts, otherDeclarations, ownerOf } from '../symbols/namespaceResolver.js';
-import { KerMLElementKind, SysMLSymbol, ambiguityLabel, clashRange, displayName, isAnonymous, isDefinition, isKerMLClassifier, isKerMLFeature, isUsage, memberNamesOf, nameText, SysMLElementKind, verifyingCaseOf } from '../symbols/sysmlElements.js';
-import { describeNamingIssue, describeUnresolvedNamingRedefinition, NamingIssue, SymbolTable } from '../symbols/symbolTable.js';
-import { occurrenceOf, resolveTypeName } from '../symbols/typeResolution.js';
+import { NamespaceResolver, SymbolIndexes, buildSymbolIndexes, clashNamesOf, describeAliasIssue, describeConflictingDeclarations, findConflicts, memberKindOf, otherDeclarations, ownerOf } from '../symbols/namespaceResolver.js';
+import { conformsTo, KerMLElementKind, SysMLSymbol, ambiguityLabel, clashRange, displayName, isAnonymous, isDefinition, isKerMLClassifier, isKerMLFeature, isMetadataContent, isUsage, memberNamesOf, nameText, SysMLElementKind, verifyingCaseOf } from '../symbols/sysmlElements.js';
+import { describeNamingIssue, describeResultDirectionIssue, describeUnresolvedNamingRedefinition, NamingIssue, SymbolTable } from '../symbols/symbolTable.js';
+import { occurrenceOf, resolveTypeName, unresolvedWrittenTargets } from '../symbols/typeResolution.js';
 import { escapedName, scanFeaturePaths, splitQualifiedName } from '../utils/identUtils.js';
 import { SYSML_RESERVED_KEYWORDS } from '../utils/sysmlKeywords.js';
+import { THEN_WITHOUT_SOURCE_CODE, THEN_WITHOUT_SOURCE_MESSAGE } from '../parser/thenShorthand.js';
 import { VERIFY_OUTSIDE_OBJECTIVE_CODE, VERIFY_OUTSIDE_OBJECTIVE_MESSAGE } from '../parser/verifyPlacement.js';
 
 const CONSTRAINT_KEYWORDS = new Set([
@@ -61,9 +61,6 @@ function isKerMLSpecializingType(kind: SysMLElementKind | KerMLElementKind): boo
  * - Mandatory features with unresolved types
  */
 export class SemanticValidator {
-    /** Cached library package names — never changes after init. */
-    private libraryNamesCache?: Set<string>;
-
     /**
      * Namespace/import-aware name resolution (§7.5): the workspace symbol table's
      * resolver while `validate` runs, shared with every other consumer of its
@@ -110,11 +107,6 @@ export class SemanticValidator {
 
         const allSymbols = symbolTable.getAllSymbols();
 
-        // Library names never change after server init — cache permanently.
-        if (!this.libraryNamesCache) {
-            this.libraryNamesCache = new Set(getLibraryPackageNames());
-        }
-        const libraryNames = this.libraryNamesCache;
 
         const text = this.documentManager.getText(uri) ?? '';
         // The workspace table's indexes and resolver, shared with every other consumer of them.
@@ -125,10 +117,12 @@ export class SemanticValidator {
 
         for (const symbol of symbols) {
             diagnostics.push(
-                ...this.checkUnresolvedType(symbol, indexes, libraryNames),
+                ...this.checkUnresolvedType(symbol, indexes, symbolTable),
+                ...this.checkMetadataUsageType(symbol, indexes),
                 ...this.checkInvalidMultiplicity(symbol),
+                ...this.checkResultDirection(symbol),
                 ...this.checkEmptyEnum(symbol, symbols),
-                ...this.checkNamingConvention(symbol),
+                ...this.checkNamingConvention(symbol, indexes),
                 ...this.checkMissingDocumentation(symbol),
             );
         }
@@ -146,6 +140,8 @@ export class SemanticValidator {
         diagnostics.push(...this.checkUnverifiedRequirements(symbols, indexes));
         diagnostics.push(...this.checkSatisfyWithoutAssert(symbols));
         diagnostics.push(...this.checkVerifyPlacement(symbols));
+        diagnostics.push(...this.checkSuccessionSources(symbols));
+        diagnostics.push(...this.checkVariantOwners(symbols));
         diagnostics.push(...this.checkUnresolvedRequirements(symbols, symbolTable));
         diagnostics.push(...this.checkViewpointSatisfaction(symbols, indexes));
 
@@ -163,13 +159,13 @@ export class SemanticValidator {
     private checkUnresolvedType(
         symbol: SysMLSymbol,
         indexes: SymbolIndexes,
-        libraryNames: Set<string>,
+        symbolTable: SymbolTable | undefined,
     ): Diagnostic[] {
         // Every typing of a usage is checked (SysML 7.6.3, 8.2.2.6.5), as the `sysml/model` diagnostics do.
         const diagnostics: Diagnostic[] = [];
         for (const [index, written] of symbol.typeNames.entries()) {
             const { resolved, strippedTypeName: typeName, conjugatedBase, ambiguousBase } =
-                resolveTypeName(written, symbol, this.namespaceResolver, indexes, libraryNames, occurrenceOf(symbol.typeNames, index));
+                resolveTypeName(written, symbol, this.namespaceResolver, indexes, occurrenceOf(symbol.typeNames, index));
             if (resolved) continue;
 
             const isMandatory = symbol.multiplicityRange &&
@@ -194,6 +190,58 @@ export class SemanticValidator {
                 message,
                 source: 'sysml',
                 code: 'unresolved-type',
+                data: { typeName, elementName: nameText(symbol), symbolId: symbol.symbolId },
+            });
+        }
+        // The targets written with a keyword and qualified, after `$::` or after an alias's `for`, which `typeNames` lacks.
+        for (const typeName of unresolvedWrittenTargets(symbol, symbolTable, this.namespaceResolver, indexes)) {
+            diagnostics.push({
+                severity: DiagnosticSeverity.Warning,
+                range: symbol.selectionRange,
+                message: `Type '${typeName}' is not defined in the current document or standard library`,
+                source: 'sysml',
+                code: 'unresolved-type',
+                data: { typeName, elementName: nameText(symbol), symbolId: symbol.symbolId },
+            });
+        }
+        // An alias for an ambiguous name, on a circle of aliases or at the start of too long a chain of them is not resolved.
+        const aliasIssue = describeAliasIssue(symbol, this.namespaceResolver.aliasedElementOf(symbol, indexes));
+        if (aliasIssue) {
+            diagnostics.push({
+                ...aliasIssue,
+                severity: DiagnosticSeverity.Warning,
+                range: symbol.selectionRange,
+                source: 'sysml',
+                data: { elementName: nameText(symbol), symbolId: symbol.symbolId },
+            });
+        }
+        return diagnostics;
+    }
+
+    /**
+     * Rule: A metadata usage is typed by a metadata definition (SysML 8.3.27.3 MetadataUsage: its type is a
+     * Metaclass, which a metadata definition is). A name that resolves to another kind of element, a package included,
+     * is an error; one that does not resolve is `unresolved-type`'s.
+     */
+    private checkMetadataUsageType(symbol: SysMLSymbol, indexes: SymbolIndexes): Diagnostic[] {
+        if (symbol.kind !== SysMLElementKind.MetadataUsage) return [];
+        const diagnostics: Diagnostic[] = [];
+        for (const specialization of symbol.ownedSpecializations ?? []) {
+            if (specialization.kind !== 'typing') continue;
+            const relationship = indexes.registry.relationshipOf(specialization);
+            if (!relationship) continue;
+            const { targetId } = this.namespaceResolver.resolveTarget(relationship, indexes);
+            const target = targetId === undefined
+                ? this.namespaceResolver.packageNamedAsType(relationship, symbol, indexes)
+                : indexes.registry.getElement(targetId);
+            if (!target || conformsTo(target.kind, KerMLElementKind.Metaclass)) continue;
+            const typeName = relationship.target;
+            diagnostics.push({
+                severity: DiagnosticSeverity.Error,
+                range: symbol.selectionRange,
+                message: `Type '${typeName}' is not a metadata definition: a metadata usage is typed by a metadata definition`,
+                source: 'sysml',
+                code: 'invalid-metadata-type',
                 data: { typeName, elementName: nameText(symbol), symbolId: symbol.symbolId },
             });
         }
@@ -236,6 +284,25 @@ export class SemanticValidator {
     }
 
     /**
+     * Rule: Direction of a result parameter.
+     *
+     * A result parameter must have the direction its membership requires, `out` (KerML 8.3.4.6.4,
+     * 8.3.4.7.8), though the grammar accepts any (SysML 8.2.2.19 `ReturnParameterMember`, KerML
+     * 8.2.5.7.1 `ReturnFeatureMember`). Reported on the direction keyword.
+     * Examples of invalid: `return in r`, `return inout r`
+     */
+    private checkResultDirection(symbol: SysMLSymbol): Diagnostic[] {
+        const issue = describeResultDirectionIssue(symbol);
+        if (!issue) return [];
+        return [{
+            severity: DiagnosticSeverity.Error,
+            source: 'sysml',
+            ...issue,
+            data: { symbolId: symbol.symbolId },
+        }];
+    }
+
+    /**
      * Rule: Empty enumeration definition.
      *
      * An enum def with no enum values is likely incomplete.
@@ -269,7 +336,7 @@ export class SemanticValidator {
      * Rule: Naming convention.
      * Definitions should use PascalCase, usages should use camelCase.
      */
-    private checkNamingConvention(symbol: SysMLSymbol): Diagnostic[] {
+    private checkNamingConvention(symbol: SysMLSymbol, indexes: SymbolIndexes): Diagnostic[] {
         if (!symbol.name) return [];
         // Skip non-identifiable kinds
         if (
@@ -294,7 +361,7 @@ export class SemanticValidator {
                     data: { name: symbol.name, convention: 'PascalCase', symbolId: symbol.symbolId },
                 }];
             }
-        } else if (isUsage(symbol.kind)) {
+        } else if (isUsage(symbol.kind) && !isMetadataContent(symbol, id => indexes.byId.get(id))) {
             // Usages should be camelCase (first letter lowercase); the convention
             // is for SysML's definitions and usages only, not KerML's types.
             const ch = symbol.name[0];
@@ -422,14 +489,16 @@ export class SemanticValidator {
 
         for (const symbol of symbolsInUri) {
             diagnostics.push(
-                ...instance.checkUnresolvedType(symbol, indexes, new Set()),
+                ...instance.checkUnresolvedType(symbol, indexes, opts?.symbolTable),
+                ...instance.checkMetadataUsageType(symbol, indexes),
                 ...instance.checkInvalidMultiplicity(symbol),
+                ...instance.checkResultDirection(symbol),
                 ...instance.checkEmptyEnum(symbol, symbolsInUri),
             );
 
             if (includeStyleRules) {
                 diagnostics.push(
-                    ...instance.checkNamingConvention(symbol),
+                    ...instance.checkNamingConvention(symbol, indexes),
                     ...instance.checkMissingDocumentation(symbol),
                 );
             }
@@ -448,6 +517,8 @@ export class SemanticValidator {
         diagnostics.push(...instance.checkUnverifiedRequirements(allSymbols, indexes, staticContext));
         diagnostics.push(...instance.checkSatisfyWithoutAssert(symbolsInUri));
         diagnostics.push(...instance.checkVerifyPlacement(symbolsInUri));
+        diagnostics.push(...instance.checkSuccessionSources(symbolsInUri));
+        diagnostics.push(...instance.checkVariantOwners(symbolsInUri));
         diagnostics.push(...instance.checkUnresolvedRequirements(symbolsInUri, opts?.symbolTable));
 
         if (opts?.text && opts.uri) {
@@ -469,15 +540,8 @@ export class SemanticValidator {
         const diagnostics: Diagnostic[] = [];
 
         for (const def of symbolsInUri) {
-            let cycle: string[] | undefined;
-            if (isKerMLSpecializingType(def.kind)) {
-                cycle = this.classifierCycle(def, indexes);
-            } else if (isDefinition(def.kind) && def.typeNames.length > 0) {
-                const visited = new Set<string>();
-                // A specialization written with either of its names closes the cycle.
-                for (const name of memberNamesOf(def)) visited.add(name);
-                cycle = this.followSpecializationChain(isAnonymous(def) ? '' : escapedName(nameText(def), SYSML_RESERVED_KEYWORDS), def.typeNames, visited, indexes);
-            }
+            // By element, so also through an alias or a qualified name.
+            const cycle = isKerMLSpecializingType(def.kind) || isDefinition(def.kind) ? this.classifierCycle(def, indexes) : undefined;
             if (cycle) {
                 diagnostics.push({
                     severity: DiagnosticSeverity.Warning,
@@ -493,63 +557,36 @@ export class SemanticValidator {
     }
 
     /**
-     * The names on a cycle of specializations from the KerML classifier or type `origin`
+     * The names on a cycle of specializations from the definition, KerML classifier or type `origin`
      * back to it, through the generals its specializations resolve to (KerML
      * 7.3.2.3), those declared on their own included (`allGeneralsOf`);
      * undefined when no path returns to `origin` itself.
      */
     private classifierCycle(origin: SysMLSymbol, indexes: SymbolIndexes): string[] | undefined {
-        const path: SysMLSymbol[] = [origin];
-        const onPath = new Set<SysMLSymbol>(path);
-        // A general explored without reaching `origin` never reaches it.
-        const explored = new Set<SysMLSymbol>();
-        const walk = (current: SysMLSymbol): SysMLSymbol[] | undefined => {
-            for (const general of this.namespaceResolver.allGeneralsOf(current, indexes)) {
-                if (general === origin) return [...path];
-                if (onPath.has(general) || explored.has(general) || !(isClassifierKind(general.kind) || general.kind === KerMLElementKind.Type)) continue;
-                path.push(general);
-                onPath.add(general);
-                const cycle = walk(general);
-                if (cycle) return cycle;
+        const { standardLibrary } = indexes.registry;
+        const isWalked = (type: SysMLSymbol) => (isClassifierKind(type.kind) || isDefinition(type.kind) || type.kind === KerMLElementKind.Type)
+            // A standard library type specializes no workspace type.
+            && !standardLibrary?.isLibrarySymbol(type);
+        // The types from `origin` to the one being walked, each with its generals still to walk.
+        const path = [{ type: origin, generals: this.namespaceResolver.allGeneralsOf(origin, indexes).values() }];
+        // A type seen before is on the path, or was explored without reaching `origin` and never reaches it.
+        const seen = new Set<SysMLSymbol>([origin]);
+        let cyclic = false;
+        while (path.length > 0 && !cyclic) {
+            const { done, value: general } = path[path.length - 1].generals.next();
+            if (done) {
                 path.pop();
-                onPath.delete(general);
-                explored.add(general);
+            } else if (general === origin) {
+                cyclic = true;
+            } else if (!seen.has(general) && isWalked(general)) {
+                seen.add(general);
+                path.push({ type: general, generals: this.namespaceResolver.allGeneralsOf(general, indexes).values() });
             }
-            return undefined;
-        };
+        }
+        if (!cyclic) return undefined;
         // Names are written as `origin`'s document writes them: `part` is a name in KerML.
         const reserved = (this.documentManager?.getLanguage(origin.uri) ?? languageOf(origin.uri)).reservedKeywords;
-        return walk(origin)?.map(symbol => isAnonymous(symbol) ? displayName(symbol) : escapedName(nameText(symbol), reserved));
-    }
-
-    /**
-     * Walk the specialization chain from a set of type names and detect if any
-     * path leads back to a name already in the visited set.
-     */
-    private followSpecializationChain(
-        originName: string,
-        typeNames: string[],
-        visited: Set<string>,
-        indexes: SymbolIndexes,
-    ): string[] | undefined {
-        for (const tn of typeNames) {
-            if (visited.has(tn)) {
-                // Found a cycle — reconstruct the path for the message
-                return [...visited];
-            }
-            // Look up the definition for this type name
-            const candidates = indexes.definitionsByName.get(tn);
-            if (!candidates || candidates.length === 0) continue;
-
-            const target = candidates[0];
-            if (target.typeNames.length === 0) continue;
-
-            visited.add(tn);
-            const cycle = this.followSpecializationChain(originName, target.typeNames, visited, indexes);
-            if (cycle) return cycle;
-            visited.delete(tn);
-        }
-        return undefined;
+        return path.map(({ type: symbol }) => isAnonymous(symbol) ? displayName(symbol) : escapedName(nameText(symbol), reserved));
     }
 
     /**
@@ -681,6 +718,44 @@ export class SemanticValidator {
                 source: 'sysml',
                 code: VERIFY_OUTSIDE_OBJECTIVE_CODE,
                 data: { uri: s.uri },
+            }));
+    }
+
+    /**
+     * The source of a `then` is the nearest occurrence usage before it in its body (SysML 7.13.5, 7.17.4): one with
+     * none before it is reported as an error.
+     */
+    private checkSuccessionSources(symbolsInUri: SysMLSymbol[]): Diagnostic[] {
+        return symbolsInUri
+            .filter(s => s.lacksSource)
+            .map(s => ({
+                severity: DiagnosticSeverity.Error,
+                range: s.selectionRange,
+                message: THEN_WITHOUT_SOURCE_MESSAGE,
+                source: 'sysml',
+                code: THEN_WITHOUT_SOURCE_CODE,
+                data: { uri: s.uri, symbolId: s.symbolId },
+            }));
+    }
+
+    /**
+     * A variant must be a member of a variation (SysML 7.6.7, 8.3.6.5 `validateVariantMembershipOwningNamespace`): a
+     * definition or usage declared with `variation`.
+     */
+    private checkVariantOwners(symbolsInUri: SysMLSymbol[]): Diagnostic[] {
+        const byId = new Map(symbolsInUri.map(s => [s.symbolId, s]));
+        return symbolsInUri
+            .filter(s => {
+                const owner = s.isVariant && s.parentId !== undefined ? byId.get(s.parentId) : undefined;
+                return owner !== undefined && !owner.prefixKeywords?.includes('variation');
+            })
+            .map(s => ({
+                severity: DiagnosticSeverity.Error,
+                range: s.selectionRange,
+                message: "A variant must be a member of a variation: declare its owner with 'variation' (SysML 7.6.7, 8.3.6.5)",
+                source: 'sysml',
+                code: 'variant-outside-variation',
+                data: { uri: s.uri, symbolId: s.symbolId },
             }));
     }
 
@@ -1125,6 +1200,9 @@ export class SemanticValidator {
         if (!text) return [];
         const diagnostics: Diagnostic[] = [];
         const blocks = this.extractConstraintBlocks(text);
+        // A reserved word of the document's language is never a reference (`in` of a parameter, `istype`).
+        // `validateSymbols` checks without a document manager: then the language of the URI's extension.
+        const reserved = (this.documentManager?.getLanguage(uri) ?? languageOf(uri)).reservedKeywords;
 
         for (const b of blocks) {
             if (this.hasDocumentationOnlyConstraintBody(b.body)) {
@@ -1152,7 +1230,7 @@ export class SemanticValidator {
 
             for (const reference of scanFeaturePaths(b.body)) {
                 const expr = reference.name;
-                if (this.isConstraintKeyword(expr)) continue;
+                if (this.isConstraintKeyword(expr) || reserved.has(expr)) continue;
                 if (/^\d/.test(expr)) continue;
 
                 const path = [...reference.parts];
@@ -1160,13 +1238,13 @@ export class SemanticValidator {
                 if (ok) continue;
 
                 // For single-segment identifiers (no dots), check if the name
-                // resolves in the broader scope: workspace symbols (covers
-                // imports) or standard library types (covers wildcard imports
-                // like `import USCustomaryUnits::*`).
+                // resolves in the broader scope: workspace symbols, or a name
+                // visible from the constraint's scope, a standard library element
+                // through an import (`import USCustomaryUnits::*`) among them.
                 if (path.length === 1) {
                     const root = path[0];
                     if (indexes.byName.has(root) ||
-                        resolveLibraryType(root) !== undefined) {
+                        this.namespaceResolver.resolveNameIn(parent, root, indexes) !== undefined) {
                         continue;
                     }
                 }
@@ -1522,7 +1600,7 @@ export class SemanticValidator {
         const diagnostics: Diagnostic[] = [];
         // The names each declaration is ambiguous on, by symbol ID: the registry's symbols are not the document's objects.
         const ambiguousNames = new Map<string, Set<string>>();
-        for (const [declaration, conflict] of findConflicts(indexes)) {
+        for (const [declaration, conflict] of findConflicts(indexes, this.namespaceResolver)) {
             ambiguousNames.set(declaration.symbolId, new Set([...conflict.declarationsByName.keys()]));
         }
         const siblingsByScope = new Map<string, SysMLSymbol[]>();
@@ -1538,8 +1616,9 @@ export class SemanticValidator {
             // By each name it is known by: `<A> X` and `<A> Y` both declare `A`.
             for (const name of memberNamesOf(symbol)) {
                 const sharing = siblings.filter(s => memberNamesOf(s).includes(name));
-                if (new Set(sharing.map(s => s.kind)).size < 2) continue;
-                if (ambiguousNames.get(symbol.symbolId)?.has(name)) continue;
+                if (sharing.length < 2 || ambiguousNames.get(symbol.symbolId)?.has(name)) continue;
+                // An alias has the kind of the element it is for, or its own kind.
+                if (new Set(sharing.flatMap(s => [s.kind, memberKindOf(s, indexes, this.namespaceResolver)])).size < 2) continue;
                 diagnostics.push({
                     severity: DiagnosticSeverity.Warning,
                     range: clashRange(symbol, name),
@@ -1569,7 +1648,7 @@ export class SemanticValidator {
      */
     private checkAmbiguousNamespaceName(symbols: SysMLSymbol[], indexes: SymbolIndexes): Diagnostic[] {
         const diagnostics: Diagnostic[] = [];
-        const conflicts = findConflicts(indexes);
+        const conflicts = findConflicts(indexes, this.namespaceResolver);
         if (conflicts.size === 0) return diagnostics;
 
         for (const symbol of symbols) {

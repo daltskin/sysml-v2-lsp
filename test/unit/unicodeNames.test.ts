@@ -275,7 +275,7 @@ describe('SysML unrestricted names (7.2.2 and KerML 8.2.2.3)', () => {
     private import '\u5e93\u{1f680}'::*;
     part used : '\u5e93\u{1f680}'::${name};
     // ${name}
-    attribute message : String = "${name}";
+    attribute message : ScalarValues::String = "${name}";
 }
 package Other { part def ${name}; part other : ${name}; }`;
         const doc = TextDocument.create('file:///app.sysml', 'sysml', 1, text);

@@ -109,6 +109,13 @@ export const SysMLElementKind = {
     JoinNode: kindOf('join', 'JoinNode', 'usage', ['ControlNode']),
     MergeNode: kindOf('merge', 'MergeNode', 'usage', ['ControlNode']),
     DecisionNode: kindOf('decide', 'DecisionNode', 'usage', ['ControlNode']),
+    AcceptActionUsage: kindOf('accept', 'AcceptActionUsage', 'usage', ['ActionUsage']),
+    SendActionUsage: kindOf('send', 'SendActionUsage', 'usage', ['ActionUsage']),
+    AssignmentActionUsage: kindOf('assign', 'AssignmentActionUsage', 'usage', ['ActionUsage']),
+    TerminateActionUsage: kindOf('terminate', 'TerminateActionUsage', 'usage', ['ActionUsage']),
+    IfActionUsage: kindOf('if', 'IfActionUsage', 'usage', ['ActionUsage']),
+    WhileLoopActionUsage: kindOf('while', 'WhileLoopActionUsage', 'usage', ['LoopActionUsage']),
+    ForLoopActionUsage: kindOf('for', 'ForLoopActionUsage', 'usage', ['LoopActionUsage']),
     StateDef: kindOf('state def', 'StateDefinition', 'definition', ['ActionDefinition']),
     StateUsage: kindOf('state', 'StateUsage', 'usage', ['ActionUsage']),
     ExhibitStateUsage: kindOf('exhibit state', 'ExhibitStateUsage', 'usage', ['PerformActionUsage', 'StateUsage']),
@@ -147,6 +154,7 @@ export const SysMLElementKind = {
     EventOccurrenceUsage: kindOf('event occurrence', 'EventOccurrenceUsage', 'usage', ['OccurrenceUsage']),
     RefUsage: kindOf('ref', 'ReferenceUsage', 'usage', ['Usage']),
     MetadataDef: kindOf('metadata def', 'MetadataDefinition', 'definition', ['ItemDefinition', 'Metaclass']),
+    MetadataUsage: kindOf('metadata', 'MetadataUsage', 'usage', ['ItemUsage', 'MetadataFeature']),
     RenderingDef: kindOf('rendering def', 'RenderingDefinition', 'definition', ['PartDefinition']),
     RenderingUsage: kindOf('rendering', 'RenderingUsage', 'usage', ['PartUsage']),
     CaseDef: kindOf('case def', 'CaseDefinition', 'definition', ['CalculationDefinition']),
@@ -159,6 +167,16 @@ export const SysMLElementKind = {
 
 /** A SysML element kind. */
 export type SysMLElementKind = (typeof SysMLElementKind)[keyof typeof SysMLElementKind];
+
+/** A succession among an action's body items, by the names of its ends (`SysMLSymbol.controlFlows`). */
+export interface ControlFlow {
+    source: string;
+    target: string;
+    guard?: string;
+    branch?: boolean;
+    sourceChain?: ReferenceChain;
+    targetChain?: ReferenceChain;
+}
 
 /**
  * A symbol entry in the symbol table: an element of a KerML or a SysML
@@ -209,6 +227,8 @@ export interface SysMLSymbol {
      * element whose ends are not written as end members (a succession shorthand, a bare `then`).
      */
     endPaths?: WrittenReferenceChain[];
+    /** Whether this is the succession of a `then` with no occurrence usage before it in its body (SysML 7.13.5, 7.17.4). */
+    lacksSource?: boolean;
     /**
      * The symbol's ID: a version 5 UUID derived from the project ID and the
      * element's name, or, without one, its declaration (see `RegistryIds`). The
@@ -232,6 +252,8 @@ export interface SysMLSymbol {
      * 8.3.4.13.3), though reported with the kind `Package`.
      */
     isLibraryPackage?: boolean;
+    /** For a library package: whether it is one of the standard library, `standard library package` (SysML 8.2.2.5). */
+    isStandardLibraryPackage?: boolean;
     /**
      * The fully qualified name (e.g., "VehicleModel::Chassis::wheel"); undefined
      * for an element without one (KerML): an anonymous element, or any member of one.
@@ -287,16 +309,26 @@ export interface SysMLSymbol {
      */
     featureValue?: { expression: string; isDefault: boolean; isInitial: boolean };
     /**
+     * The result expression that ends the element's own body, as written, with whitespace and notes
+     * between its parts as one space: the condition of a constraint, the result of a calculation,
+     * case or KerML function or expression (SysML 8.2.2.19, 8.2.2.20, 8.2.2.22, KerML 8.2.5.7.1
+     * `ResultExpressionMember`).
+     */
+    resultExpression?: string;
+    /**
      * Keywords of the element's own prefix and multiplicity part, in written
      * order (`in`, `abstract`, `constant`, `ref`, `end`, `ordered`, ...).
      */
     prefixKeywords?: string[];
     /**
      * True for a result parameter: the usage owned by a `ReturnParameterMember`
-     * (SysML 8.2.2.19, also in a case body, 7.23.2), whose direction is `out`
+     * (SysML 8.2.2.19, also in a case body, 7.23.2), or the feature owned by a
+     * `ReturnFeatureMember` (KerML 8.2.5.7.1), whose direction is `out`
      * (KerML 8.3.4.7.8).
      */
     isReturn?: boolean;
+    /** The direction keyword written in a result parameter's own prefix (`return in r`), and where; absent if none is. */
+    resultDirection?: { readonly keyword: string; readonly range: Range };
     /**
      * The specializations of the element's own declaration, one per target in
      * written order: a usage's typings, subsettings, reference and cross
@@ -319,14 +351,26 @@ export interface SysMLSymbol {
     flowEndPaths?: { source?: WrittenReferenceChain; target?: WrittenReferenceChain };
     /**
      * The requirement a satisfy requirement usage satisfies, and its `by` subject, as written
-     * (SysML 8.2.2.20, 7.21.4): the typing of its declaration, or its shorthand reference.
+     * (SysML 8.2.2.21.2, 7.21.4): the typing of its declaration, or its shorthand reference.
      */
-    satisfaction?: { requirement?: string; subject?: string; subjectPath?: string[]; subjectChain?: ReferenceChain; negated?: boolean; asserted?: boolean };
+    satisfaction?: { requirement?: string; subject?: string; subjectPath?: string[]; subjectChain?: ReferenceChain; asserted?: boolean };
+    /**
+     * True for an assert constraint usage or a satisfy requirement usage declared with `not`
+     * (SysML 7.20.3, 7.21.4), and a KerML invariant declared with `false` (KerML 8.2.5.7.4):
+     * it asserts that its constraint is false (KerML 8.3.4.7.5 `Invariant::isNegated`).
+     */
+    isNegated?: boolean;
     /**
      * The requirement a verify requirement usage verifies (SysML 7.24.2, 8.2.2.21): the typing of its
      * declaration (`verify requirement q : Q`), or its shorthand reference (`verify Q;`), as written.
      */
     verification?: { requirement?: string };
+    /**
+     * The elements a metadata usage names after `about`, as written, each a reference to resolve
+     * (`annotatedElementIdsOf`); undefined without an `about` clause, the usage then annotating its owner
+     * (SysML 7.27.2, 8.2.2.27 MetadataUsage; KerML 8.2.3.3 Annotation).
+     */
+    annotatedElements?: ReferenceChain[];
     /**
      * For an assumed or required constraint usage of a requirement (SysML 8.3.21.6, 8.3.21.7): whether
      * the membership is an `assumption` (`assume`) or a `requirement` (`require`).
@@ -335,9 +379,13 @@ export interface SysMLSymbol {
     /** Accepter text used to trigger a transition usage. */
     transitionTrigger?: string;
     /** The successions among an action's body items; `branch` is a guarded or an `else` one, a branch of a decision. */
-    controlFlows?: { source: string; target: string; guard?: string; branch?: boolean; sourceChain?: ReferenceChain; targetChain?: ReferenceChain }[];
-    /** The shorthand successions among an action's own body items, as source and target, for its start and done flows (SysML 7.17.4). */
-    chainedFlows?: { source: string; target: string; targetChain?: ReferenceChain }[];
+    controlFlows?: ControlFlow[];
+    /** For an action node, the name its flows refer to it by: its own, else its keyword (`accept`, `merge`, SysML 7.17.3). */
+    nodeName?: string;
+    /** Whether a terminate action names no occurrence to end, so it ends the action that holds it (SysML 7.17.10, 8.3.17.16). */
+    terminatesOwner?: boolean;
+    /** Whether a usage is declared with `variant` (SysML 7.6.7, 8.3.6.5). */
+    isVariant?: boolean;
     /** Owner's `symbolId`; unset for an element owned by no other (a root package). */
     parentId?: string;
     /** Child symbol qualified names */
@@ -530,6 +578,8 @@ export function clashLabel(symbol: SysMLSymbol, name: string): string {
  * workspace symbols, hierarchies, messages): its short name and name as
  * declared, as the graphical name compartment shows them (8.2.3, Table 4:
  * `<PD2> PartDef2`, `<PD3>`); for an anonymous
+ * metadata usage `@` and its metadata definition, however it is written and
+ * without its `about` list (SysML 8.2.2.27); for another anonymous
  * element its declaration without a name, as the standard's graphical
  * notation shows it (8.2.3.6) -- its specialization part (`: Engine`); else
  * what it connects: a transition's states, a flow's source and target, or a
@@ -539,6 +589,10 @@ export function clashLabel(symbol: SysMLSymbol, name: string): string {
 export function displayName(symbol: SysMLSymbol): string {
     if (symbol.shortName) return symbol.name ? `<${symbol.shortName}> ${symbol.name}` : `<${symbol.shortName}>`;
     if (symbol.name) return symbol.name;
+    if (symbol.kind === SysMLElementKind.MetadataUsage) {
+        const typing = symbol.ownedSpecializations?.find(specialization => specialization.kind === 'typing');
+        if (typing) return `@${typing.target}`;
+    }
     if (symbol.specialization) return symbol.specialization;
     if (symbol.source && symbol.target) return `${symbol.source}→${symbol.target}`;
     const flow = symbol.flowDetails;
@@ -650,6 +704,7 @@ const ABSTRACT_GENERALS: ReadonlyMap<string, readonly string[]> = new Map([
     ['Usage', ['Feature']],                       // SysML 8.3.6.4
     ['ConnectorAsUsage', ['Connector', 'Usage']], // SysML 8.3.13.5
     ['ControlNode', ['ActionUsage']],             // SysML 8.3.17.6
+    ['LoopActionUsage', ['ActionUsage']],         // SysML 8.3.17.12
     // KerML 8.3.4.4.3. A connection definition lists it as a general class (SysML 8.3.13.3), so the walk
     // from it reaches `Association`. Its `Structure` general is also reached through `PartDefinition`, so
     // for the clashes checked today it changes no answer; it is kept so the table matches the spec's generals.
@@ -688,6 +743,44 @@ export function conformsTo(kind: SysMLElementKind | KerMLElementKind, general: S
 }
 
 /**
+ * Whether a usage of a kind is a step of an action (SysML 7.17.1): an action usage of any kind, but not a transition, a
+ * flow or a message, which order or relate steps (SysML 7.16.1, 7.18.3).
+ */
+export function isActionStep(kind: SysMLElementKind | KerMLElementKind): boolean {
+    return conformsTo(kind, SysMLElementKind.ActionUsage) && kind !== SysMLElementKind.TransitionUsage && !conformsTo(kind, SysMLElementKind.FlowUsage);
+}
+
+const CONTROL_NODES: ReadonlySet<SysMLElementKind | KerMLElementKind> = new Set([
+    SysMLElementKind.MergeNode, SysMLElementKind.DecisionNode, SysMLElementKind.JoinNode, SysMLElementKind.ForkNode,
+]);
+
+/** Whether a kind is a control node (SysML 7.17.3): a merge, decision, join or fork node. */
+export function isControlNode(kind: SysMLElementKind | KerMLElementKind): boolean {
+    return CONTROL_NODES.has(kind);
+}
+
+const ACTION_NODES: ReadonlySet<SysMLElementKind | KerMLElementKind> = new Set([
+    ...CONTROL_NODES,
+    SysMLElementKind.SendActionUsage, SysMLElementKind.AcceptActionUsage, SysMLElementKind.AssignmentActionUsage,
+    SysMLElementKind.TerminateActionUsage, SysMLElementKind.IfActionUsage, SysMLElementKind.WhileLoopActionUsage,
+    SysMLElementKind.ForLoopActionUsage,
+]);
+
+/** Whether a kind is an action node with a keyword of its own (SysML 8.2.2.17.2 `ActionNode`): a control, send, accept, ... node. */
+export function isActionNode(kind: SysMLElementKind | KerMLElementKind): boolean {
+    return ACTION_NODES.has(kind);
+}
+
+const STATES: ReadonlySet<SysMLElementKind | KerMLElementKind> = new Set([
+    SysMLElementKind.StateDef, SysMLElementKind.StateUsage, SysMLElementKind.ExhibitStateUsage,
+]);
+
+/** Whether a kind is a state definition or a state usage, exhibited ones included (SysML 7.18.2, 7.18.4). */
+export function isState(kind: SysMLElementKind | KerMLElementKind): boolean {
+    return STATES.has(kind);
+}
+
+/**
  * Whether two members of one namespace that share a name, or short name, are indistinguishable by
  * their kinds: one's kind conforms to the other's (KerML 8.3.2.4.3 `isDistinguishableFrom`). Two
  * kinds conform to themselves, so two members of one kind are indistinguishable.
@@ -711,6 +804,19 @@ export function verifyingCaseOf(verify: SysMLSymbol, lookup: (symbolId: string) 
     return verificationCase?.kind === SysMLElementKind.VerificationCaseDef || verificationCase?.kind === SysMLElementKind.VerificationCaseUsage
         ? verificationCase
         : undefined;
+}
+
+/**
+ * Whether `symbol` is a metadata usage, or a feature its body gives a value, at any depth (SysML 7.27.2, 8.2.2.27
+ * `MetadataBodyUsage`). They annotate the model: they are no features of it, and the names of the features are
+ * those the metadata definition declares.
+ *
+ * @param lookup resolves an element ID to its symbol, in the table or the document the symbol is in.
+ */
+export function isMetadataContent(symbol: SysMLSymbol, lookup: (symbolId: string) => SysMLSymbol | undefined): boolean {
+    let current: SysMLSymbol | undefined = symbol;
+    while (current?.kind === SysMLElementKind.RefUsage) current = current.parentId ? lookup(current.parentId) : undefined;
+    return current?.kind === SysMLElementKind.MetadataUsage;
 }
 
 /**

@@ -215,6 +215,7 @@ describe('MCP Server Core', () => {
 
         it('should return empty diagnostics for a clean document', () => {
             const code = `package T {
+    private import ScalarValues::*;
     part def Engine { doc /* An engine */ attribute power : Real; }
     part car { doc /* A car */ part engine : Engine[1]; }
 }`;
@@ -976,7 +977,7 @@ requirement def Safety { stakeholder : Owner; stakeholder regulator; }`;
             expect(result.errors.length).toBeGreaterThan(0);
         });
 
-        it('should auto-detect activity diagram for action-heavy code', () => {
+        it('should auto-detect action flow view for action-heavy code', () => {
             const actionModel = `action def ProcessOrder {
     action receiveOrder;
     action validatePayment;
@@ -987,7 +988,7 @@ requirement def Safety { stakeholder : Owner; stakeholder regulator; }`;
             expect(result.diagram).toContain('flowchart');
         });
 
-        it('should render fork/join as bars and decide/merge as diamonds in the activity view (issue #62)', () => {
+        it('should render fork/join as bars and decide/merge as diamonds in the action flow view (issue #62)', () => {
             const controlModel = `action testParallelFlow {
     action startStep;
     fork myFork;
@@ -1016,6 +1017,21 @@ requirement def Safety { stakeholder : Owner; stakeholder regulator; }`;
             expect(result.diagram).toContain('stateDiagram');
         });
 
+        it.each([
+            ['state', 'package P { item def G; state def D { attribute x; state off { entry assign x := 0; exit assign x := 1; } accept G then on; state on { entry assign x := 2; } accept G then off; } }'],
+            ['state', 'package P { part p; state def D { attribute x; state off { entry assign x := 0; } state on { entry send 1 to p; exit assign x := 2; } } }'],
+            ['state', 'package P { item def G; state def D { state off { entry action a0; } accept G then on; state on { entry action a1; exit action a2; } accept G then off; } }'],
+            ['state', 'package P { action act; state def D { state off { entry act; exit act; } state on { entry act; } } }'],
+            ['activity', 'package P { state def D { state s { do action d { action a; then action b; then action c; } } } }'],
+            ['activity', 'package P { part def V { perform action x; perform action y; perform action z; } }'],
+            ['state', 'package P { state def D { entry action initial; then off; state off; } }'],
+            ['state', 'package P { state def D { state off { do action sense { out temp; } } state on { do action heat { out temp; } } } }'],
+            ['sequence', 'occurrence def O { part a; then part b; }'],
+            ['activity', 'package P { item def G; part p; action def A { send 1 to p; accept G; } }'],
+        ])('should not count the entry, do and exit actions and the successions of a state as steps of an action, for the %s view of %s', (diagramType, code) => {
+            expect(handlePreview(ctx, { code }).diagramType).toBe(diagramType);
+        });
+
         it('should render nested states and parsed transition edges (issue #84)', () => {
             const stateModel = `package Demo {
     state def Machine {
@@ -1033,7 +1049,67 @@ requirement def Safety { stakeholder : Owner; stakeholder regulator; }`;
             expect(result.diagram).toContain('Demo__Machine__a --> Demo__Machine__b');
         });
 
-        it('should render declared activity branches without declaration-order edges (issue #85)', () => {
+        it.each([
+            ['by its name', 'action a; then b; action b;', ['A__a', 'A__b'], ['A__a --> A__b']],
+            ['by its short name', 'action a; then s; action <s> b;', ['A__a', 'A__b'], ['A__a --> A__b']],
+            ['by an alias', 'action a; then z; action b; alias z for b;', ['A__a', 'A__b'], ['A__a --> A__b']],
+            ['inside another action', 'action a { action n; } action b; then a.n;', ['A__a', 'A__b', 'A__a__n'], ['A__b --> A__a__n']],
+            ['two levels down', 'action a { action n { action m; } } action b; first b then a.n.m;', ['A__a', 'A__b', 'A__a__n__m', 'A__a__n'], ['A__b --> A__a__n__m']],
+            ['before a condition', 'attribute g : ScalarValues::Boolean; action a { action n; } action b; first a.n if g then b;', ['A__a', 'A__b', 'A__a__n'], ['A__a__n -->|"g"| A__b']],
+            ['inside a part', 'part w { action k; } action b; first w.k then b;', ['A__b', 'A__w__k'], ['A__w__k --> A__b']],
+            ['as a port, which is no action', 'part w { port q; } action b; first w.q then b;', ['A__b'], []],
+            ['as start and done', 'first start; then action a; then done;', ['A__a', 'A__start', 'A__done'], ['A__start --> A__a', 'A__a --> A__done']],
+        ])('should draw an action that a succession names %s once, with its edge', (_, body, nodes, edges) => {
+            const { diagram } = handlePreview(ctx, { code: `action def A { ${body} }`, diagramType: 'activity' });
+            const lines = diagram.split('\n').map(line => line.trim());
+            expect(lines.filter(line => /^\w+[[(]/.test(line)).map(line => line.split(/[[(]/)[0])).toEqual(nodes);
+            expect(lines.filter(line => line.includes('-->'))).toEqual(edges);
+        });
+
+        it('should draw an inherited step in the diagram of each action that has it', () => {
+            const code = 'action def B { action x; } action def A :> B { action a; then x; }';
+            const lines = handlePreview(ctx, { code, diagramType: 'activity' }).diagram.split('\n').map(line => line.trim());
+            const nodes = lines.filter(line => line.endsWith('["▶ x"]')).map(line => line.split('[')[0]);
+            expect(nodes).toHaveLength(2);
+            expect(nodes[0]).toBe('B__x');
+            expect(nodes[1]).not.toBe('B__x');
+            expect(lines.filter(line => line.includes('-->'))).toEqual([`A__a --> ${nodes[1]}`]);
+        });
+
+        it.each([
+            ['one step of two parts of one type', 'part def W { action run; } action def A { part l : W; part r : W; first l.run then r.run; }', ['l.run', 'r.run']],
+            ['one step of two actions of one type', 'action def C { action n; } action def A { action a1 : C; action a2 : C; first a1.n then a2.n; }', ['a1.n', 'a2.n']],
+            ['one step of an action and of one that subsets it', 'action def A { action a1 { action n; } action a2 :> a1; first a1.n then a2.n; }', ['n', 'a2.n']],
+            ['an inherited step and a nested one with the same path of names', 'package P { action def B { action x; } action def A :> B { action P { action B { action x; } } first x then P.B.x; } }', ['x', 'x']],
+        ])('should draw %s as two nodes, with the edge between them', (_, code, labels) => {
+            const lines = handlePreview(ctx, { code, diagramType: 'activity' }).diagram.split('\n').map(line => line.trim());
+            const edges = lines.filter(line => line.includes('-->'));
+            expect(edges).toHaveLength(1);
+            const ends = edges[0].split(' --> ');
+            expect(ends[0]).not.toBe(ends[1]);
+            expect(ends.map(end => lines.filter(line => line.startsWith(`${end}[`)))).toEqual(ends.map((end, i) => [`${end}["▶ ${labels[i]}"]`]));
+        });
+
+        it('should draw each unnamed action node of an action flow view once, with its own edges (SysML 7.17.3, 7.17.8)', () => {
+            const code = 'package P { item def S; action def A { attribute g; action a; then accept S; then accept S; then decide; if g then b; action b; } }';
+            const result = handlePreview(ctx, { code, diagramType: 'activity' });
+            const lines = result.diagram.split('\n').map(l => l.trim());
+            const idOf = (pattern: RegExp) => lines.filter(l => pattern.test(l)).map(l => l.split(/[[{]/)[0]);
+            const [first, second] = idOf(/\["▶ accept S"\]$/);
+            const [decision] = idOf(/\{"decide /);
+            expect(first).not.toBe(second);
+            expect(lines.filter(l => l.includes('-->'))).toEqual([
+                `P__A__a --> ${first}`, `${first} --> ${second}`, `${second} --> ${decision}`, `${decision} -->|"g"| P__A__b`,
+            ]);
+            expect(lines.filter(l => /^\w+[[{]/.test(l))).toHaveLength(5);
+        });
+
+        it('should auto-detect an action flow view for an action of accept and send actions', () => {
+            const code = 'package P { item def S; action u { action a; then accept S; then action b; } }';
+            expect(handlePreview(ctx, { code }).diagramType).toBe('activity');
+        });
+
+        it('should render declared action flow branches without declaration-order edges (issue #85)', () => {
             const activityModel = `package Demo {
     action def RoutePower {
         action senseFlows;
