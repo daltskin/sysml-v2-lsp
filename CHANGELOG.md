@@ -28,6 +28,10 @@
 - `circular-specialization` follows the resolved elements in SysML too, no longer names: a cycle through an alias or a qualified name is found, and `calc def '*' :> DataFunctions::'*'` is not reported.
 - The qualified target of a keyword subsetting, redefinition, reference subsetting or alias (`subsets Parts::parts`, `redefines Q::Big::inner`, `alias R for ScalarValues::Real`) is no longer reported as an `unresolved-type` by its last names. Such a target that resolves to no element, and a global `$::` one, is reported by its name (KerML 8.2.3.4.1, 7.2.5.1).
 - `sysml/model` no longer reports that target as an element's `partType` or `portType`, nor hover as its `Type:`: only a typing (`:`, `defined by`) gives a usage its type (SysML 8.2.2.6.2). The text of the declaration had been read as the type (`part rb redefines 'Chassis Assembly'::rb`, `alias Torque for ISQ::TorqueValue`), so `stats.resolvedElements` falls and `unresolvedElements` rises by the elements concerned.
+- `sysml/model` marks a negated element with the attribute `isNegated: true` (KerML 8.3.4.7.5 `Invariant::isNegated`): an assert constraint usage (`assert not c;`, SysML 7.20.3) or a satisfy requirement usage (`not satisfy r;`, `assert not satisfy r;`, SysML 7.21.4) declared with `not`, and a KerML invariant declared with `false` (`inv false {...}`, KerML 8.2.5.7.4). An element that is not negated does not have the attribute.
+- `sysml/model` reports the result expression of a constraint, calculation, case or KerML function or expression as its `resultExpression` attribute, as written (SysML 8.2.2.19, 8.2.2.20, 8.2.2.22; KerML 8.2.5.7.1).
+- A result parameter with a direction other than `out` (`return in r : Mass;`) is reported as an error, `invalid-parameter-direction`, in SysML and KerML (KerML 8.3.4.6.4, 8.3.4.7.8).
+- `sysml/model` reports a KerML result parameter, also one in an expression body in a SysML model, with `isReturn: true` and `direction: 'out'`, as in SysML (KerML 8.2.5.7.1, 8.3.4.7.8).
 
 ## [0.53.1]
 
