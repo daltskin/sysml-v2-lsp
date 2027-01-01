@@ -207,6 +207,15 @@ describe('an opened standard library document', () => {
         expect(targets).toEqual(expected);
     });
 
+    it('goes to the behavior\'s own parameter from a step\'s parameter value, where the step\'s type has one of that name (KerML 7.4.7.2)', () => {
+        const dm = new DocumentManager();
+        const opened = libraryDocument('Kernel Libraries/Kernel Function Library/OccurrenceFunctions.kerml');
+        dm.parse(opened.document);
+        const location = new DefinitionProvider(dm).provideDefinition({ textDocument: { uri: opened.uri }, position: positionOf(opened.lines, 'in startIndex = index;', 'index') });
+        const target = library.symbolOf(libraryId('OccurrenceFunctions::addNewAt::index'))!;
+        expect(location).toEqual({ uri: target.uri, range: target.selectionRange });
+    });
+
     it('hovers the library element declared at a position, as a standard library element', () => {
         const dm = new DocumentManager();
         const opened = libraryDocument(SCALAR_VALUES);

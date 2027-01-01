@@ -168,6 +168,12 @@ export class StandardLibrary {
         return this.symbols.get(symbol.symbolId) === symbol;
     }
 
+    /** Whether the library element with `id` is a directed feature other than a result parameter (KerML 7.4.7.2). */
+    isParameter(id: string): boolean {
+        const element = this.modelElements.get(id);
+        return element?.properties?.direction !== undefined && element.membership !== 'ReturnParameterMembership';
+    }
+
     /** The symbol of the library element with `id`, built on first use and kept; none for an ID of no library element. */
     symbolOf(id: string): SysMLSymbol | undefined {
         const cached = this.symbols.get(id);

@@ -880,3 +880,39 @@ describe('features inherited from standard library types over a document\'s life
         expect(selfOf(dm, part)).toEqual(['Parts::Part::self']);
     });
 });
+
+describe('parameters redefined by position (KerML 7.4.7.2, 7.4.7.3)', () => {
+    const kerml = (behaviors: string, step: string) => `package Demo {
+    ${behaviors}
+    behavior Outer {
+        in things; in index; in extra;
+        ${step}
+    }
+}`;
+    const insert = 'behavior Insert { in list; in index; }';
+    const indexIn = (text: string) => referenceTo(text, 'value = ', 'index', 'test://parameters.kerml');
+
+    it.each([
+        ['a parameter at the same position under another name', insert, 'step s : Insert { in list; in value = index; }', 'Demo::Outer::index'],
+        ['a step with fewer parameters, which inherits the rest', insert, 'step s : Insert { in value = index; }', 'Demo::Insert::index'],
+        ['a written redefinition of another parameter', insert, 'step s : Insert { in list; in value redefines list = index; }', 'Demo::Insert::index'],
+        ['a result parameter, which has no position', 'function F { in list; return r; in index; }', 'step s : F { in list; in value = index; }', 'Demo::Outer::index'],
+        ['each of two generals', 'behavior A { in a; in other; } behavior Insert { in list; in index; }', 'step s : A, Insert { in list; in value = index; }', 'Demo::Outer::index'],
+        ['a chain of generals that rename it', 'behavior Base { in list; in index; } behavior Insert specializes Base { in l; in i; }', 'step s : Insert { in list; in value = index; }', 'Demo::Outer::index'],
+        ['a general that declares fewer parameters than it inherits', 'behavior Base { in list; in index; } behavior Middle specializes Base { in items; }', 'step s : Middle { in x; in value = index; }', 'Demo::Outer::index'],
+        ['generals that specialize each other', 'behavior Insert specializes Other { in list; in index; } behavior Other specializes Insert { in l; in i; }', 'step s : Insert { in list; in value = index; }', 'Demo::Outer::index'],
+    ])('resolves a value with %s', (_case, behaviors, step, expected) => {
+        expect(indexIn(kerml(behaviors, step))).toMatch(new RegExp(` ${expected}$`));
+    });
+
+    it('resolves the same way for SysML actions', () => {
+        const text = `package Demo {
+    action def Insert { in list; in index; }
+    action def Outer {
+        in things; in index;
+        action s : Insert { in list; in value = index; }
+    }
+}`;
+        expect(referenceTo(text, 'value = ', 'index')).toMatch(/ Demo::Outer::index$/);
+    });
+});
