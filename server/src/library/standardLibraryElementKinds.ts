@@ -39,11 +39,13 @@ KIND_BY_METACLASS.set('Alias', KerMLElementKind.Alias);
  * The element kind of a library element of metaclass `metaclass`, owned through a membership of metaclass
  * `membership`: a requirement usage owned through an objective membership is an objective (SysML 8.3.22.4),
  * through a requirement verification membership a verified requirement (8.3.24.2); a reference usage owned
- * through a subject membership is a subject (8.3.21.11). None for a metaclass the server has no kind for.
+ * through a subject membership is a subject (8.3.21.11); a constraint usage owned through a requirement constraint
+ * membership a required or assumed constraint (8.3.21.7). None for a metaclass the server has no kind for.
  */
 export function elementKindOf(metaclass: string, membership?: string): ElementKind | undefined {
     if (metaclass === 'RequirementUsage' && membership === 'ObjectiveMembership') return SysMLElementKind.ObjectiveRequirementUsage;
     if (metaclass === 'RequirementUsage' && membership === 'RequirementVerificationMembership') return SysMLElementKind.VerifyRequirementUsage;
     if (metaclass === 'ReferenceUsage' && membership === 'SubjectMembership') return SysMLElementKind.SubjectUsage;
+    if (metaclass === 'ConstraintUsage' && membership === 'RequirementConstraintMembership') return SysMLElementKind.RequirementConstraintUsage;
     return KIND_BY_METACLASS.get(metaclass) ?? KIND_BY_METACLASS.get(GENERAL_METACLASSES[metaclass] ?? '');
 }

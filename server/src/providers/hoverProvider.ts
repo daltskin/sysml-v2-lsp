@@ -9,7 +9,7 @@ import { DocumentManager } from '../documentManager.js';
 import { getLibraryFileLine } from '../library/standardLibraryFiles.js';
 import { displayName, isAnonymous, KerMLElementKind, memberNamesOf, SysMLSymbol, toMetaclassName } from '../symbols/sysmlElements.js';
 import { NameReferences } from '../symbols/nameReferences.js';
-import { splitQualifiedName, writtenQualifiedName } from '../utils/identUtils.js';
+import { writtenQualifiedName } from '../utils/identUtils.js';
 import type { SemanticValidator } from './semanticValidator.js';
 
 /**
@@ -136,12 +136,12 @@ export class HoverProvider {
     }
 
     /**
-     * The hover of a standard library element: marked as such with its qualified name, then its declaration, its
-     * top-level package and its documentation.
+     * The hover of a standard library element: marked as such with its qualified name, or its metaclass when it has no
+     * name, then its declaration, its top-level package and its documentation.
      */
     private libraryElementLines(symbol: SysMLSymbol): string[] {
-        const name = symbol.qualifiedName ?? (isAnonymous(symbol) ? undefined : displayName(symbol));
-        const lines = [name === undefined ? '**Standard Library**' : `**Standard Library** \`${name}\``];
+        const label = isAnonymous(symbol) ? toMetaclassName(symbol.kind) : `\`${symbol.qualifiedName ?? displayName(symbol)}\``;
+        const lines = [`**Standard Library** ${label}`];
         const declaration = getLibraryFileLine(symbol.uri, symbol.range.start.line)?.trim();
         if (declaration) lines.push(`\n\`\`\`sysml\n${declaration}\n\`\`\``);
         const libraryPackage = this.libraryPackageOf(symbol);
@@ -171,8 +171,7 @@ export class HoverProvider {
 
     /** The top-level package of a standard library element; undefined for that package itself. */
     private libraryPackageOf(symbol: SysMLSymbol): string | undefined {
-        const [libraryPackage] = splitQualifiedName(symbol.qualifiedName ?? '');
-        return libraryPackage && libraryPackage !== symbol.qualifiedName ? libraryPackage : undefined;
+        return this.documentManager.getWorkspaceSymbolTable().getElementRegistry().standardLibrary?.packageOf(symbol.symbolId)?.name;
     }
 
     private rangeContainsPosition(

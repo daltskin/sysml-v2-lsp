@@ -14,6 +14,7 @@ import { loadLibraryModel } from '../platform/libraryFiles.js';
 import { canonicalLibraryUri } from '../utils/documentUri.js';
 import { joinQualifiedName } from '../utils/identUtils.js';
 import { elementKindOf } from './standardLibraryElementKinds.js';
+import { initStandardLibraryFiles } from './standardLibraryFiles.js';
 import {
     STANDARD_LIBRARY_MODEL_VERSION, StandardLibraryModel, StandardLibraryModelElement, StandardLibraryRange,
 } from './standardLibraryModel.js';
@@ -23,6 +24,8 @@ export class StandardLibrary {
     /** The library release the model was built from. */
     readonly release: string;
     private readonly modelElements = new Map<string, StandardLibraryModelElement>();
+    /** The IDs of the elements that are a member of their owner: all but those declared in an expression (`StandardLibraryModelElement.owner`). */
+    private readonly memberIds = new Set<string>();
     private readonly elements = new Map<string, RegistryElement>();
     private readonly relationships = new Map<string, RegistryRelationship>();
     /** The relationships declared on their own (KerML 8.2.4.1.2), by the ID of their specific. */
@@ -51,7 +54,10 @@ export class StandardLibrary {
         this.release = model.release;
         this.uris = model.files.map(uriOf);
         for (const uri of this.uris) this.declaredByUri.set(canonicalLibraryUri(uri), []);
-        for (const element of model.elements) this.modelElements.set(element.id, element);
+        for (const element of model.elements) {
+            this.modelElements.set(element.id, element);
+            for (const id of element.members ?? []) this.memberIds.add(id);
+        }
         for (const element of model.elements) this.addElement(element);
         for (const element of model.elements) {
             if (element.file !== undefined && element.range) this.declaredByUri.get(canonicalLibraryUri(this.uris[element.file]))?.push(element.id);
@@ -80,18 +86,23 @@ export class StandardLibrary {
     /**
      * The general of one of the element `id`'s own specializations (a typing, subsetting, redefinition, specialization or
      * conjugation; not one declared on its own, nor a feature chain), when `segments` name it: its last segment the general's
-     * name or short name, and each one before it that of the general's owner in turn. The IDs, one for each segment, of the
-     * elements they name; none when no general is named so.
+     * name or short name, and each one before it that of the general's owner in turn. An owner without a name in the library,
+     * as a result parameter, whose name is that of the one it redefines (KerML 8.3.3.3.4), is named by its segment when its
+     * own owner is by the one before. The IDs, one for each segment, of the elements they name; none when no general is named so.
      */
     generalNamed(id: string, segments: readonly string[]): string[] | undefined {
+        const isNamed = (element: StandardLibraryModelElement | undefined, name: string) => element?.name === name || element?.shortName === name;
         for (const relationship of this.modelElements.get(id)?.relationships ?? []) {
             if (relationship.specific !== undefined || relationship.specificChain || relationship.chain) continue;
             const ids: string[] = [];
             let current: StandardLibraryModelElement | undefined = this.modelElements.get(relationship.target);
             for (let index = segments.length - 1; index >= 0 && current; index--) {
-                if (segments[index] !== current.name && segments[index] !== current.shortName) break;
+                const owner: StandardLibraryModelElement | undefined = current.owner === undefined ? undefined : this.modelElements.get(current.owner);
+                const isUnnamedOwner = ids.length > 0 && index > 0 && current.name === undefined && current.shortName === undefined &&
+                    isNamed(owner, segments[index - 1]);
+                if (!isNamed(current, segments[index]) && !isUnnamedOwner) break;
                 ids.unshift(current.id);
-                current = current.owner === undefined ? undefined : this.modelElements.get(current.owner);
+                current = owner;
             }
             if (ids.length === segments.length) return ids;
         }
@@ -113,6 +124,13 @@ export class StandardLibrary {
         return this.rootIds;
     }
 
+    /** The top-level package that directly or indirectly owns the element with `id`; none for that package itself. */
+    packageOf(id: string): RegistryElement | undefined {
+        let element = this.elements.get(id);
+        while (element?.ownerId !== undefined) element = this.elements.get(element.ownerId);
+        return element?.symbolId === id ? undefined : element;
+    }
+
     /** The relationships declared on their own whose specific is the element with `id`. */
     standaloneOf(id: string): readonly RegistryRelationship[] {
         return this.standaloneBySpecific.get(id) ?? [];
@@ -130,14 +148,14 @@ export class StandardLibrary {
 
     /**
      * Whether a type of the library has a member by the name or short name `name`, which a workspace type may inherit by a
-     * specialization its kind implies (SysML 8.4.1).
+     * specialization its kind implies (SysML 8.4.1). A parameter of an expression body is a member of the body, not of the type.
      */
     hasTypeMember(name: string): boolean {
         if (!this.typeMemberNames) {
             this.typeMemberNames = new Set();
-            for (const { ownerId, name: memberName, shortName } of this.elements.values()) {
+            for (const { symbolId, ownerId, name: memberName, shortName } of this.elements.values()) {
                 const owner = ownerId === undefined ? undefined : this.elements.get(ownerId);
-                if (!owner || !isType(owner.kind)) continue;
+                if (!owner || !isType(owner.kind) || !this.memberIds.has(symbolId)) continue;
                 if (memberName !== undefined) this.typeMemberNames.add(memberName);
                 if (shortName !== undefined) this.typeMemberNames.add(shortName);
             }
@@ -148,6 +166,12 @@ export class StandardLibrary {
     /** Whether `symbol` is a library element's symbol (`symbolOf`). */
     isLibrarySymbol(symbol: SysMLSymbol): boolean {
         return this.symbols.get(symbol.symbolId) === symbol;
+    }
+
+    /** Whether the library element with `id` is a directed feature other than a result parameter (KerML 7.4.7.2). */
+    isParameter(id: string): boolean {
+        const element = this.modelElements.get(id);
+        return element?.properties?.direction !== undefined && element.membership !== 'ReturnParameterMembership';
     }
 
     /** The symbol of the library element with `id`, built on first use and kept; none for an ID of no library element. */
@@ -263,13 +287,13 @@ export class StandardLibrary {
 
     /**
      * The qualified name of the library element with `id`, as text (KerML 8.3.2.4.5): none when it or an owner has
-     * no name. An alias by its own name.
+     * no name, or it is declared in an expression, which has none. An alias by its own name.
      */
     private qualifiedNameOf(id: string): string | undefined {
         const names: string[] = [];
         for (let current = this.modelElements.get(id); current; current = current.owner === undefined ? undefined : this.modelElements.get(current.owner)) {
             const name = current.name ?? current.shortName;
-            if (name === undefined) return undefined;
+            if (name === undefined || (current.owner !== undefined && !this.memberIds.has(current.id))) return undefined;
             names.unshift(name);
         }
         return names.length > 0 ? joinQualifiedName(names) : undefined;
@@ -299,13 +323,15 @@ export function getStandardLibrary(): StandardLibrary | undefined {
 }
 
 /**
- * Load the model of the bundled standard library and make it the process's (`setStandardLibrary`).
+ * Load the model of the bundled standard library and make it the process's (`setStandardLibrary`), with the
+ * documents it is of (`initStandardLibraryFiles`), which are read on first use.
  * A model that cannot be read leaves the process without a library: no name falls back to one.
  *
  * @param serverDir `__dirname` of the running server module
  * @returns the library, or why there is none
  */
 export function loadStandardLibrary(serverDir: string): { library?: StandardLibrary; error?: string } {
+    initStandardLibraryFiles(serverDir);
     try {
         const { model, uriOf } = loadLibraryModel(serverDir);
         const library = new StandardLibrary(model as StandardLibraryModel, uriOf);

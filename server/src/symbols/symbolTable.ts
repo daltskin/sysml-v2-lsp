@@ -9,7 +9,7 @@ import { type LanguageDefinition } from '../language/languages.js';
 import { ParseResult } from '../parser/parseDocument.js';
 import { contextToRange, tokenToRange } from '../parser/positionUtils.js';
 import { conjugatePrefixKeywords, escapedName, joinQualifiedName, joinReference, scanQualifiedNames, splitFeatureChain, splitQualifiedName, unquoteName as decodeName } from '../utils/identUtils.js';
-import { ElementRegistry, type RegistryElement, type RegistryRelationship } from './elementRegistry.js';
+import { ElementRegistry, type GivenIdOf, type RegistryElement, type RegistryRelationship } from './elementRegistry.js';
 import { bodyItemOf, bodyOf, hasDeclarationError, isReadUsage, isTargetSuccession, itemSourceOf, occurrenceUsageOf, shorthandSourceOf, startsWithBareThen, UNREAD, type ShorthandSource } from './successionShorthand.js';
 import { rejectedThen } from '../parser/thenShorthand.js';
 import { buildSymbolIndexes, NamespaceResolver, type SymbolIndexes } from './namespaceResolver.js';
@@ -684,7 +684,7 @@ export class SymbolTable {
     /** Each symbol's owner, as declared in the parse tree; `parentId` is derived from it */
     private owners = new WeakMap<SysMLSymbol, SysMLSymbol>();
     /** The model of the workspace by ID, built from the same declarations, and where their symbol IDs come from */
-    private registry = new ElementRegistry(symbol => this.owners.get(symbol), true);
+    private registry: ElementRegistry;
     /**
      * The IDs of the requirements the verify requirement usages verify, of `getAllSymbols()`'s current result, shared
      * until the table changes (`verifiedRequirementIds`). A projectId change rebuilds the table, so its IDs follow.
@@ -741,8 +741,12 @@ export class SymbolTable {
     /**
      * @param namingRounds the budget of rounds of `refreshNamingFeatures`,
      * instead of the one it derives from the usages it names
+     * @param givenIdOf the ID a declaration's element already has, by the
+     * declaration and its owner's ID, instead of the one the registry derives
      */
-    constructor(private readonly namingRounds?: number) {}
+    constructor(private readonly namingRounds?: number, givenIdOf?: GivenIdOf) {
+        this.registry = new ElementRegistry(symbol => this.owners.get(symbol), true, undefined, givenIdOf);
+    }
 
     /**
      * Build the symbol table from a parse result.

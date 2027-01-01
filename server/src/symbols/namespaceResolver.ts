@@ -333,6 +333,13 @@ export function ownerOf(symbol: SysMLSymbol, indexes: SymbolIndexes): SysMLSymbo
     return indexes.byId.get(symbol.parentId) ?? indexes.registry.standardLibrary?.symbolOf(symbol.parentId);
 }
 
+const DIRECTIONS: ReadonlySet<string> = new Set(['in', 'out', 'inout']);
+
+/** Whether `symbol` is a behavior or a step (KerML 8.3.4.6), whose parameters redefine by position. */
+function isBehaviorOrStep(symbol: SysMLSymbol): boolean {
+    return conformsTo(symbol.kind, KerMLElementKind.Behavior) || conformsTo(symbol.kind, KerMLElementKind.Step);
+}
+
 /**
  * Whether `symbol` inherits its generals' features: a type (KerML 7.3.2.3), or a conjugated port definition, whose
  * features are copies of its original's (SysML 8.3.12.2). A feature it owns can redefine one of them (KerML 8.2.3.5.1).
@@ -968,11 +975,12 @@ export class NamespaceResolver {
 
     /**
      * The cache holding `scope`'s member table: the process's for a standard library namespace,
-     * whose table reads library elements only, else `indexes`'.
+     * whose table reads library elements only, else `indexes`'. Also `indexes`' for the registry of a library
+     * document, whose own elements stand in for the library's (`ElementRegistry.sharesStandardLibrary`).
      */
     private tableCacheOf(scope: NamespaceScope, indexes: SymbolIndexes): ResolverCache {
         const library = indexes.registry.standardLibrary;
-        if (!library || !isElementScope(scope) || !indexes.registry.isStandardLibraryElement(scope)) return this.cacheOf(indexes);
+        if (!library || !indexes.registry.sharesStandardLibrary || !isElementScope(scope) || !indexes.registry.isStandardLibraryElement(scope)) return this.cacheOf(indexes);
         let cache = libraryCaches.get(library);
         if (!cache) {
             cache = { tables: new Map(), ownedOnly: new Set(), targets: new Map(), inProgress: [], sources: new Map(), dependents: new Map(), standaloneBySpecific: new Map() };
@@ -1755,11 +1763,11 @@ export class NamespaceResolver {
 
     /**
      * The standard library's cache, for a library `symbol` and while no library table is being computed, so a result
-     * read from the library's tables is final; else undefined.
+     * read from the library's tables is final; else undefined, as for a library document's registry (`tableCacheOf`).
      */
     private settledLibraryCacheOf(symbol: SysMLSymbol | undefined, indexes: SymbolIndexes): ResolverCache | undefined {
         const library = indexes.registry.standardLibrary;
-        if (!library || !symbol || !library.isLibrarySymbol(symbol)) return undefined;
+        if (!library || !indexes.registry.sharesStandardLibrary || !symbol || !library.isLibrarySymbol(symbol)) return undefined;
         const cache = libraryCaches.get(library);
         return cache && cache.inProgress.length === 0 ? cache : undefined;
     }
@@ -1768,21 +1776,107 @@ export class NamespaceResolver {
      * The features `feature`, a feature of `owningType`, redefines through its own redefinitions
      * (`ownedRedefinition`): a standard library feature's by ID, as the release resolved them, a
      * workspace feature's by name (KerML 8.2.3.5.1), a name of an alias being the feature it is for (7.2.5.2).
-     * Undefined for one that doesn't resolve.
+     * Undefined for one that doesn't resolve. A parameter without any redefines by its position
+     * (`positionallyRedefinedFeaturesOf`).
      */
     private ownRedefinedFeaturesOf(feature: SysMLSymbol, owningType: SysMLSymbol, indexes: SymbolIndexes): (SysMLSymbol | undefined)[] {
+        const written = this.writtenRedefinedFeaturesOf(feature, owningType, indexes);
+        return written.length > 0 ? written : this.positionallyRedefinedFeaturesOf(feature, owningType, indexes);
+    }
+
+    /** `ownRedefinedFeaturesOf`, through the redefinitions `feature`'s declaration has only. */
+    private writtenRedefinedFeaturesOf(feature: SysMLSymbol, owningType: SysMLSymbol, indexes: SymbolIndexes): (SysMLSymbol | undefined)[] {
         const { registry } = indexes;
         const element = registry.standardLibrary?.isLibrarySymbol(feature) ? registry.getElement(feature.symbolId) : undefined;
-        if (element) {
-            return element.ownedRelationshipIds
+        return element
+            ? element.ownedRelationshipIds
                 .map(id => registry.getRelationship(id))
                 .filter(relationship => relationship?.kind === 'redefinition')
-                .map(relationship => this.targetSymbolOf(relationship!, indexes));
+                .map(relationship => this.targetSymbolOf(relationship!, indexes))
+            : (feature.redefinedFeatureTargets ?? []).map(target => {
+                const { symbol } = this.resolveRedefinedFeature(owningType, target, indexes, feature);
+                return symbol && this.aliasedElementOf(symbol, indexes).symbol;
+            });
+    }
+
+    /**
+     * The features a parameter of a behavior or step without a written redefinition redefines: of each general of
+     * `owningType` that is a behavior or step, the parameter at its position, result parameters not counted
+     * (KerML 7.4.7.2, 7.4.7.3, 8.3.3.3.4 `checkFeatureParameterRedefinition`). A general's inherited parameters
+     * count after its owned ones (KerML 7.4.7.2, as the reference implementation does; the constraint's OCL reads
+     * `ownedFeature` only). Implied, so used for name resolution only: no relationship is recorded.
+     */
+    private positionallyRedefinedFeaturesOf(feature: SysMLSymbol, owningType: SysMLSymbol, indexes: SymbolIndexes): SysMLSymbol[] {
+        if (!isBehaviorOrStep(owningType) || !this.isParameter(feature, indexes)) return [];
+        const position = this.ownedParametersOf(owningType, indexes).findIndex(parameter => parameter.symbolId === feature.symbolId);
+        if (position < 0) return [];
+        return this.behaviorGeneralsOf(owningType, indexes)
+            .map(general => this.parametersOf(general, indexes)[position])
+            .filter((parameter): parameter is SysMLSymbol => parameter !== undefined);
+    }
+
+    /** The generals of `type` that are behaviors or steps, itself left out. */
+    private behaviorGeneralsOf(type: SysMLSymbol, indexes: SymbolIndexes): SysMLSymbol[] {
+        return this.generalsOf(type, indexes).filter(general => general !== type && isBehaviorOrStep(general));
+    }
+
+    /**
+     * The parameters of `type`: its owned ones, then those it inherits from its generals that no other one
+     * redefines (KerML 7.4.7.2). Worked out for the most general types first, by loops: a general of a cycle
+     * not yet worked out gives its owned parameters.
+     */
+    private parametersOf(type: SysMLSymbol, indexes: SymbolIndexes): SysMLSymbol[] {
+        const generals = new Map<SysMLSymbol, SysMLSymbol[]>();
+        const generalsFirst: SysMLSymbol[] = [];
+        const pending: { current: SysMLSymbol; expanded: boolean }[] = [{ current: type, expanded: false }];
+        while (pending.length > 0) {
+            const { current, expanded } = pending.pop()!;
+            if (expanded) generalsFirst.push(current);
+            if (expanded || generals.has(current)) continue;
+            const own = this.behaviorGeneralsOf(current, indexes);
+            generals.set(current, own);
+            pending.push({ current, expanded: true });
+            for (let i = own.length - 1; i >= 0; i--) pending.push({ current: own[i], expanded: false });
         }
-        return (feature.redefinedFeatureTargets ?? []).map(target => {
-            const { symbol } = this.resolveRedefinedFeature(owningType, target, indexes, feature);
-            return symbol && this.aliasedElementOf(symbol, indexes).symbol;
-        });
+        const parameters = new Map(generalsFirst.map(current => [current, this.ownedParametersOf(current, indexes)]));
+        /** Every feature each parameter redefines, directly or indirectly. */
+        const redefinedBy = new Map<SysMLSymbol, Set<SysMLSymbol>>();
+        for (const current of generalsFirst) {
+            const owned = parameters.get(current)!;
+            const redefined = new Set<SysMLSymbol>();
+            owned.forEach((parameter, position) => {
+                const written = this.writtenRedefinedFeaturesOf(parameter, current, indexes);
+                const direct = written.length > 0 ? written : generals.get(current)!.map(general => parameters.get(general)![position]);
+                const all = new Set<SysMLSymbol>();
+                for (const target of direct) {
+                    if (!target) continue;
+                    all.add(target);
+                    for (const further of redefinedBy.get(target) ?? []) all.add(further);
+                }
+                redefinedBy.set(parameter, all);
+                for (const feature of all) redefined.add(feature);
+            });
+            const inherited = generals.get(current)!.flatMap(general => parameters.get(general)!);
+            for (const parameter of inherited) {
+                for (const feature of redefinedBy.get(parameter) ?? []) redefined.add(feature);
+            }
+            parameters.set(current, [...new Set([...owned, ...inherited.filter(parameter => !redefined.has(parameter))])]);
+        }
+        return parameters.get(type)!;
+    }
+
+    /** The owned parameters of `type`, its result parameter left out, in the order declared (KerML 7.4.7.2). */
+    private ownedParametersOf(type: SysMLSymbol, indexes: SymbolIndexes): SysMLSymbol[] {
+        return (this.scopeOf(type, indexes)?.ownedElementIds ?? [])
+            .map(id => this.symbolOf(indexes.registry.getElement(id)!, indexes))
+            .filter((owned): owned is SysMLSymbol => owned !== undefined && this.isParameter(owned, indexes));
+    }
+
+    /** Whether `feature` is a directed feature other than a result parameter. */
+    private isParameter(feature: SysMLSymbol, indexes: SymbolIndexes): boolean {
+        const library = indexes.registry.standardLibrary;
+        if (library?.isLibrarySymbol(feature)) return library.isParameter(feature.symbolId);
+        return !feature.isReturn && (feature.prefixKeywords ?? []).some(keyword => DIRECTIONS.has(keyword));
     }
 
     /**

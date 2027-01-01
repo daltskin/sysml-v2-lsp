@@ -1,5 +1,7 @@
 import { TextDocument } from 'vscode-languageserver-textdocument';
 import { type LanguageDefinition, languageOf } from './language/languages.js';
+import { standardLibraryDocument, type StandardLibraryDocument } from './library/standardLibraryDocument.js';
+import { getLibraryFileContent } from './library/standardLibraryFiles.js';
 import { Diagnostic } from 'vscode-languageserver/node';
 import { parseDocument, parseDocumentBatch, ParseResult } from './parser/parseDocument.js';
 import { SymbolTable } from './symbols/symbolTable.js';
@@ -65,6 +67,7 @@ export class DocumentManager {
             text,
             result,
             needsParse: false,
+            libraryDocument: cached?.libraryDocument,
         });
 
         return result;
@@ -125,6 +128,7 @@ export class DocumentManager {
                 timing: { lexMs: 0, parseMs: 0 },
             },
             needsParse: true,
+            libraryDocument: cached?.libraryDocument,
         });
     }
 
@@ -152,9 +156,11 @@ export class DocumentManager {
 
     /**
      * The language a document is parsed with: the one its cached parse used
-     * (from the client's `languageId`), else the one its URI gives.
+     * (from the client's `languageId`), else the one its URI gives. A standard
+     * library document's is the library's own, whatever its client gives.
      */
     getLanguage(uri: string): LanguageDefinition {
+        if (this.wsSymbolTable.getElementRegistry().standardLibrary?.isLibraryDocument(uri)) return languageOf(uri);
         return this.cache.get(uri)?.result.language ?? languageOf(uri);
     }
 
@@ -230,6 +236,26 @@ export class DocumentManager {
             cached.symbolTable = st;
         }
         return cached.symbolTable;
+    }
+
+    /**
+     * For an opened document of the standard library, its declarations with their standard IDs and the library's own
+     * text; undefined for any other document. Kept while the document is open, also when its text is edited: it
+     * depends on the library's text only.
+     */
+    getStandardLibraryDocument(uri: string): StandardLibraryDocument | undefined {
+        const library = this.wsSymbolTable.getElementRegistry().standardLibrary;
+        if (!library?.isLibraryDocument(uri)) return undefined;
+        const cached = this.cache.get(uri);
+        if (!cached) return undefined;
+        const text = getLibraryFileContent(uri) ?? cached.text;
+        if (cached.libraryDocument?.library !== library || cached.libraryDocument.text !== text) {
+            const language = this.getLanguage(uri);
+            const isParsedAsLibrary = cached.text === text && cached.result.language === language;
+            if (isParsedAsLibrary) this.ensureParsed(uri);
+            cached.libraryDocument = standardLibraryDocument(library, uri, text, isParsedAsLibrary ? cached.result : parseDocument(text, language));
+        }
+        return cached.libraryDocument;
     }
 
     /**
@@ -371,6 +397,8 @@ interface CachedDocument {
     result: ParseResult;
     /** Lazily built and cached symbol table — invalidated on re-parse. */
     symbolTable?: SymbolTable;
+    /** For a document of the standard library, its declarations by their standard IDs, built on first use and kept when the text changes. */
+    libraryDocument?: StandardLibraryDocument;
     /** Semantic diagnostics for a specific version, if computed. */
     semanticDiagnostics?: {
         version: number;

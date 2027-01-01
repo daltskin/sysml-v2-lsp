@@ -72,11 +72,11 @@ const Q_TEXT = `standard library package Q {
 }
 `;
 
-/** The XMI files and the documents of the test library, with `p` as `P`'s XMI. */
-function library(p = P_XMI): { xmiFiles: SourceFile[]; libraryFiles: SourceFile[] } {
+/** The XMI files and the documents of the test library, with `p` as `P`'s XMI and `text` as its text. */
+function library(p = P_XMI, text = P_TEXT): { xmiFiles: SourceFile[]; libraryFiles: SourceFile[] } {
     return {
         xmiFiles: [{ path: 'Lib/P.sysmlx', content: p }, { path: 'Lib/Q.sysmlx', content: Q_XMI }],
-        libraryFiles: [{ path: 'Lib/P.sysml', content: P_TEXT }, { path: 'Lib/Q.sysml', content: Q_TEXT }],
+        libraryFiles: [{ path: 'Lib/P.sysml', content: text }, { path: 'Lib/Q.sysml', content: Q_TEXT }],
     };
 }
 
@@ -170,6 +170,61 @@ describe('library model', () => {
         }
     });
 
+    describe('unnamed declarations', () => {
+        const typed = (id: string, type: string) => `<ownedRelationship xsi:type="sysml:FeatureTyping" elementId="t-${id}" typedFeature="${id}" type="${type}"/>`;
+        const parameter = (id: string) => owned('ReferenceUsage', id, 'declaredName="i" direction="in"', '', 'ParameterMembership');
+        const expression = (id: string, inner: string) => owned('OperatorExpression', `op-${id}`, '', owned('Feature', `arg-${id}`, '',
+            `<ownedRelationship xsi:type="sysml:FeatureValue" elementId="fv-${id}"><ownedRelatedElement xsi:type="sysml:FeatureReferenceExpression" elementId="ref-${id}">${owned('Expression', `body-${id}`, '', inner, 'FeatureMembership')}</ownedRelatedElement></ownedRelationship>`, 'ParameterMembership'), 'ResultExpressionMembership');
+        const members = (second: string) => xmi('P', 'P', [
+            owned('AttributeDefinition', 'V', 'declaredName="V"'),
+            owned('PartDefinition', 'D', 'declaredName="D"', [
+                owned('PartUsage', 'first', '', typed('first', 'D'), 'FeatureMembership'),
+                owned('PartUsage', 'named', 'declaredName="named"', '', 'FeatureMembership'),
+                second,
+                owned('AssertConstraintUsage', 'check', '', expression('check', parameter('i')), 'FeatureMembership'),
+            ].join('')),
+        ].join(''));
+        const TEXT = `standard library package P {
+    attribute def V;
+    part def D {
+        part : D;
+        part named;
+        part : D;
+        assert constraint { named->forAll { in i; true } }
+    }
+}
+`;
+        const buildText = (p: string) => {
+            const { xmiFiles, libraryFiles } = library(p, TEXT);
+            const { model, counts } = buildLibraryModel(xmiFiles.slice(0, 1), libraryFiles.slice(0, 1), '2026-04');
+            return { counts, elements: new Map(model.elements.map(element => [element.id, element])) };
+        };
+
+        it('are kept with their IDs and positions, those of one kind in one owner in document order', () => {
+            const { elements } = buildText(members(owned('PartUsage', 'second', '', typed('second', 'D'), 'FeatureMembership')));
+            expect(elements.get('first')).toMatchObject({ metaclass: 'PartUsage', owner: 'D', range: [3, 8, 3, 17] });
+            expect(elements.get('named')).toMatchObject({ name: 'named', range: [4, 8, 4, 19] });
+            expect(elements.get('second')).toMatchObject({ metaclass: 'PartUsage', owner: 'D', range: [5, 8, 5, 17] });
+            expect(elements.get('first')!.name).toBeUndefined();
+            expect(elements.get('D')!.members).toEqual(['first', 'named', 'second', 'check']);
+        });
+
+        it('of an expression body belong to the nearest element kept, which does not have them as members', () => {
+            const { elements } = buildText(members(owned('PartUsage', 'second', '', typed('second', 'D'), 'FeatureMembership')));
+            expect(elements.get('i')).toMatchObject({ name: 'i', owner: 'check', membership: 'ParameterMembership' });
+            expect(elements.get('i')!.range?.[0]).toBe(6);
+            expect(elements.get('check')!.members).toBeUndefined();
+            for (const id of ['op-check', 'arg-check', 'ref-check', 'body-check']) expect(elements.has(id)).toBe(false);
+        });
+
+        it('are left out and counted when the XMI has another number of them, never matched to another element', () => {
+            const { elements, counts } = buildText(members(''));
+            expect(counts['declarations without an element found (left out)']).toBe(2);
+            expect(elements.has('first')).toBe(false);
+            expect(elements.get('named')).toMatchObject({ range: [4, 8, 4, 19] });
+        });
+    });
+
     it('stops, naming it, at a relationship it does not handle, a reference to no element and a construct the XMI reader does not read', () => {
         const unknown = P_XMI.replace('<ownedRelationship xsi:type="sysml:NamespaceImport"', '<ownedRelationship xsi:type="sysml:Frobnication" elementId="f"/>\n<ownedRelationship xsi:type="sysml:NamespaceImport"');
         expect(() => build(unknown)).toThrow(/a relationship Frobnication the generator does not handle/);
@@ -204,6 +259,8 @@ describe('library model', () => {
         expect(elementKindOf('RequirementUsage')).toBe(SysMLElementKind.RequirementUsage);
         expect(elementKindOf('ReferenceUsage', 'SubjectMembership')).toBe(SysMLElementKind.SubjectUsage);
         expect(elementKindOf('ReferenceUsage')).toBe(SysMLElementKind.RefUsage);
+        expect(elementKindOf('ConstraintUsage', 'RequirementConstraintMembership')).toBe(SysMLElementKind.RequirementConstraintUsage);
+        expect(elementKindOf('ConstraintUsage')).toBe(SysMLElementKind.ConstraintUsage);
         expect(elementKindOf('Frobnication')).toBeUndefined();
     });
 });
@@ -246,12 +303,12 @@ describe('the committed library model', () => {
         expect(conjugate.range).toBeUndefined();
     });
 
-    it('selects each element at its name or short name in the textual library', () => {
+    it('selects each named element at its name or short name in the textual library', () => {
         const lines = model.files.map(file => readFileSync(join(LIBRARY, ...file.split('/')), 'utf8').split('\n'));
         const selectable = model.elements.filter(element => element.selectionRange);
-        expect(selectable).toHaveLength(10070);
+        expect(selectable).toHaveLength(10801);
         const elsewhere: string[] = [];
-        for (const element of selectable) {
+        for (const element of selectable.filter(({ name, shortName }) => name !== undefined || shortName !== undefined)) {
             const [startLine, start, endLine, end] = element.selectionRange!;
             expect(endLine, element.id).toBe(startLine);
             const line = lines[element.file!][startLine];
@@ -264,7 +321,7 @@ describe('the committed library model', () => {
             expect(atName || atReferenceEndingInName, `${element.metaclass} ${element.name} selected at '${selected}'`).toBe(true);
             if (!atName) elsewhere.push(element.id);
         }
-        expect(elsewhere).toHaveLength(65);
+        expect(elsewhere).toHaveLength(67);
     });
 
     it('gives a subject parameter the subject kind (SysML 8.3.21.11)', () => {

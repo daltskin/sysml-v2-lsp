@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+### Changed
+
+- The standard library model (`sysml.library/.sysml-library-model.json`, now version 2) also has the unnamed elements the library's text declares, and those declared in expression bodies, with their standard IDs, owners and positions.
+
+### Fixed
+
+- `sysml/model` for an open standard library document has the elements and relationships the document declares, by their standard IDs (KerML 9.1, SysML 9.1); it was empty. It is always read from the library's own text, in the library's own language, whatever the text is edited to and whatever `languageId` the client gives.
+- The outline of an open standard library document has its unnamed elements too, such as result parameters, bindings, successions and assert constraints, and the parameters of expression bodies.
+- In an open standard library document, the name of a redefined feature that names the redefining one (`:>> accepter`, `:>> ownedPerformances::this`) is a reference to the redefined feature, as in a workspace document (KerML 8.3.3.3.4): go to definition stayed at the redefining one.
+- A parameter of a behavior or step without a written redefinition redefines the one at its position in each behavior or step it specializes, whose inherited parameters count after its own, so that one is no longer inherited (KerML 7.4.7.2, 7.4.7.3). It is used for name resolution only; `sysml/model` reports no relationship for it.
+- Hover on an unnamed standard library element shows its metaclass, declaration and package. Hover on a parameter of an expression body in the library shows its name, as it has no qualified name (KerML 8.3.2.1.2).
+
 ## [0.54.0]
 
 ### Added

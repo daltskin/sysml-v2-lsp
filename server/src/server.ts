@@ -36,7 +36,7 @@ import { Worker } from 'node:worker_threads';
 import { TextDocument } from 'vscode-languageserver-textdocument';
 import { DocumentManager } from './documentManager.js';
 import { getStandardLibrary, loadStandardLibrary } from './library/standardLibrary.js';
-import { getLibraryFileContent, initStandardLibraryFiles } from './library/standardLibraryFiles.js';
+import { getLibraryFileContent } from './library/standardLibraryFiles.js';
 import { ElementLookupProvider } from './model/elementLookupProvider.js';
 import type { SysMLElementLookupParams } from './model/elementLookupTypes.js';
 import { SysMLModelProvider } from './model/sysmlModelProvider.js';
@@ -440,8 +440,6 @@ connection.onInitialized(async () => {
         await pullFolderProjectIds().catch(() => { /* best effort */ });
     }
 
-    // The standard library's documents, read on first use, for go to definition and hover into the library.
-    initStandardLibraryFiles(__dirname);
     if (standardLibraryLoad.library) {
         connection.console.log(`SysML v2 Language Server initialized (standard library ${standardLibraryLoad.library.release}, ${standardLibraryLoad.library.getRootIds().length} library packages)`);
     } else {
