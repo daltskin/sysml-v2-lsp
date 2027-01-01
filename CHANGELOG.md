@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.55.0]
+
 ### Changed
 
 - The standard library model (`sysml.library/.sysml-library-model.json`, now version 2) also has the unnamed elements the library's text declares, and those declared in expression bodies, with their standard IDs, owners and positions.
